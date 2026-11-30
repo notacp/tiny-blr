@@ -41,7 +41,7 @@ const INBOARD_TE_SWEEP = 0.08
 /** Main wheel axles on a bogie are this many tyre radii apart. */
 const AXLE_SPACING_TYRES = 2.2
 
-const COLOURS = { wing: '#d6dbe2', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
+const COLOURS = { wing: '#bcc3cc', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
 
 // Geometry
 
@@ -495,7 +495,7 @@ function liveryTexture(paint, L, R, fin, cockpit) {
 	// The airline's name above the windows, reading from front to back on both sides.
 	if (paint.name) {
 		const text = paint.name
-		const size = vy(0.085)
+		const size = vy(0.12)
 		g.font = `700 ${size}px "Helvetica Neue", Arial, sans-serif`
 		g.textBaseline = 'middle'
 		g.textAlign = 'center'
@@ -504,7 +504,7 @@ function liveryTexture(paint, L, R, fin, cockpit) {
 		const width = Math.min(0.42 * W, g.measureText(text).width)
 		for (const side of [-1, 1]) {
 			g.save()
-			g.translate(cx, vy(side < 0 ? 0.15 : 0.85))
+			g.translate(cx, vy(side < 0 ? 0.13 : 0.87))
 			// On the left side the nose is to the viewer's left and the texture is seen mirrored; on the right, upside down.
 			if (side < 0) g.scale(-1, 1)
 			else g.scale(1, -1)

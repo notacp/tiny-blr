@@ -22,11 +22,11 @@ import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildM
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
 /** The outline's width in CSS pixels, at most. */
-const OUTLINE_PX = 1.1
+const OUTLINE_PX = 0.8
 /** The thinnest outline, in CSS pixels, and the model length on screen (CSS px) from which it is drawn full width. */
 const OUTLINE_MIN_PX = 0.4
 const OUTLINE_FULL_AT_PX = 120
-const INK = '#1c2432'
+const INK = '#39414e'
 const SHADOW_COLOUR = '#0e1624'
 /** How soft a shadow's edge is: metres of blur, held between these CSS pixel widths. */
 const SHADOW_BLUR_M = 0.3
@@ -201,9 +201,9 @@ export function createModels(canvas, airport) {
 	const ambient = new THREE.AmbientLight(0xffffff, 1.1)
 	scene.add(ambient)
 
-	// Three flat tones: shade, half-light and full light.
-	const tones = new THREE.DataTexture(new Uint8Array([105, 172, 255]), 3, 1, THREE.RedFormat)
-	tones.minFilter = tones.magFilter = THREE.NearestFilter
+	// Shade to full light, blended smoothly between four tones rather than stepped, as a painted model is.
+	const tones = new THREE.DataTexture(new Uint8Array([110, 160, 215, 255]), 4, 1, THREE.RedFormat)
+	tones.minFilter = tones.magFilter = THREE.LinearFilter
 	tones.needsUpdate = true
 	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
 	const ink = { value: new THREE.Color(INK) }
@@ -490,9 +490,9 @@ export function createModels(canvas, airport) {
 			const toSun = new THREE.Vector3(Math.sin(sunAt.az * D) * Math.cos(el), Math.sin(el), -Math.cos(sunAt.az * D) * Math.cos(el))
 			sun.position.copy(toSun)
 			// (three.js divides by π: these give about 0.95 in full light, 0.8 in half light and 0.7 in shade.)
-			sun.intensity = 1.45 * (1 - night) + 0.35 * night
+			sun.intensity = 1.9 * (1 - night) + 0.35 * night
 			sun.color.set(night > 0.5 ? '#9fb3d9' : '#fff6e8')
-			ambient.intensity = 1.6 * (1 - night) + 0.75 * night
+			ambient.intensity = 1.05 * (1 - night) + 0.75 * night
 			ambient.color.set(night > 0.5 ? '#7d8fb8' : '#ffffff')
 			// The shadow falls along the sun's rays onto the ground; at night, faintly straight down (a contact shadow).
 			const l = shadow.k > 0.05 ? toSun : up
