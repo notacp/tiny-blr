@@ -378,7 +378,7 @@ export function createModels(canvas, airport) {
 	let frameNo = 0
 	/** The model of a type in a livery, shared by every aircraft of that kind; undefined until it is built. */
 	const kindOf = (type, cat, paint) => {
-		const key = `${type}|${cat}|${paint.name}|${paint.tail}|${paint.body}`
+		const key = `${type}|${cat}|${paint.name}|${paint.tail}|${paint.body}|${paint.art}`
 		let k = kinds.get(key)
 		if (k) k.wanted = frameNo
 		else {
@@ -399,6 +399,7 @@ export function createModels(canvas, airport) {
 		const blades = a.props.map((p) => propeller(p.r).blades.translate(p.x, p.z, -p.y))
 		const geometry = assemble([
 			[a.fuselage, PART.fuselage],
+			[a.fin, PART.fuselage],
 			[a.body, PART.body],
 			[a.gear, PART.gear],
 			...blades.map((g) => [g, PART.blades]),

@@ -22,10 +22,10 @@ export const WINGLETS = new Set(['A19N', 'A20N', 'A21N', 'B738', 'B739', 'B38M',
 
 export const dims = (type, category) => DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
 
-/** Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly). */
+/** Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly, titles), and the mark on the fin. */
 export const AIRLINES = {
-	IGO: { iata: '6E', name: 'IndiGo', tail: '#1b2a8a', belly: '#1b2a8a', engine: '#24358f' },
-	AIC: { iata: 'AI', name: 'Air India', tail: '#c8102e', body: '#fbf8f1' },
+	IGO: { iata: '6E', name: 'IndiGo', tail: '#1b2a8a', belly: '#1b2a8a', engine: '#24358f', art: 'dots' },
+	AIC: { iata: 'AI', name: 'Air India', tail: '#c8102e', body: '#fbf8f1', art: 'vista' },
 	AXB: { iata: 'IX', name: 'Air India Express', tail: '#f26b21', belly: '#12a5a0' },
 	AKJ: { iata: 'QP', name: 'Akasa Air', tail: '#ff6a13', belly: '#5b2a86', engine: '#ff6a13' },
 	SEJ: { iata: 'SG', name: 'SpiceJet', tail: '#d7212e', belly: '#f7b500' },
@@ -33,10 +33,10 @@ export const AIRLINES = {
 	SDG: { iata: 'S5', name: 'Star Air', tail: '#c0392b' },
 	FLG: { iata: 'IC', name: 'Fly91', tail: '#0d5fa8' },
 	BDA: { iata: 'BZ', name: 'Blue Dart', tail: '#0b3a8f', body: '#e8eef8' },
-	UAE: { iata: 'EK', name: 'Emirates', tail: '#d71921' },
+	UAE: { iata: 'EK', name: 'Emirates', tail: '#ffffff', text: '#d71921', art: 'flag' },
 	QTR: { iata: 'QR', name: 'Qatar Airways', tail: '#5c0632', body: '#ecebe8' },
 	ETD: { iata: 'EY', name: 'Etihad', tail: '#bd8b13', body: '#f3ead8' },
-	SIA: { iata: 'SQ', name: 'Singapore Airlines', tail: '#1d2f6f' },
+	SIA: { iata: 'SQ', name: 'Singapore Airlines', tail: '#1d2f6f', art: 'bird' },
 	THA: { iata: 'TG', name: 'Thai Airways', tail: '#5b2d8c' },
 	DLH: { iata: 'LH', name: 'Lufthansa', tail: '#0b1f4f' },
 	BAW: { iata: 'BA', name: 'British Airways', tail: '#0b2b6b', belly: '#0b2b6b' },
@@ -68,7 +68,7 @@ const PLAIN = { tail: '#6f7f95', body: '#ffffff' }
 /** Paint for an aircraft, from its callsign (IGO478) or its flight number's airline code (6E). */
 export function livery(callsign, iata) {
 	const a = AIRLINES[(callsign ?? '').slice(0, 3)] ?? BY_IATA[iata] ?? PLAIN
-	return { tail: a.tail, body: a.body ?? '#ffffff', belly: a.belly ?? '#d9dde3', engine: a.engine ?? '#c9d0d9', name: a.name }
+	return { tail: a.tail, body: a.body ?? '#ffffff', belly: a.belly ?? '#d9dde3', engine: a.engine ?? '#c9d0d9', text: a.text, art: a.art, name: a.name }
 }
 /** IGO478 -> 6E478, or undefined when the airline is not known or the callsign is not a plain number. */
 export function flightNumber(callsign) {

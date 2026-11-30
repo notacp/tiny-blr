@@ -268,17 +268,130 @@ function fin(root, tip, t = 0.1) {
 
 // Liveries
 
+/**
+ * Airline marks on the fins. Drawn here in code for a personal, non-commercial display; turn off if the site goes
+ * public without the airlines' leave (HANDOFF §9.2, §9.4).
+ */
+const LOGOS = true
+/** The livery texture holds the fuselage's band in its top half (v 0 to FUS_V) and the fin, side on, in a box below. */
+const FUS_V = 0.5
+const FIN_BOX = { u0: 0.01, u1: 0.49, v0: 0.52, v1: 0.98 }
+
+/**
+ * Texture coordinates for the fin, seen side on: its leading edge at the root to the right of the box, its tip at the
+ * top. `f` is { x0, x1, z0, z1 }, the fin's extent in body metres. Both sides show the same picture, nose forward.
+ */
+function finUV(g, f) {
+	const p = g.getAttribute('position')
+	const uv = []
+	for (let i = 0; i < p.count; i++) {
+		const x = (p.getX(i) - f.x0) / (f.x1 - f.x0)
+		const z = (p.getY(i) - f.z0) / (f.z1 - f.z0)
+		uv.push(FIN_BOX.u0 + x * (FIN_BOX.u1 - FIN_BOX.u0), FIN_BOX.v0 + (1 - z) * (FIN_BOX.v1 - FIN_BOX.v0))
+	}
+	g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+	return g
+}
+
+/**
+ * Airline marks, each drawn in the fin's frame: metres, origin at `o`, x forward and y up. `h` is the fin's height,
+ * `fin` the fin as given to liveryTexture. Simple shapes that read at map scale, drawn here, not copied artwork.
+ */
+const TAIL_ART = {
+	// A small aircraft made of dots, nose forward.
+	dots(g, h) {
+		const u = h * 0.1
+		const pts = [[3, 0], [2, 0], [1, 0], [0, 0], [-1, 0], [-2, 0], [-3, 0], [0, 1], [-1, 2], [-2, 3], [0, -1], [-1, -2], [-2, -3], [-3, 1.2], [-3, -1.2]]
+		g.fillStyle = '#ffffff'
+		for (const [x, y] of pts) {
+			g.beginPath()
+			g.arc(x * u, y * u, u * 0.32, 0, Math.PI * 2)
+			g.fill()
+		}
+	},
+	// A gold window frame, arched at the top.
+	vista(g, h) {
+		const w = h * 0.32
+		const t = h * 0.62
+		g.strokeStyle = '#c9a24a'
+		g.lineWidth = h * 0.06
+		g.beginPath()
+		g.moveTo(-w / 2, -t / 2)
+		g.lineTo(-w / 2, t / 2 - w / 2)
+		g.arc(0, t / 2 - w / 2, w / 2, Math.PI, 0, true)
+		g.lineTo(w / 2, -t / 2)
+		g.closePath()
+		g.stroke()
+	},
+	// The flag of the UAE across the fin: a red band at the front, green, white and black behind it.
+	flag(g, h) {
+		const w = h * 1.6
+		const t = h * 0.6
+		for (const [i, c] of ['#00843d', '#ffffff', '#111111'].entries()) {
+			g.fillStyle = c
+			g.fillRect(-w / 2, t / 2 - (i + 1) * (t / 3), w * 0.75, t / 3 + 0.01)
+		}
+		g.fillStyle = '#ce1126'
+		g.fillRect(w / 4, -t / 2, w / 4, t)
+	},
+	// A gold bird in flight: a long swept body and tail, one wing raised behind its head.
+	bird(g, h) {
+		const u = h * 0.36
+		g.fillStyle = '#d6a637'
+		g.beginPath()
+		// The body, from the beak forward and up to the forked tail behind and below.
+		g.moveTo(u * 0.95, u * 0.35)
+		g.quadraticCurveTo(u * 0.1, u * 0.05, -u * 0.95, -u * 0.55)
+		g.quadraticCurveTo(-u * 0.2, -u * 0.15, u * 0.95, u * 0.35)
+		g.fill()
+		// The raised wing.
+		g.beginPath()
+		g.moveTo(u * 0.35, u * 0.2)
+		g.quadraticCurveTo(u * 0.05, u * 0.75, -u * 0.55, u * 0.95)
+		g.quadraticCurveTo(-u * 0.15, u * 0.45, -u * 0.05, u * 0.05)
+		g.fill()
+	},
+}
+
+/**
+ * Paints the fin into its box of the livery canvas (`cw` × `ch` pixels): the airline's tail colour, then its mark,
+ * kept within the fin's outline.
+ */
+function paintFin(g, paint, fin, cw, ch) {
+	const mx = ((FIN_BOX.u1 - FIN_BOX.u0) * cw) / (fin.x1 - fin.x0) // canvas px per metre along the fin
+	const mz = ((FIN_BOX.v1 - FIN_BOX.v0) * ch) / (fin.z1 - fin.z0) // and up it
+	/** The canvas point a share `fx` of the chord from the trailing edge (0) to the leading edge (1), `fz` of the way up. */
+	const at = (fx, fz) => {
+		const le = fin.root.x + (fin.tip.x - fin.root.x) * fz
+		const c = fin.root.c + (fin.tip.c - fin.root.c) * fz
+		return [(FIN_BOX.u0 * cw) + (le - c * (1 - fx) - fin.x0) * mx, (FIN_BOX.v0 + (1 - fz) * (FIN_BOX.v1 - FIN_BOX.v0)) * ch]
+	}
+	g.fillStyle = paint.tail
+	g.fillRect(FIN_BOX.u0 * cw, FIN_BOX.v0 * ch, (FIN_BOX.u1 - FIN_BOX.u0) * cw, (FIN_BOX.v1 - FIN_BOX.v0) * ch)
+	const art = LOGOS && TAIL_ART[paint.art]
+	if (!art) return
+	g.save()
+	g.beginPath()
+	for (const p of [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]) g.lineTo(...p)
+	g.clip()
+	g.translate(...at(0.5, 0.48))
+	g.scale(mx, -mz)
+	art(g, fin.z1 - fin.z0)
+	g.restore()
+}
+
 const liveryCache = new Map()
 /**
  * The fuselage's paint, as a texture wrapped round it: u runs from tail to nose, v round from the top (0) by the left
  * side (¼), the belly (½) and the right side (¾). Colours and the airline's name only; no airline's logo is drawn.
  */
-function liveryTexture(paint, L, R) {
-	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${Math.round(L)}|${R.toFixed(1)}`
+function liveryTexture(paint, L, R, fin) {
+	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}`
 	if (liveryCache.has(key)) return liveryCache.get(key)
 	const W = 2048
+	/** The fuselage's band, in canvas pixels tall. */
 	const H = 512
-	const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H })
+	const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H / FUS_V) : Object.assign(document.createElement('canvas'), { width: W, height: H / FUS_V })
 	const g = cv.getContext('2d')
 	const ux = (x) => ((x + L / 2) / L) * W // body x in metres to canvas x
 	const pxPerM = W / L
@@ -357,6 +470,7 @@ function liveryTexture(paint, L, R) {
 			g.restore()
 		}
 	}
+	paintFin(g, paint, fin, W, H / FUS_V)
 	const tex = new THREE.CanvasTexture(cv)
 	tex.colorSpace = THREE.SRGBColorSpace
 	tex.flipY = false
@@ -411,7 +525,7 @@ export function buildAircraft(type, cat, paint) {
 	}
 	const N = 28
 	const fus = loft(st.map(({ x, r, dz }) => ring(x, 0, zc + dz, Math.max(r, 0.02), Math.max(r * 1.04, 0.02), N)), {
-		uv: (i, v) => [(st[i].x + h) / L, v],
+		uv: (i, v) => [(st[i].x + h) / L, v * FUS_V],
 	})
 
 	// Wings: low on a jet, high on a turboprop, swept and tapered, with a little dihedral.
@@ -441,7 +555,9 @@ export function buildAircraft(type, cat, paint) {
 	const finRoot = { x: -h + (prop ? 0.24 : 0.22) * L, z: zc + R * 0.7, c: (prop ? 0.17 : 0.19) * L }
 	const finH = (prop ? 0.21 : wide ? 0.15 : 0.165) * L
 	const finTip = { x: finRoot.x - (prop ? 0.55 : 0.85) * finH, z: finRoot.z + finH, c: (prop ? 0.1 : 0.075) * L }
-	parts.push([fin(finRoot, finTip, 0.11), paint.tail])
+	// The fin takes its paint from the livery texture, so that it can carry the airline's mark.
+	const finShape = { root: finRoot, tip: finTip, x0: Math.min(finRoot.x - finRoot.c, finTip.x - finTip.c), x1: Math.max(finRoot.x, finTip.x), z0: finRoot.z, z1: finTip.z }
+	const finGeometry = finUV(fin(finRoot, finTip, 0.11), finShape)
 	const hs = (prop ? 0.31 : rear ? 0.33 : wide ? 0.34 : 0.36) * S * 0.5
 	const tpRoot = ttail ? { x: finTip.x + 0.01 * L, y: 0.2, z: finTip.z - 0.2, c: finTip.c * 1.1 } : { x: -h + 0.19 * L, y: R * 0.35, z: zc + R * 0.15, c: 0.105 * L }
 	const tpTip = { x: tpRoot.x - (prop ? 0.1 : 0.6) * hs, y: hs, z: tpRoot.z + (ttail ? 0 : 0.06 * hs), c: tpRoot.c * 0.42 }
@@ -525,7 +641,7 @@ export function buildAircraft(type, cat, paint) {
 		if (prop) gearParts.push([lathe([[s.mainX + 1.6, 0.1], [s.mainX + 1.0, 0.6], [s.mainX - 1.2, 0.6], [s.mainX - 2, 0.1]], side * (R * 0.85), zc - R * 0.6, 10), COLOURS.wing])
 	}
 
-	return { shape: s, fuselage: fus, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R), props, lights }
+	return { shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R, finShape), props, lights }
 }
 
 /** Blades of a propeller of radius r, and the disc they sweep, as geometries centred on its hub, facing forward. */
