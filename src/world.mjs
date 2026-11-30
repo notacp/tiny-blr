@@ -56,6 +56,8 @@ export class World {
 		this.events = []
 		/** callsign -> where it flies (see feeds.route), or null when that is not known. */
 		this.routes = new Map()
+		/** Who each transponder belongs to, by its address (VRS standing data, looked up by the server). */
+		this.identity = new Map()
 		/** Taxi times the model has watched for itself: { at, min }. */
 		this.seenTaxi = { in: [], out: [] }
 		this.cap = (p) => (this.onPavement(p) ? RUNWAY_MS : TAXI_MS)
@@ -439,7 +441,8 @@ export class World {
 					if (pk.role === 'arr' && now - pk.since < 40 * MIN) tr.landedAt = tr.obs.lan ?? pk.since
 				}
 			}
-			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg, type: r.type ?? tr.type, cat: r.cat ?? tr.cat, src: r.src })
+			const who = this.identity.get(r.hex)
+			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg ?? who?.reg, type: r.type ?? tr.type ?? who?.type, cat: r.cat ?? tr.cat, src: r.src })
 			this.addFix(tr, { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }, now)
 		}
 		for (const tr of [...this.tracks.values()]) if (!tr.synthetic) this.update(tr, now)
@@ -1212,6 +1215,7 @@ export class World {
 				via: tr.plan.info.via,
 				flight: flight(tr.flight),
 				route: this.routes.get(tr.callsign) ?? undefined,
+				aircraft: this.identity.get(tr.hex) ?? undefined,
 				seen: tr.obs,
 			})
 		}

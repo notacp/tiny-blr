@@ -1,6 +1,7 @@
 // The upstream sources, each fetched and reduced to what the model needs. Nothing here keeps state.
 import { SOURCES, UA } from './config.mjs'
 import { toXY, FT, KT, ELEV_M } from '../public/shared/geo.js'
+import { AIRLINES } from '../public/shared/types.js'
 
 async function get(url, as = 'json', ms = 12_000) {
 	let res
@@ -135,11 +136,49 @@ export async function metar() {
  * known. Routes belong to callsigns, not to days, so an answer is kept for good.
  */
 export async function route(callsign) {
-	const r = (await get(SOURCES.route(callsign)))?.response?.flightroute
-	if (!r) return null
-	const place = (a) => a && { code: a.iata_code, city: a.municipality, name: a.name }
-	// The data is keyed by callsign alone and some of it is stale: a route that does not touch Bengaluru is not this flight's.
-	if (r.origin?.iata_code !== 'BLR' && r.destination?.iata_code !== 'BLR') return null
-	const abroad = [r.origin, r.destination].some((a) => a?.country_iso_name && a.country_iso_name !== 'IN')
-	return { flight: r.callsign_iata, airline: r.airline?.name, from: place(r.origin), to: place(r.destination), ...(abroad ? { abroad } : {}) }
+	const r = await get(SOURCES.route(callsign))
+	const stops = r?._airports
+	if (!stops?.length) return null
+	const place = (a) => a && { code: a.iata, city: a.location, name: a.name }
+	// A flight number may call at several airports (BLR-HYD-DBR); this flight's leg is the one that touches Bengaluru.
+	// One that does not touch it at all is stale or another day's, and is not this flight's.
+	const here = stops.findIndex((a) => a.iata === 'BLR')
+	if (here < 0) return null
+	const from = here > 0 ? stops[here - 1] : stops[here]
+	const to = here > 0 ? stops[here] : stops[here + 1]
+	// Calling here on the way through: which leg it is on is not known, and the route says so.
+	const through = here > 0 && here < stops.length - 1
+	const abroad = [from, to].some((a) => a?.countryiso2 && a.countryiso2 !== 'IN')
+	const airline = AIRLINES[r.airline_code]
+	return {
+		flight: airline ? airline.iata + r.number : r.callsign,
+		airline: airline?.name,
+		from: place(through ? stops[here - 1] : from),
+		to: place(through ? stops[here + 1] : to),
+		...(through ? { via: 'BLR' } : {}),
+		...(abroad ? { abroad } : {}),
+	}
+}
+
+/**
+ * Every aircraft whose transponder address starts with `prefix` (three hex digits), as a Map of address to
+ * { reg, type, model, operator, airline, built }, from VRS's standing data. An empty Map when there is no such file.
+ */
+export async function aircraftFile(prefix) {
+	const out = new Map()
+	const csv = await get(SOURCES.aircraft(prefix.toUpperCase()), 'text').catch((e) => {
+		if (/answered 404/.test(e.message)) return ''
+		throw e
+	})
+	const lines = (csv ?? '').replace(/^\uFEFF/, '').split('\n')
+	const head = lines[0].split(',')
+	const col = (name) => head.indexOf(name)
+	const [icao, regn, type, model, operator, code, year] = ['ICAO', 'Registration', 'ModelICAO', 'ManufacturerAndModel', 'Operator', 'AirlineCode', 'YearBuilt'].map(col)
+	for (const line of lines.slice(1)) {
+		// shortcut: a plain split, as these files hold no quoted commas in the fields read here; use a CSV parser if one appears.
+		const f = line.split(',')
+		if (!f[icao]) continue
+		out.set(f[icao].toLowerCase(), { reg: reg(f[regn]), type: f[type] || undefined, model: f[model] || undefined, operator: f[operator] || undefined, airline: f[code] || undefined, built: Number(f[year]) || undefined })
+	}
+	return out
 }

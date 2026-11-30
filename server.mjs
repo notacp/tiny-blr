@@ -3,7 +3,7 @@
 import http from 'node:http'
 import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED } from './src/config.mjs'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, AIRCRAFT_FILE_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
@@ -68,8 +68,16 @@ const guarded = (name, job) => async () => {
 }
 
 let recorded = 0
+/** adsb.lol's requests today (UTC), and when it was last asked. */
+const lol = { day: '', n: 0, last: 0 }
 const positions = guarded('positions', async () => {
-	const names = ['adsbLol', 'adsbFi']
+	const now0 = Date.now()
+	const day = new Date(now0).toISOString().slice(0, 10)
+	if (lol.day !== day) Object.assign(lol, { day, n: 0 })
+	// adsb.fi every turn; adsb.lol now and then, or every turn while adsb.fi is failing, within its daily allowance.
+	const lolDue = now0 - lol.last >= EVERY.adsbLol || status.adsbFi?.ok === false
+	const names = lolDue && lol.n < ADSB_LOL_PER_DAY ? ['adsbFi', 'adsbLol'] : ['adsbFi']
+	if (names.includes('adsbLol')) Object.assign(lol, { n: lol.n + 1, last: now0 })
 	const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
 	const reports = []
 	results.forEach((r, i) => {
@@ -92,8 +100,8 @@ const positions = guarded('positions', async () => {
 	}
 })
 
-/** Looks up where each newly heard callsign flies, one at a time and never twice. */
-const routes = (await readJson('routes2.json')) ?? {}
+/** Looks up where each newly heard callsign flies, one at a time and never twice. (routes3: VRS's data, not adsbdb's.) */
+const routes = (await readJson('routes3.json')) ?? {}
 if (world) for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const lookups = guarded('routes', async () => {
 	const next = [...world.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && !(c in routes))
@@ -102,9 +110,32 @@ const lookups = guarded('routes', async () => {
 		routes[next] = await feeds.route(next)
 		world.routes.set(next, routes[next])
 		mark('routes', true, { n: Object.keys(routes).length })
-		writeFile(file('routes2.json'), JSON.stringify(routes)).catch(() => {})
+		writeFile(file('routes3.json'), JSON.stringify(routes)).catch(() => {})
 	} catch (e) {
 		mark('routes', false, { error: e.message })
+	}
+})
+
+/**
+ * Who each newly heard aircraft is (registration, type, model, operator, year built), from VRS's standing data: one
+ * file per three-digit transponder prefix, fetched once a week at most and kept.
+ */
+const identities = (await readJson('aircraft.json')) ?? {}
+const aircraftFiles = new Map()
+if (world) for (const [k, v] of Object.entries(identities)) if (v) world.identity.set(k, v)
+const identify = guarded('aircraft', async () => {
+	const hex = [...world.tracks.values()].map((t) => t.hex).find((h) => h && /^[0-9a-f]{6}$/.test(h) && !(h in identities))
+	if (!hex) return
+	const prefix = hex.slice(0, 3)
+	try {
+		let f = aircraftFiles.get(prefix)
+		if (!f || Date.now() - f.at > AIRCRAFT_FILE_MS) aircraftFiles.set(prefix, (f = { at: Date.now(), rows: await feeds.aircraftFile(prefix) }))
+		identities[hex] = f.rows.get(hex) ?? null
+		if (identities[hex]) world.identity.set(hex, identities[hex])
+		mark('aircraft', true, { n: Object.values(identities).filter(Boolean).length })
+		writeFile(file('aircraft.json'), JSON.stringify(identities)).catch(() => {})
+	} catch (e) {
+		mark('aircraft', false, { error: e.message })
 	}
 })
 
@@ -146,6 +177,7 @@ if (world) {
 	await positions()
 	setInterval(positions, EVERY.adsb)
 	setInterval(lookups, 1500)
+	setInterval(identify, 1500)
 	setInterval(schedule, EVERY.flights)
 	setInterval(weather, EVERY.metar)
 	setInterval(() => writeFile(file('state.json'), JSON.stringify(world.dump(Date.now()))).catch(() => {}), 15_000)

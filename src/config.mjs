@@ -24,13 +24,25 @@ export const SOURCES = {
 	 */
 	flights: (yyyymmdd, kind) => `https://gateway.bengaluruairport.com/fis/v2/api/aodb/flight-infos/${yyyymmdd}/${kind}`,
 	metar: 'https://aviationweather.gov/api/data/metar?ids=VOBL&format=raw',
-	/** Where a callsign flies from and to, from adsbdb's open route data. */
-	route: (callsign) => `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(callsign)}`,
+	/**
+	 * Where a callsign flies from and to: Virtual Radar Server's standing data (CC0), as adsb.lol publishes it. (adsbdb's
+	 * routes, used before, may not be republished without their compiler's leave.)
+	 */
+	route: (callsign) => `https://vrs-standing-data.adsb.lol/routes/${callsign.slice(0, 2)}/${callsign}.json`,
+	/** The aircraft whose transponder addresses start with a three-digit prefix: VRS standing data (CC0) on GitHub. */
+	aircraft: (prefix) => `https://raw.githubusercontent.com/vradarserver/standing-data/main/aircraft/schema-01/${prefix[0]}/${prefix.slice(0, 2)}/${prefix}.csv`,
 	osm: `https://api.openstreetmap.org/api/0.6/map.json?bbox=${BBOX.join(',')}`,
 }
 export const AIRPORT_FEED = process.env.AIRPORT_FEED === '1'
 
-/** How often each source is asked, in ms. Both ADS-B networks ask for no more than about one request a second. */
-export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000 }
+/**
+ * How often each source is asked, in ms. adsb.fi asks for no more than one request a second. adsb.lol allows only
+ * about 500 requests a day without a key (it answers 429 beyond), so it is asked every `adsbLol` ms as a second
+ * opinion, and every turn only while adsb.fi is failing, within ADSB_LOL_PER_DAY.
+ */
+export const EVERY = { adsb: 6000, adsbLol: 180_000, flights: 60_000, metar: 10 * 60_000 }
+export const ADSB_LOL_PER_DAY = 450
+/** A file of aircraft (one transponder prefix) is fetched again after this long, in ms. */
+export const AIRCRAFT_FILE_MS = 7 * 24 * 3600_000
 /** Upstream polling stops when no page has asked for this long. */
 export const IDLE_MS = 45_000

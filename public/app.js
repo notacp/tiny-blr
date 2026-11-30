@@ -618,6 +618,8 @@ function renderCard() {
 		f && ['Scheduled', hm(f.sched) + (f.est && Math.abs(f.est - f.sched) > 60_000 ? `, now ${hm(f.est)}` : '')],
 		f && ['Status', f.status],
 		f && [f.kind === 'arr' ? 'Arrives at' : 'Leaves from', [f.terminal, f.gate && `gate ${f.gate}`, f.belt && `belt ${f.belt}`].filter(Boolean).join(', ')],
+		ac.aircraft?.model && ['Aircraft', [ac.aircraft.model, ac.aircraft.built && `built ${ac.aircraft.built}`].filter(Boolean).join(', ')],
+		ac.aircraft?.operator && ac.aircraft.operator !== (f?.airline ?? rt?.airline) && ['Operator', ac.aircraft.operator],
 		ac.stand && ['Stand', ac.stand],
 		ac.rw && ['Runway', ac.rw],
 		ac.via?.length && ['Taxi via', ac.via.join(' ')],
@@ -627,7 +629,7 @@ function renderCard() {
 	].filter(Boolean)
 	card.innerHTML = `
 		<h2>${esc(f?.flight ?? rt?.flight ?? ac.callsign ?? ac.reg ?? ac.id)} <span>${it.parked ? '' : `<button id="follow" class="${follow ? 'on' : ''}" title="Keep this aircraft in the middle (F)">${follow ? 'Following' : 'Follow'}</button>`} <a id="close" title="Close">×</a></span></h2>
-		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name, where].filter(Boolean).join(' · ') || 'Flight not known')}</div>
+		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name ?? ac.aircraft?.operator, where, rt?.via && 'calls here on the way'].filter(Boolean).join(' · ') || 'Flight not known')}</div>
 		<div class="chips"><span class="chip phase">${esc(it.phase)}</span>${[ac.type, ac.reg, ac.callsign].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>
 		${rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
 		${steps.length ? `<ul class="steps">${steps.join('')}</ul>` : ''}
