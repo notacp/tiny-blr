@@ -1,17 +1,22 @@
 // The upstream sources, each fetched and reduced to what the model needs. Nothing here keeps state.
-import { SOURCES, UA } from './config.mjs'
+import { SOURCES, UA, ADSB_LOL_KEY } from './config.mjs'
 import { toXY, FT, KT, ELEV_M } from '../public/shared/geo.js'
 import { AIRLINES } from '../public/shared/types.js'
 
-async function get(url, as = 'json', ms = 12_000) {
+async function get(url, as = 'json', ms = 12_000, extra = {}) {
 	let res
 	try {
-		res = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : 'text/plain' }, signal: AbortSignal.timeout(ms) })
+		res = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : 'text/plain', ...extra }, signal: AbortSignal.timeout(ms) })
 	} catch (e) {
 		throw new Error(`${new URL(url).host} could not be reached (${e.cause?.code ?? e.name})`)
 	}
 	if (res.status === 404 && as === 'json') return undefined
-	if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`)
+	if (!res.ok) {
+		const e = new Error(`${new URL(url).host} answered ${res.status}`)
+		// How long the source asks to be left alone, in seconds, when it says.
+		e.retryAfter = Number(res.headers.get('retry-after')) || undefined
+		throw e
+	}
 	return as === 'json' ? res.json() : res.text()
 }
 
@@ -23,7 +28,7 @@ const reg = (r) => (r ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || undefine
  * the ground), ground, gs (m/s), trk (degrees), vs (m/s), src }.
  */
 export async function adsb(name) {
-	const j = await get(SOURCES[name])
+	const j = await get(SOURCES[name], 'json', 12_000, name === 'adsbLol' && ADSB_LOL_KEY ? { 'x-api-key': ADSB_LOL_KEY } : {})
 	// Ages are counted from the moment the network made its answer, which it states and which can be seconds before
 	// the answer arrives here. Its clock is trusted only if it roughly agrees with this one.
 	const here = Date.now()

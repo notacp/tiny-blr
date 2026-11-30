@@ -1,9 +1,20 @@
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const DATA = path.join(ROOT, 'data')
 export const PUBLIC = path.join(ROOT, 'public')
+
+/** Local secrets (.env, never committed): NAME=value lines, under anything already in the environment. */
+const local = (() => {
+	try {
+		return Object.fromEntries(readFileSync(path.join(ROOT, '.env'), 'utf8').split('\n').filter((l) => /^\s*[A-Z_]+\s*=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]))
+	} catch {
+		return {}
+	}
+})()
+const env = (name) => process.env[name] ?? local[name]
 
 export const PORT = Number(process.env.PORT) || 8787
 /** Sent with every upstream request, so each source can see who is asking. */
@@ -33,14 +44,20 @@ export const SOURCES = {
 	aircraft: (prefix) => `https://raw.githubusercontent.com/vradarserver/standing-data/main/aircraft/schema-01/${prefix[0]}/${prefix.slice(0, 2)}/${prefix}.csv`,
 	osm: `https://api.openstreetmap.org/api/0.6/map.json?bbox=${BBOX.join(',')}`,
 }
-export const AIRPORT_FEED = process.env.AIRPORT_FEED === '1'
+export const AIRPORT_FEED = env('AIRPORT_FEED') === '1'
 
 /**
- * How often each source is asked, in ms. Both ADS-B networks are asked every turn: at BLR adsb.lol hears far more
- * (13 aircraft, 7 on the ground, against adsb.fi's 5 and none, on 30 Nov 2026). adsb.lol limits requests without a
- * key and answers 429 beyond its limit; it is then left alone for ADSB_LOL_REST_MS.
+ * How often each source is asked, in ms. adsb.fi is asked every turn. At BLR adsb.lol hears far more (13 aircraft, 7
+ * on the ground, against adsb.fi's 5 and none, on 30 Nov 2026), but allows 500 requests a day per IP without a key
+ * and 1,000 with a free key (adsb.lol/mmb), the day ending at 00:00 UTC. Its share is spread over ADSB_LOL_HOURS of
+ * viewing a day: about every 29 s with a key, 58 s without, never more often than every turn. Over quota it answers
+ * 429 with Retry-After, which is obeyed.
  */
 export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000 }
+export const ADSB_LOL_KEY = env('ADSB_LOL_KEY')
+export const ADSB_LOL_PER_DAY = ADSB_LOL_KEY ? 1000 : 500
+export const ADSB_LOL_HOURS = 8
+/** Rest after a 429 that gives no Retry-After, in ms. */
 export const ADSB_LOL_REST_MS = 5 * 60_000
 /** A file of aircraft (one transponder prefix) is fetched again after this long, in ms. */
 export const AIRCRAFT_FILE_MS = 7 * 24 * 3600_000
