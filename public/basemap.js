@@ -3,6 +3,7 @@
 import { TILT } from './view.js'
 import { groundPattern } from './textures.js'
 import { propsFor } from './props.js'
+import { addLandmarks } from './shared/landmarks.js'
 
 const C = {
 	land: '#d5dcc0',
@@ -67,6 +68,7 @@ const hits = (a, b, pad = 0) => a[0] - pad < b[2] && a[2] + pad > b[0] && a[1] -
 
 /** Works out once what drawing needs of the airport: boxes to cull by, and each stand's lead-in. */
 export function prepare(airport) {
+	addLandmarks(airport)
 	const withBox = (list, key) => list.forEach((f) => (f.box = box(f[key] ?? f)))
 	withBox(airport.cover, 'poly')
 	withBox(airport.aprons, 'poly')

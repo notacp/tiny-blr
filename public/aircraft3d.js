@@ -10,6 +10,7 @@
 import * as THREE from './vendor/three.min.js'
 import { dims, DIMS, QUADS, PROPS, WINGLETS, LAYOUT } from './shared/types.js'
 import { AIRFRAMES } from './shared/airframes.js'
+import { STATUE, ATC_TOWER, T2 } from './shared/landmarks.js'
 
 const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900', 'GA5C'])
 const WIDEBODY = (S) => S > 44
@@ -971,6 +972,8 @@ export function buildBuildings(buildings) {
 	const parts = []
 	buildings.forEach((b, n) => {
 		if (!(b.h >= 2.5) || b.poly.length < 3) return
+		if (b.kind === 'statue') return statue(parts)
+		if (b.name === ATC_TOWER) return atcTower(parts, b)
 		const ring = b.poly.at(-1)[0] === b.poly[0][0] && b.poly.at(-1)[1] === b.poly[0][1] ? b.poly.slice(0, -1) : b.poly
 		const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
 		const canopy = b.kind === 'roof'
@@ -991,7 +994,8 @@ export function buildBuildings(buildings) {
 		parts.push([g, null])
 		if (canopy) return
 		facades(parts, ring, b, key, wall)
-		seams(parts, ring, b, roof)
+		if (b.name === T2) ribs(parts, ring, b, T2_SKYLIGHT_M, 3, 0.35, FACADE.glass, 6)
+		else if (area(ring) >= SEAM_ROOF_M2) ribs(parts, ring, b, SEAM_M, 0.14, 0.12, `#${roof.clone().multiplyScalar(0.9).getHexString()}`, 0.6)
 		// Roof furniture
 		const a = area(ring)
 		if (a < 250) return
@@ -1098,17 +1102,19 @@ function facades(parts, ring, b, key, wall) {
 const SEAM_ROOF_M2 = 2500
 const SEAM_M = 5
 
+/** Terminal 2's long skylights run this far apart (m). */
+const T2_SKYLIGHT_M = 32
+
 /**
- * The standing seams of a large metal roof, added to `parts`: thin ribs along its longest side, each cut to the roof's
- * outline (where a line across it goes in and out of the outline, the rib runs between).
+ * Ribs along a roof's longest side, `every` metres apart, each `width` wide and standing `lift` above the roof, kept
+ * `inset` metres inside the outline (where a line across the roof goes in and out of the outline, the rib runs
+ * between): a metal roof's standing seams, or Terminal 2's skylights.
  */
-function seams(parts, ring, b, roof) {
-	if (area(ring) < SEAM_ROOF_M2) return
+function ribs(parts, ring, b, every, width, lift, ribColour, inset) {
 	const along = grain(ring)
 	const across = [-along[1], along[0]]
-	const ribColour = `#${roof.clone().multiplyScalar(0.9).getHexString()}`
 	const vs = ring.map((p) => p[0] * across[0] + p[1] * across[1])
-	for (let v = Math.min(...vs) + SEAM_M / 2; v < Math.max(...vs); v += SEAM_M) {
+	for (let v = Math.min(...vs) + every / 2; v < Math.max(...vs); v += every) {
 		// Where the line at `v` across the roof crosses the outline, as distances along it.
 		const hitsAt = []
 		for (let i = 0; i < ring.length; i++) {
@@ -1122,12 +1128,59 @@ function seams(parts, ring, b, roof) {
 		}
 		hitsAt.sort((x, y) => x - y)
 		for (let i = 0; i + 1 < hitsAt.length; i += 2) {
-			const [u0, u1] = [hitsAt[i] + 0.6, hitsAt[i + 1] - 0.6]
+			const [u0, u1] = [hitsAt[i] + inset, hitsAt[i + 1] - inset]
 			if (u1 - u0 < 2) continue
-			const at = (u) => [along[0] * u + across[0] * v, along[1] * u + across[1] * v, b.h + 0.06]
-			parts.push([beam(at(u0), at(u1), 0.14, 0.12), ribColour])
+			const at = (u) => [along[0] * u + across[0] * v, along[1] * u + across[1] * v, b.h + lift / 2]
+			parts.push([beam(at(u0), at(u1), width, lift), ribColour])
 		}
 	}
+}
+
+/** A cylinder about a vertical axis at map (x, y), from height z0 to z1, radius r (bottom r0 if given), as a part. */
+function drum(x, y, z0, z1, r, r0 = r) {
+	const g = new THREE.CylinderGeometry(r, r0, z1 - z0, 28)
+	g.translate(...B(x, y, (z0 + z1) / 2))
+	return g
+}
+
+/**
+ * The air traffic control tower: a square beige shaft with a dark window strip up its face, a broad round platform,
+ * the glazed cab, a round roof and an antenna mast (Wikimedia Commons photographs; heights from OSM's 65 m).
+ */
+function atcTower(parts, b) {
+	const x = b.poly.reduce((s, p) => s + p[0], 0) / b.poly.length
+	const y = b.poly.reduce((s, p) => s + p[1], 0) / b.poly.length
+	const top = b.h
+	const cab = top - 13
+	parts.push([beam([x, y, 0], [x, y, cab], 8.5, 8.5), '#cfc3a3'])
+	parts.push([beam([x, y + 4.3, 3], [x, y + 4.3, cab - 2], 1.6, 0.3), '#5d5a52'])
+	parts.push([drum(x, y, cab, cab + 1.4, 9.5, 8.5), '#e8e6e0'])
+	parts.push([drum(x, y, cab + 1.4, cab + 5.4, 7.5), '#3f5866'])
+	parts.push([drum(x, y, cab + 5.4, cab + 6.2, 8.2, 7.6), '#ecebe6'])
+	parts.push([beam([x, y, cab + 6.2], [x, y, top], 0.3, 0.3), COLOURS.metal])
+}
+
+/**
+ * The Statue of Prosperity: a stepped granite pedestal and a standing bronze figure in a long robe, sword raised in his
+ * right hand, wearing a turban (Wikimedia Commons photographs). STATUE.h is to the sword's tip.
+ */
+function statue(parts) {
+	const [x, y] = STATUE.at
+	const f = [Math.sin((STATUE.faces * Math.PI) / 180), Math.cos((STATUE.faces * Math.PI) / 180)]
+	const r = [f[1], -f[0]]
+	const at = (fw, rt, z) => [x + f[0] * fw + r[0] * rt, y + f[1] * fw + r[1] * rt, z]
+	const granite = '#b9b2a6'
+	const bronze = '#6e5236'
+	for (const [w, z0, z1] of [[14, 0, 1.2], [11, 1.2, 2.4], [7, 2.4, 8]]) parts.push([beam(at(0, 0, z0), at(0, 0, z1), w, w), granite])
+	for (const side of [-1, 1]) parts.push([beam(at(0, side * 1.1, 8), at(0, side * 1.2, 17), 1.6, 1.6), bronze])
+	parts.push([beam(at(0, 0, 14), at(0, 0, 25), 4.4, 2.8), bronze])
+	parts.push([beam(at(0, -2.4, 24), at(0.6, -2.8, 17), 1.1, 1.1), bronze])
+	parts.push([beam(at(0, 2.4, 24), at(0.8, 3, 21.5), 1.1, 1.1), bronze])
+	parts.push([beam(at(0.8, 3, 21.5), at(1, 3.2, STATUE.h), 0.4, 0.25), '#8a7a5c'])
+	const head = new THREE.SphereGeometry(1.5, 14, 10)
+	head.translate(...B(...at(0, 0, 26.6)))
+	parts.push([head, bronze])
+	parts.push([drum(...at(0, 0, 0).slice(0, 2), 27.6, 29.6, 1.5, 1.7), bronze])
 }
 
 /** Like merge, but a part given no colour keeps the colours it carries. */

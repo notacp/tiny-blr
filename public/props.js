@@ -2,6 +2,7 @@
 // and lamp posts along the main roads. Laid out at random but from fixed seeds, so they stay put and every bake
 // matches. Shared by the 3D layer (models.js, which draws them) and the base map (basemap.js, which paints their
 // shadows). Ground metres throughout: x east, y north.
+import { T2 } from './shared/landmarks.js'
 
 /** Trees stand this far from a road's edge (m), every so often along it (m, at random between). */
 const TREE_OFF_M = 4
@@ -9,6 +10,9 @@ const TREE_EVERY_M = [9, 18]
 /** In green spaces, one tree to this much ground (m²), and in woods. */
 const TREE_GREEN_M2 = 900
 const TREE_WOOD_M2 = 140
+/** Terminal 2's garden: trees this far apart (m), in rows this far out from its landside front (m). */
+const GARDEN_EVERY_M = 7
+const GARDEN_ROWS_M = [9, 17]
 /** Lamp posts along the main roads: this far apart (m), this far out from the edge (m). */
 const LAMP_EVERY_M = 38
 const LAMP_OFF_M = 1.5
@@ -135,6 +139,25 @@ export function propsFor(airport) {
 			}
 		}
 	})
+	// Terminal 2 is "the terminal in a garden": rows of trees along its landside (south-facing) front.
+	for (const b of airport.buildings.filter((b) => b.name === T2)) {
+		const ring = b.poly
+		const rnd = seeded(2002)
+		const signed = ring.reduce((sum, p, i) => sum + p[0] * ring[(i + 1) % ring.length][1] - ring[(i + 1) % ring.length][0] * p[1], 0)
+		for (let i = 0; i < ring.length; i++) {
+			const [a, c] = [ring[i], ring[(i + 1) % ring.length]]
+			const len = Math.hypot(c[0] - a[0], c[1] - a[1])
+			if (len < 5) continue
+			const d = [(c[0] - a[0]) / len, (c[1] - a[1]) / len]
+			const out = signed > 0 ? [d[1], -d[0]] : [-d[1], d[0]]
+			if (out[1] > -0.5) continue
+			for (let t = 3; t < len - 3; t += GARDEN_EVERY_M)
+				for (const off of GARDEN_ROWS_M) {
+					const q = [a[0] + d[0] * t + out[0] * off, a[1] + d[1] * t + out[1] * off]
+					if (!blocked(q[0], q[1], 1)) tree(rnd, q[0], q[1])
+				}
+		}
+	}
 	airport.cover.forEach((c, n) => {
 		if (c.kind !== 'green' && c.kind !== 'wood') return
 		const box = boxOf(c.poly)
