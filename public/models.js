@@ -28,6 +28,8 @@ const OUTLINE_PX = 0.8
 const OUTLINE_MIN_PX = 0.4
 const OUTLINE_FULL_AT_PX = 120
 const INK = '#39414e'
+/** The white of car park bay lines. */
+const BAY_PAINT = '#f4f4ef'
 const SHADOW_COLOUR = '#0e1624'
 /** How soft a shadow's edge is: metres of blur, held between these CSS pixel widths. */
 const SHADOW_BLUR_M = 0.3
@@ -339,7 +341,7 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 	// The painted bays in the car parks, a hair above the ground.
 	const bayLines = new THREE.LineSegments(
 		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(parked.bays.flatMap(([x1, y1, x2, y2]) => [x1, 0.03, -y1, x2, 0.03, -y2]), 3)),
-		new THREE.LineBasicMaterial({ color: '#f4f4ef', transparent: true, opacity: 0.8 }),
+		new THREE.LineBasicMaterial({ color: BAY_PAINT, transparent: true, opacity: 0.8 }),
 	)
 	scene.add(bayLines)
 	// Trees and street lamps round the airfield (props.js), one draw each.
@@ -572,6 +574,8 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
 			cars.visible = !onTiles && s > 0.3
 			bayLines.visible = !onTiles && s > 0.5
+			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
+			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
 			trees.visible = !onTiles && s > 0.15
 			lampPosts.visible = !onTiles && s > 0.3
 			lamps.material.uniforms.uPx.value = s * dpr
