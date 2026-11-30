@@ -807,7 +807,7 @@ try {
 		const plots = await fetch('/ground/plots.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 		if (plots && airport.ground) airport.ground.plots = plots
 	}
-	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake })
+	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
 	resize()
 	sky()
 	home()

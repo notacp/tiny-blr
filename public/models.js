@@ -62,6 +62,106 @@ function outlinePx(lengthPx) {
 	return Math.min(OUTLINE_PX, Math.max(OUTLINE_MIN_PX, (lengthPx / OUTLINE_FULL_AT_PX) * OUTLINE_PX))
 }
 
+/**
+ * The cloud deck: everything beyond the airport lies under cloud, as a model on a table would end at its edge. A
+ * plane CLOUD_M up (above every building outside the fence, below every aircraft in the air) with a clearing over the
+ * aerodrome, its edge soft and broken by the clouds' own shapes.
+ */
+const CLOUD_M = 60
+/** The cloud deck's size (m), the clearing's reach beyond the aerodrome's fence (m), and how soft its edge is (m). */
+const CLOUD_SIZE_M = 24_000
+const CLEARING_M = 650
+const CLEARING_SOFT_M = 600
+/** How many times the cloud pattern repeats across the deck, and how fast it drifts (deck widths a second). */
+const CLOUD_REPEAT = 7
+const CLOUD_DRIFT = [0.0000035, 0.0000012]
+/** The deck moves on in steps of this many milliseconds, so that it costs a redraw a second, not one every frame. */
+const CLOUD_STEP_MS = 1000
+
+const CLOUD_VERTEX = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`
+const CLOUD_FRAGMENT = `
+uniform sampler2D uMask;
+uniform sampler2D uNoise;
+uniform vec2 uDrift;
+uniform vec3 uLit;
+uniform vec3 uShade;
+varying vec2 vUv;
+void main() {
+	float n = texture2D(uNoise, vUv * ${CLOUD_REPEAT}.0 + uDrift).r;
+	float n2 = texture2D(uNoise, vUv * ${CLOUD_REPEAT * 3}.0 - uDrift * 1.7 + 0.37).r;
+	float clear = texture2D(uMask, vUv).r;
+	// Cloud where the clearing fades, its edge pushed in and out by the cloud pattern.
+	float d = smoothstep(0.3, 0.72, (1.0 - clear) * 1.15 + (n * 0.7 + n2 * 0.3 - 0.5) * 0.7);
+	vec3 c = mix(uShade, uLit, smoothstep(0.3, 0.8, n * 0.65 + n2 * 0.35));
+	gl_FragColor = vec4(c, d * 0.97);
+	#include <colorspace_fragment>
+}`
+
+/** A square of tileable cloud noise, `size` pixels: a few octaves of smoothed random values that wrap at the edges. */
+function cloudNoise(size = 256) {
+	let a = 9781
+	const rnd = () => ((a = (a * 16807) % 2147483647) / 2147483647)
+	const out = new Float32Array(size * size)
+	for (const [cells, weight] of [[4, 0.5], [8, 0.25], [16, 0.15], [32, 0.1]]) {
+		const grid = Array.from({ length: cells * cells }, rnd)
+		const at = (i, j) => grid[(((j % cells) + cells) % cells) * cells + (((i % cells) + cells) % cells)]
+		const ease = (t) => t * t * (3 - 2 * t)
+		for (let y = 0; y < size; y++)
+			for (let x = 0; x < size; x++) {
+				const u = (x / size) * cells
+				const v = (y / size) * cells
+				const i = Math.floor(u)
+				const j = Math.floor(v)
+				const fu = ease(u - i)
+				const fv = ease(v - j)
+				const top = at(i, j) * (1 - fu) + at(i + 1, j) * fu
+				const bottom = at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu
+				out[y * size + x] += (top * (1 - fv) + bottom * fv) * weight
+			}
+	}
+	const cv = document.createElement('canvas')
+	cv.width = cv.height = size
+	const g = cv.getContext('2d')
+	const img = g.createImageData(size, size)
+	for (let k = 0; k < out.length; k++) {
+		const v = Math.round(out[k] * 255)
+		img.data.set([v, v, v, 255], k * 4)
+	}
+	g.putImageData(img, 0, 0)
+	const t = new THREE.CanvasTexture(cv)
+	t.wrapS = t.wrapT = THREE.RepeatWrapping
+	return t
+}
+
+/** The clearing over the aerodrome, as a texture over the cloud deck: white where clear, black under cloud. */
+function clearingMask(airport, centre) {
+	const size = 1024
+	const k = size / CLOUD_SIZE_M
+	const cv = document.createElement('canvas')
+	cv.width = cv.height = size
+	const g = cv.getContext('2d')
+	g.fillStyle = '#000'
+	g.fillRect(0, 0, size, size)
+	// Deck texture x runs east; v runs north (the plane is laid flat with its top edge to the north).
+	g.setTransform(k, 0, 0, -k, size / 2 - centre[0] * k, size / 2 + centre[1] * k)
+	g.filter = `blur(${CLEARING_SOFT_M * k}px)`
+	g.fillStyle = g.strokeStyle = '#fff'
+	g.lineWidth = CLEARING_M * 2
+	g.lineJoin = 'round'
+	for (const poly of airport.airfield) {
+		g.beginPath()
+		poly.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)))
+		g.closePath()
+		g.fill()
+		g.stroke()
+	}
+	const t = new THREE.CanvasTexture(cv)
+	t.flipY = true
+	return t
+}
+
 /** Reads a vertex's part matrix, and the aircraft's own values, from the part texture. */
 const PARTS_VERTEX = `
 uniform sampler2D uParts;
@@ -190,7 +290,7 @@ function lampsOn(it, night) {
  * where WebGL is not to be had (the page then draws its flat aircraft instead). With `bake`, the picture is kept after
  * drawing (so the bake can copy it) and the jet bridges, which move, are left out.
  */
-export function createModels(canvas, airport, { bake = false } = {}) {
+export function createModels(canvas, airport, { bake = false, clouds: cloudy = true } = {}) {
 	let renderer
 	try {
 		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: bake })
@@ -391,6 +491,21 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 	}
 	scene.add(houses)
 
+	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
+	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
+	const deck = new THREE.Mesh(
+		new THREE.PlaneGeometry(CLOUD_SIZE_M, CLOUD_SIZE_M).rotateX(-Math.PI / 2),
+		new THREE.ShaderMaterial({
+			vertexShader: CLOUD_VERTEX, fragmentShader: CLOUD_FRAGMENT, transparent: true, depthWrite: false,
+			uniforms: { uMask: { value: clearingMask(airport, deckCentre) }, uNoise: { value: cloudNoise() }, uDrift: { value: new THREE.Vector2() }, uLit: { value: new THREE.Color('#c6cbd2') }, uShade: { value: new THREE.Color('#9aa2ae') } },
+		}),
+	)
+	deck.position.set(deckCentre[0], CLOUD_M, -deckCentre[1])
+	deck.renderOrder = 8
+	deck.frustumCulled = false
+	deck.visible = cloudy && !bake
+	scene.add(deck)
+
 	// The aircraft's lamps, ground pools and spinning propeller discs, each one draw for all aircraft.
 	const lamps = new THREE.Points(
 		new THREE.BufferGeometry(),
@@ -548,10 +663,16 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 			// What would be drawn, to a quarter of a pixel; when it is as last time, the last picture stands.
 			const px = (x) => Math.round(x * s * 4)
 			const lit = items.map((it) => lampsOn(it, night))
-			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length}`
+			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
+			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
+
+			// The clouds drift, and darken with the night.
+			deck.material.uniforms.uDrift.value.set(step * CLOUD_STEP_MS * CLOUD_DRIFT[0], step * CLOUD_STEP_MS * CLOUD_DRIFT[1])
+			deck.material.uniforms.uLit.value.set('#c6cbd2').lerp(new THREE.Color('#3a4560'), night * 0.85)
+			deck.material.uniforms.uShade.value.set('#9aa2ae').lerp(new THREE.Color('#222a3d'), night * 0.85)
 
 			// The camera
 			const r = new THREE.Vector3(view.r[0], 0, -view.r[1])
