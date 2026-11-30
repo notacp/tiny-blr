@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, AIRCRAFT_FILE_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
-import { World } from './src/world.mjs'
+import { World, VOBL_STAND_RULES } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
 
 await mkdir(DATA, { recursive: true })
@@ -42,7 +42,7 @@ async function loadAirport() {
 }
 
 const airport = await loadAirport()
-const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}) : undefined
+const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}, VOBL_STAND_RULES) : undefined
 world?.restore(await readJson('state.json'), Date.now())
 const status = {}
 const mark = (name, ok, detail) => {

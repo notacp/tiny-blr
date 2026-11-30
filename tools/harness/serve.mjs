@@ -12,11 +12,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const fixtures = path.join(root, 'tools/fixtures')
 const at = +(process.argv[2] ?? 3700)
 const port = +(process.argv[3] ?? 8899)
-const { World } = await import(path.join(root, 'src/world.mjs'))
+const { World, VOBL_STAND_RULES } = await import(path.join(root, 'src/world.mjs'))
 const airport = JSON.parse(readFileSync(process.env.AIRPORT ?? path.join(fixtures, 'airport.json'), 'utf8'))
 const polls = readFileSync(path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
-const world = new World(airport)
+const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const T0 = polls[0].now
 let last = T0

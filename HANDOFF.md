@@ -371,15 +371,15 @@ correctness, not speed.
 30 fps and prints the figures below. The baseline on 30 Nov 2026, before which the same figures were 14.4 / 38 / 5.45
 / 349 / 475 / 1,454 / 121:
 
-| Measure | Now |
-|---|---|
-| ground accel p99 | 1.88 m/s² |
-| ground yaw p99 | 12.8 °/s |
-| lateral p99 | 1.12 m/s² |
-| one-frame speed steps | 44 |
-| pivots on the spot | 36 frames |
-| backwards frames | 518 |
-| air speed jumps | 27 |
+| Measure | Now (since the eAIP stand rules, 30 Nov 2026) | Before them |
+|---|---|---|
+| ground accel p99 | 1.87 m/s² | 1.88 |
+| ground yaw p99 | 13.0 °/s | 12.8 |
+| lateral p99 | 1.17 m/s² | 1.12 |
+| one-frame speed steps | 47 | 44 |
+| pivots on the spot | 36 frames | 36 |
+| backwards frames | 370 | 518 |
+| air speed jumps | 27 | 27 |
 
 A graphics change must leave these within 10 %. `--worst` lists the worst moments if something regresses. `npm test`
 also checks that what has been drawn is never changed and that a taxiing aircraft stays on paved ground.

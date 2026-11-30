@@ -13,7 +13,24 @@ import { makeGraph, RUNWAY } from './graph.mjs'
 import { aboveField } from './feeds.mjs'
 import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at } from './paths.mjs'
 import { dist, unit, bearing, angDiff, clamp } from '../public/shared/geo.js'
-import { flightNumber } from '../public/shared/types.js'
+import { flightNumber, dims } from '../public/shared/types.js'
+import { readFileSync } from 'node:fs'
+
+/**
+ * BLR's published rules for which stands must stay empty while another is used (authored/vobl-stands.json, from India's
+ * eAIP): { [stand]: { blocks: [stands], when: 'any' | 'widebody' } }. Empty where the file is missing. Passed to a
+ * World for the real airport only; a made-up airfield's stand numbers would match them by chance.
+ */
+export const VOBL_STAND_RULES = (() => {
+	try {
+		return JSON.parse(readFileSync(new URL('../authored/vobl-stands.json', import.meta.url), 'utf8')).stands
+	} catch {
+		return {}
+	}
+})()
+/** Wingspan (m) from which an aircraft is code D or wider, a widebody in the stand rules. */
+const CODE_D_M = 36
+const wide = (type, cat) => dims(type, cat)[0] > CODE_D_M
 
 /** The page draws this far behind real time, and the line is left alone up to this long after what is being drawn. */
 export const DELAY_MS = 12_000
@@ -35,7 +52,8 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1]
 const median = (a) => (a.length ? a.slice().sort((x, y) => x - y)[a.length >> 1] : undefined)
 
 export class World {
-	constructor(airport, learned = {}) {
+	constructor(airport, learned = {}, standRules = {}) {
+		this.standRules = standRules
 		this.airport = airport
 		this.g = makeGraph(airport.graph)
 		this.stands = airport.stands.filter((s) => s.node !== undefined)
@@ -289,6 +307,24 @@ export class World {
 	}
 
 	/**
+	 * Stands that the rules close while others are in use: those a used stand blocks (always, or only while a
+	 * widebody stands on it). `except` is the track asking, whose own stand does not count.
+	 */
+	closedStands(except) {
+		const out = new Set()
+		const close = (ref, type, cat) => {
+			const r = this.standRules[ref]
+			if (r && (r.when === 'any' || wide(type, cat))) for (const b of r.blocks) out.add(b)
+		}
+		for (const p of this.parked.values()) close(p.stand, p.type, p.cat)
+		for (const t of this.tracks.values()) {
+			if (t.hex === except?.hex) continue
+			for (const ref of new Set([t.stand, t.target])) if (ref) close(ref, t.type, t.cat)
+		}
+		return out
+	}
+
+	/**
 	 * The stand an arrival is expected to park on: the one its gate has led to before, else a free one by its terminal;
 	 * and always one it has kept getting nearer to, not one it has passed or turned away from.
 	 */
@@ -296,7 +332,14 @@ export class World {
 		const taken = this.occupied(tr)
 		const byRef = (ref) => this.stands.find((s) => s.ref === ref)
 		const closed = (s) => tr.closed?.[`s:${s.ref}`] ?? 0
-		const open = this.stands.filter((s) => !taken.has(s.ref) && !s.ref.startsWith('#'))
+		// Free, not closed by a neighbour's use, and not one whose own use would need a taken neighbour emptied.
+		const closedByRules = this.closedStands(tr)
+		const meWide = wide(tr.type, tr.cat)
+		const fits = (s) => {
+			const r = this.standRules[s.ref]
+			return !(r && (r.when === 'any' || meWide) && r.blocks.some((b) => taken.has(b)))
+		}
+		const open = this.stands.filter((s) => !taken.has(s.ref) && !closedByRules.has(s.ref) && fits(s) && !s.ref.startsWith('#'))
 		const most = open.reduce((m, s) => Math.max(m, closed(s)), -Infinity)
 		const likely = (s) => s && closed(s) >= most - 120
 		if (tr.target && !taken.has(tr.target) && likely(byRef(tr.target)) && ok(byRef(tr.target))) return byRef(tr.target)

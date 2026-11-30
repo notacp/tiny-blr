@@ -7,14 +7,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const rest = process.argv.slice(2)
-const { World } = await import(path.join(project, 'src/world.mjs'))
+const { World, VOBL_STAND_RULES } = await import(path.join(project, 'src/world.mjs'))
 const { makeMover } = await import(path.join(project, 'public/motion.js'))
 const { dims } = await import(path.join(project, 'public/shared/types.js'))
 const fixtures = path.join(project, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
 const polls = readFileSync(path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
-const world = new World(airport)
+const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const FPS = 30, DT = 1 / FPS, DELAY = 12
 const movers = new Map()

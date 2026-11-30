@@ -1,0 +1,1090 @@
+{
+	"source": "India eAIP, AIRAC 2026-11 (aim-india.aai.aero), VOBL AD 2.9 item 1.03 (docking guidance) and AD 2.20 item 6 (parking restrictions on stands). Facts only, taken from AAI's publication; check reuse with AAI before publishing (copyright Airports Authority of India).",
+	"notes": {
+		"any": "whenever this stand is used, the stands in blocks must be empty",
+		"widebody": "only while a code D/E (widebody) aircraft is on this stand; a code C aircraft there blocks nothing",
+		"02": "an A380 on stand 02 also blocks 01, 03 and 04",
+		"V62": "if V63 holds a 747-8, V62 takes aircraft up to 64.0 m span only"
+	},
+	"stands": {
+		"V36": {
+			"blocks": [],
+			"when": "any"
+		},
+		"14": {
+			"blocks": [
+				"13",
+				"15"
+			],
+			"when": "any"
+		},
+		"51": {
+			"blocks": [
+				"51W",
+				"52W"
+			],
+			"when": "widebody"
+		},
+		"83": {
+			"blocks": [
+				"82"
+			],
+			"when": "any"
+		},
+		"V37": {
+			"blocks": [
+				"V38"
+			],
+			"when": "any"
+		},
+		"15": {
+			"blocks": [
+				"14",
+				"16"
+			],
+			"when": "any"
+		},
+		"52W": {
+			"blocks": [
+				"52"
+			],
+			"when": "any"
+		},
+		"83A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V38": {
+			"blocks": [
+				"V37",
+				"V39"
+			],
+			"when": "any"
+		},
+		"16": {
+			"blocks": [
+				"15",
+				"17"
+			],
+			"when": "widebody"
+		},
+		"52": {
+			"blocks": [
+				"52W",
+				"53W"
+			],
+			"when": "widebody"
+		},
+		"84": {
+			"blocks": [
+				"85"
+			],
+			"when": "any"
+		},
+		"V39": {
+			"blocks": [
+				"V38"
+			],
+			"when": "any"
+		},
+		"17": {
+			"blocks": [
+				"18",
+				"16"
+			],
+			"when": "any"
+		},
+		"53W": {
+			"blocks": [
+				"53"
+			],
+			"when": "any"
+		},
+		"84A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V40": {
+			"blocks": [
+				"V41"
+			],
+			"when": "any"
+		},
+		"18": {
+			"blocks": [
+				"17",
+				"19"
+			],
+			"when": "any"
+		},
+		"53": {
+			"blocks": [
+				"53W",
+				"54W"
+			],
+			"when": "widebody"
+		},
+		"85": {
+			"blocks": [
+				"84",
+				"86"
+			],
+			"when": "any"
+		},
+		"V41": {
+			"blocks": [
+				"V40",
+				"V42"
+			],
+			"when": "any"
+		},
+		"19": {
+			"blocks": [
+				"18"
+			],
+			"when": "any"
+		},
+		"54W": {
+			"blocks": [
+				"53"
+			],
+			"when": "any"
+		},
+		"86": {
+			"blocks": [
+				"85"
+			],
+			"when": "any"
+		},
+		"V42": {
+			"blocks": [
+				"V41"
+			],
+			"when": "any"
+		},
+		"20": {
+			"blocks": [
+				"21"
+			],
+			"when": "any"
+		},
+		"54": {
+			"blocks": [
+				"55"
+			],
+			"when": "any"
+		},
+		"86A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V43": {
+			"blocks": [
+				"V44"
+			],
+			"when": "any"
+		},
+		"21": {
+			"blocks": [
+				"20",
+				"22"
+			],
+			"when": "any"
+		},
+		"55": {
+			"blocks": [
+				"54",
+				"56"
+			],
+			"when": "widebody"
+		},
+		"87": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V44": {
+			"blocks": [
+				"V43",
+				"V45"
+			],
+			"when": "any"
+		},
+		"22": {
+			"blocks": [
+				"21"
+			],
+			"when": "any"
+		},
+		"56": {
+			"blocks": [
+				"55",
+				"57"
+			],
+			"when": "any"
+		},
+		"88": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V45": {
+			"blocks": [
+				"V44"
+			],
+			"when": "any"
+		},
+		"23": {
+			"blocks": [
+				"24"
+			],
+			"when": "any"
+		},
+		"57": {
+			"blocks": [
+				"56",
+				"58"
+			],
+			"when": "widebody"
+		},
+		"89": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V46": {
+			"blocks": [
+				"V47"
+			],
+			"when": "any"
+		},
+		"24": {
+			"blocks": [
+				"23",
+				"25"
+			],
+			"when": "any"
+		},
+		"58": {
+			"blocks": [
+				"57"
+			],
+			"when": "any"
+		},
+		"90": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V47": {
+			"blocks": [
+				"V46",
+				"V48"
+			],
+			"when": "any"
+		},
+		"25": {
+			"blocks": [
+				"24"
+			],
+			"when": "any"
+		},
+		"59": {
+			"blocks": [
+				"60"
+			],
+			"when": "any"
+		},
+		"91": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V48": {
+			"blocks": [
+				"V47"
+			],
+			"when": "any"
+		},
+		"26": {
+			"blocks": [
+				"27"
+			],
+			"when": "any"
+		},
+		"60": {
+			"blocks": [
+				"59",
+				"61"
+			],
+			"when": "any"
+		},
+		"92": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V49": {
+			"blocks": [
+				"V50"
+			],
+			"when": "any"
+		},
+		"27": {
+			"blocks": [
+				"26",
+				"28"
+			],
+			"when": "any"
+		},
+		"61": {
+			"blocks": [
+				"60",
+				"62"
+			],
+			"when": "any"
+		},
+		"93": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V50": {
+			"blocks": [
+				"V49",
+				"V51"
+			],
+			"when": "any"
+		},
+		"28": {
+			"blocks": [
+				"27"
+			],
+			"when": "any"
+		},
+		"62": {
+			"blocks": [
+				"61",
+				"63"
+			],
+			"when": "any"
+		},
+		"94": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V51": {
+			"blocks": [
+				"V50"
+			],
+			"when": "any"
+		},
+		"29": {
+			"blocks": [
+				"30"
+			],
+			"when": "any"
+		},
+		"63": {
+			"blocks": [
+				"62",
+				"64"
+			],
+			"when": "any"
+		},
+		"95": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V52": {
+			"blocks": [
+				"V53"
+			],
+			"when": "any"
+		},
+		"30": {
+			"blocks": [
+				"29",
+				"31"
+			],
+			"when": "any"
+		},
+		"64": {
+			"blocks": [
+				"63",
+				"65"
+			],
+			"when": "any"
+		},
+		"96": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V53": {
+			"blocks": [
+				"V52",
+				"V54"
+			],
+			"when": "any"
+		},
+		"31": {
+			"blocks": [
+				"30"
+			],
+			"when": "any"
+		},
+		"65": {
+			"blocks": [
+				"64"
+			],
+			"when": "any"
+		},
+		"97": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V54": {
+			"blocks": [
+				"V53"
+			],
+			"when": "any"
+		},
+		"32": {
+			"blocks": [],
+			"when": "any"
+		},
+		"66": {
+			"blocks": [
+				"67"
+			],
+			"when": "any"
+		},
+		"98": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V55": {
+			"blocks": [],
+			"when": "any"
+		},
+		"33": {
+			"blocks": [
+				"34"
+			],
+			"when": "any"
+		},
+		"67": {
+			"blocks": [
+				"66",
+				"68"
+			],
+			"when": "any"
+		},
+		"99": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V56": {
+			"blocks": [
+				"V57"
+			],
+			"when": "any"
+		},
+		"34": {
+			"blocks": [
+				"33",
+				"35"
+			],
+			"when": "any"
+		},
+		"68": {
+			"blocks": [
+				"67"
+			],
+			"when": "any"
+		},
+		"100": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V57": {
+			"blocks": [
+				"V56",
+				"V58"
+			],
+			"when": "any"
+		},
+		"35": {
+			"blocks": [
+				"34"
+			],
+			"when": "any"
+		},
+		"69": {
+			"blocks": [
+				"70"
+			],
+			"when": "any"
+		},
+		"101": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V58": {
+			"blocks": [
+				"V57"
+			],
+			"when": "any"
+		},
+		"36": {
+			"blocks": [
+				"37"
+			],
+			"when": "any"
+		},
+		"69A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"102": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V59": {
+			"blocks": [
+				"V60"
+			],
+			"when": "any"
+		},
+		"37": {
+			"blocks": [
+				"36",
+				"38"
+			],
+			"when": "any"
+		},
+		"70": {
+			"blocks": [
+				"69",
+				"71"
+			],
+			"when": "any"
+		},
+		"103": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V60": {
+			"blocks": [
+				"V59",
+				"V61"
+			],
+			"when": "any"
+		},
+		"38": {
+			"blocks": [
+				"37"
+			],
+			"when": "any"
+		},
+		"71": {
+			"blocks": [
+				"70"
+			],
+			"when": "any"
+		},
+		"104": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V61": {
+			"blocks": [
+				"V60"
+			],
+			"when": "any"
+		},
+		"39": {
+			"blocks": [
+				"40"
+			],
+			"when": "any"
+		},
+		"71A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"105": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V62": {
+			"blocks": [],
+			"when": "any"
+		},
+		"40": {
+			"blocks": [
+				"39",
+				"41"
+			],
+			"when": "widebody"
+		},
+		"72": {
+			"blocks": [
+				"73"
+			],
+			"when": "any"
+		},
+		"106": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V63": {
+			"blocks": [],
+			"when": "any"
+		},
+		"41": {
+			"blocks": [
+				"42"
+			],
+			"when": "any"
+		},
+		"72A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"107": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V68": {
+			"blocks": [
+				"V69"
+			],
+			"when": "any"
+		},
+		"42": {
+			"blocks": [
+				"41",
+				"43"
+			],
+			"when": "widebody"
+		},
+		"73": {
+			"blocks": [
+				"72",
+				"74"
+			],
+			"when": "any"
+		},
+		"108": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V69": {
+			"blocks": [
+				"V68",
+				"V70"
+			],
+			"when": "any"
+		},
+		"43": {
+			"blocks": [],
+			"when": "any"
+		},
+		"74": {
+			"blocks": [
+				"73"
+			],
+			"when": "any"
+		},
+		"109": {
+			"blocks": [],
+			"when": "any"
+		},
+		"V70": {
+			"blocks": [
+				"V69"
+			],
+			"when": "any"
+		},
+		"45": {
+			"blocks": [],
+			"when": "any"
+		},
+		"74A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"110": {
+			"blocks": [],
+			"when": "any"
+		},
+		"1": {
+			"blocks": [
+				"2"
+			],
+			"when": "any"
+		},
+		"47": {
+			"blocks": [],
+			"when": "any"
+		},
+		"75": {
+			"blocks": [
+				"76"
+			],
+			"when": "any"
+		},
+		"111": {
+			"blocks": [],
+			"when": "any"
+		},
+		"2": {
+			"blocks": [
+				"1",
+				"3"
+			],
+			"when": "any"
+		},
+		"49": {
+			"blocks": [],
+			"when": "any"
+		},
+		"75A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"112": {
+			"blocks": [],
+			"when": "any"
+		},
+		"3": {
+			"blocks": [
+				"2"
+			],
+			"when": "any"
+		},
+		"501": {
+			"blocks": [
+				"502"
+			],
+			"when": "any"
+		},
+		"76": {
+			"blocks": [
+				"75",
+				"77"
+			],
+			"when": "any"
+		},
+		"113": {
+			"blocks": [
+				"114"
+			],
+			"when": "any"
+		},
+		"4": {
+			"blocks": [
+				"5"
+			],
+			"when": "any"
+		},
+		"502": {
+			"blocks": [
+				"501",
+				"503"
+			],
+			"when": "any"
+		},
+		"77": {
+			"blocks": [
+				"76"
+			],
+			"when": "any"
+		},
+		"114": {
+			"blocks": [
+				"113",
+				"115"
+			],
+			"when": "any"
+		},
+		"5": {
+			"blocks": [
+				"4",
+				"6"
+			],
+			"when": "any"
+		},
+		"503": {
+			"blocks": [
+				"502"
+			],
+			"when": "any"
+		},
+		"77A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"115": {
+			"blocks": [
+				"114"
+			],
+			"when": "any"
+		},
+		"6": {
+			"blocks": [
+				"5"
+			],
+			"when": "any"
+		},
+		"504": {
+			"blocks": [
+				"505"
+			],
+			"when": "any"
+		},
+		"78": {
+			"blocks": [
+				"79"
+			],
+			"when": "any"
+		},
+		"116": {
+			"blocks": [],
+			"when": "any"
+		},
+		"7": {
+			"blocks": [
+				"8"
+			],
+			"when": "any"
+		},
+		"505": {
+			"blocks": [
+				"504",
+				"506"
+			],
+			"when": "widebody"
+		},
+		"78A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"117": {
+			"blocks": [],
+			"when": "any"
+		},
+		"8": {
+			"blocks": [
+				"7",
+				"9"
+			],
+			"when": "any"
+		},
+		"506": {
+			"blocks": [
+				"505"
+			],
+			"when": "any"
+		},
+		"79": {
+			"blocks": [
+				"78",
+				"80"
+			],
+			"when": "any"
+		},
+		"118": {
+			"blocks": [
+				"119"
+			],
+			"when": "any"
+		},
+		"9": {
+			"blocks": [
+				"8"
+			],
+			"when": "any"
+		},
+		"507": {
+			"blocks": [],
+			"when": "any"
+		},
+		"80": {
+			"blocks": [
+				"79"
+			],
+			"when": "any"
+		},
+		"119": {
+			"blocks": [
+				"118",
+				"120"
+			],
+			"when": "any"
+		},
+		"10": {
+			"blocks": [
+				"11"
+			],
+			"when": "any"
+		},
+		"508": {
+			"blocks": [],
+			"when": "any"
+		},
+		"80A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"120": {
+			"blocks": [
+				"119"
+			],
+			"when": "any"
+		},
+		"11": {
+			"blocks": [
+				"10",
+				"12"
+			],
+			"when": "any"
+		},
+		"509": {
+			"blocks": [],
+			"when": "any"
+		},
+		"81": {
+			"blocks": [
+				"82"
+			],
+			"when": "any"
+		},
+		"121": {
+			"blocks": [
+				"122"
+			],
+			"when": "any"
+		},
+		"12": {
+			"blocks": [
+				"11"
+			],
+			"when": "any"
+		},
+		"510": {
+			"blocks": [],
+			"when": "any"
+		},
+		"81A": {
+			"blocks": [],
+			"when": "any"
+		},
+		"122": {
+			"blocks": [
+				"121",
+				"123"
+			],
+			"when": "any"
+		},
+		"13": {
+			"blocks": [
+				"14"
+			],
+			"when": "any"
+		},
+		"51W": {
+			"blocks": [
+				"51"
+			],
+			"when": "any"
+		},
+		"82": {
+			"blocks": [
+				"81",
+				"83"
+			],
+			"when": "any"
+		},
+		"123": {
+			"blocks": [
+				"122"
+			],
+			"when": "any"
+		}
+	},
+	"dockingGuidance": [
+		"V36",
+		"V37",
+		"V38",
+		"V39",
+		"V40",
+		"V41",
+		"V42",
+		"V43",
+		"V44",
+		"V45",
+		"V46",
+		"V47",
+		"V48",
+		"V49",
+		"V50",
+		"V51",
+		"V52",
+		"V53",
+		"V54",
+		"V55",
+		"V56",
+		"V57",
+		"V58",
+		"V59",
+		"V60",
+		"V61",
+		"V62",
+		"V63",
+		"V68",
+		"V69",
+		"V70",
+		"02",
+		"03",
+		"05",
+		"06",
+		"08",
+		"09",
+		"11",
+		"12",
+		"13",
+		"14",
+		"15",
+		"16",
+		"17",
+		"18",
+		"19",
+		"20",
+		"22",
+		"23",
+		"25",
+		"26",
+		"28",
+		"29",
+		"31",
+		"32",
+		"87",
+		"89",
+		"91",
+		"93",
+		"95",
+		"97",
+		"99",
+		"101",
+		"103",
+		"105",
+		"106",
+		"107",
+		"108",
+		"111",
+		"112",
+		"113",
+		"115",
+		"116",
+		"117",
+		"118",
+		"120",
+		"121",
+		"123"
+	]
+}
