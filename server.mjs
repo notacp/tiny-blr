@@ -3,7 +3,7 @@
 import http from 'node:http'
 import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, AIRCRAFT_FILE_MS } from './src/config.mjs'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_REST_MS, AIRCRAFT_FILE_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World, VOBL_STAND_RULES } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
@@ -68,23 +68,20 @@ const guarded = (name, job) => async () => {
 }
 
 let recorded = 0
-/** adsb.lol's requests today (UTC), and when it was last asked. */
-const lol = { day: '', n: 0, last: 0 }
+/** Until when adsb.lol is left alone after answering 429 (too many requests). */
+let lolRestUntil = 0
 const positions = guarded('positions', async () => {
-	const now0 = Date.now()
-	const day = new Date(now0).toISOString().slice(0, 10)
-	if (lol.day !== day) Object.assign(lol, { day, n: 0 })
-	// adsb.fi every turn; adsb.lol now and then, or every turn while adsb.fi is failing, within its daily allowance.
-	const lolDue = now0 - lol.last >= EVERY.adsbLol || status.adsbFi?.ok === false
-	const names = lolDue && lol.n < ADSB_LOL_PER_DAY ? ['adsbFi', 'adsbLol'] : ['adsbFi']
-	if (names.includes('adsbLol')) Object.assign(lol, { n: lol.n + 1, last: now0 })
+	const names = Date.now() < lolRestUntil ? ['adsbFi'] : ['adsbLol', 'adsbFi']
 	const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
 	const reports = []
 	results.forEach((r, i) => {
 		if (r.status === 'fulfilled') {
 			reports.push(...r.value)
 			mark(names[i], true, { n: r.value.length })
-		} else mark(names[i], false, { error: r.reason.message })
+		} else {
+			mark(names[i], false, { error: r.reason.message })
+			if (names[i] === 'adsbLol' && /answered 429/.test(r.reason.message)) lolRestUntil = Date.now() + ADSB_LOL_REST_MS
+		}
 	})
 	const now = Date.now()
 	world.ingest(reports, now)

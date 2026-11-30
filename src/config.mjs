@@ -36,12 +36,12 @@ export const SOURCES = {
 export const AIRPORT_FEED = process.env.AIRPORT_FEED === '1'
 
 /**
- * How often each source is asked, in ms. adsb.fi asks for no more than one request a second. adsb.lol allows only
- * about 500 requests a day without a key (it answers 429 beyond), so it is asked every `adsbLol` ms as a second
- * opinion, and every turn only while adsb.fi is failing, within ADSB_LOL_PER_DAY.
+ * How often each source is asked, in ms. Both ADS-B networks are asked every turn: at BLR adsb.lol hears far more
+ * (13 aircraft, 7 on the ground, against adsb.fi's 5 and none, on 30 Nov 2026). adsb.lol limits requests without a
+ * key and answers 429 beyond its limit; it is then left alone for ADSB_LOL_REST_MS.
  */
-export const EVERY = { adsb: 6000, adsbLol: 180_000, flights: 60_000, metar: 10 * 60_000 }
-export const ADSB_LOL_PER_DAY = 450
+export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000 }
+export const ADSB_LOL_REST_MS = 5 * 60_000
 /** A file of aircraft (one transponder prefix) is fetched again after this long, in ms. */
 export const AIRCRAFT_FILE_MS = 7 * 24 * 3600_000
 /** Upstream polling stops when no page has asked for this long. */
