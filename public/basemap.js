@@ -11,12 +11,12 @@ const C = {
 	green: '#9dbd86',
 	wood: '#9fbf8c',
 	urban: '#dedbd0',
-	water: '#a9cbdc',
+	water: '#5d7766',
 	airfield: '#93b47c',
 	road: '#8d9096',
 	roadEdge: '#d4d1c8',
 	rail: '#8d8a84',
-	apron: '#b8ab9a',
+	apron: '#d6d2c9',
 	taxiway: '#5a5d66',
 	shoulder: '#767880',
 	runway: '#4a4d55',
@@ -36,6 +36,8 @@ const BUILDING = {
 }
 /** From this scale up (CSS px per metre) the ground is textured; below it the texture would only shimmer. */
 const TEXTURE_FROM = 0.5
+/** How strongly the grass texture's grain shows over the Sentinel-2 ground (0 to 1). */
+const GROUND_GRAIN = 0.18
 /** Touchdown zone marks: [metres from the threshold, bars each side] (ICAO Annex 14 pattern for a long runway). */
 const TDZ = [[150, 3], [300, 3], [600, 2], [750, 2], [900, 1]]
 /** Rubber streaks drawn at each runway end. */
@@ -184,13 +186,35 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		ctx.stroke()
 	}
 
-	for (const kind of ['urban', 'farm']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
-	ctx.fillStyle = ground('grass', C.airfield)
-	ctx.beginPath()
-	for (const poly of airport.airfield) trace(ctx, poly, true)
-	ctx.fill()
-	fillAll(airport.cover, ground('grass', C.green), (f) => f.kind === 'green')
-	for (const kind of ['wood', 'water']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+	if (airport.ground) {
+		// The ground as Sentinel-2 saw it, 10 m a pixel, north up (its rows run north to south, so flip it onto the map).
+		const [x0, y0, x1, y1] = airport.ground.extent
+		ctx.save()
+		ctx.translate(x0, y1)
+		ctx.scale(1, -1)
+		ctx.imageSmoothingQuality = 'high'
+		ctx.drawImage(airport.ground.img, 0, 0, x1 - x0, y1 - y0)
+		ctx.restore()
+		// Close up, a fine grain of grass and earth over it, so that it reads as ground and not as a blurred photograph.
+		if (s >= TEXTURE_FROM) {
+			ctx.globalAlpha = GROUND_GRAIN
+			ctx.fillStyle = ground('grass', '#8a8060')
+			ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+			ctx.globalAlpha = 1
+		}
+		// Water's edges as the map draws them, sharper than 10 m pixels, in the lakes' own olive.
+		ctx.globalAlpha = 0.6
+		fillAll(airport.cover, C.water, (f) => f.kind === 'water')
+		ctx.globalAlpha = 1
+	} else {
+		for (const kind of ['urban', 'farm']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+		ctx.fillStyle = ground('grass', C.airfield)
+		ctx.beginPath()
+		for (const poly of airport.airfield) trace(ctx, poly, true)
+		ctx.fill()
+		fillAll(airport.cover, ground('grass', C.green), (f) => f.kind === 'green')
+		for (const kind of ['wood', 'water']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+	}
 
 	// Roads and the railway.
 	if (s > 0.05) {

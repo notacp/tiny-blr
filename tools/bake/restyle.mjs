@@ -25,15 +25,16 @@ const opt = (name, fallback) => {
 /** The image model on fal.ai: Google's image editor (Gemini image, "Nano Banana"). */
 const MODEL = 'google/nano-banana-2.1/edit'
 const PROMPT = [
-	'Repaint this image as a richly detailed hand-painted illustration of a miniature model airport seen from above at',
-	'an angle, like a fine, clean isometric diorama illustration. Give every surface painted detail: concrete with neat',
-	'slab joints, smooth asphalt, textured grass with tufts, building walls with windows, mullions and panel lines,',
-	'roofs with vents, units and edges, cars with shine. Keep it clean and tidy like a well-kept model: only light,',
-	'subtle wear, no heavy stains, dirt, grime or tyre marks. Keep the same colours as the original. Soft shading,',
-	'crisp markings. It is one piece of a larger map, so treat it as a crop: keep the composition, scale and framing',
-	'exactly the same, and keep every building, wall, roof edge, road, taxiway, line, marking, car and shadow where it is,',
-	'at the same size and shape. Do not move, remove or resize anything, and do not add new objects, text, people,',
-	'vehicles or aircraft. No border, no vignette.',
+	'Repaint this image as a hand-drawn illustration of a miniature model airport seen from above at an angle, in a',
+	'clean isometric map style: flat painted colours with soft shading, and a thin dark ink outline on every edge of every',
+	'building, roof, wall, road, kerb, tree and car. It is one piece of a larger map, so treat it as a crop: keep the',
+	'composition, scale and framing exactly the same. Keep every building, roof edge, road, taxiway, runway, apron, line',
+	'and marking exactly where it is, at the same size and shape, and keep the same colours as the original.',
+	'Add small plausible detail where it belongs: units, vents, fans and skylights on roofs, windows on walls, parked cars',
+	'in car park bays, arrows and crossings painted on roads, kerbs, planting and shrubs, texture on grass and concrete.',
+	'Keep every road and taxiway clear: no cars, buses or vehicles on any road, lane or apron (traffic is drawn later).',
+	'Keep it clean and tidy like a well-kept model, with only light wear. Do not add aircraft, people, figures, text,',
+	'numbers, letters or labels of any kind. No border, no vignette.',
 ].join(' ')
 /** How well a result's edges must match its input's (drift() in app.js), and how far the best match may stray (px of 256). */
 const DRIFT_MIN = 0.3

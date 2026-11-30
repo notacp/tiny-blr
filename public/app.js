@@ -111,8 +111,9 @@ function paintBase() {
 
 /** The baked tiles: their manifest (tools/bake), which exist, and the pictures loaded so far. */
 const tiles = { manifest: undefined, dir: 'tiles', have: new Set(), images: new Map() }
-// The restyled tiles where there are any, else the plain bake; `?paint=bake` asks for the plain bake.
-const tileDirs = params.get('paint') === 'bake' ? ['tiles'] : ['tiles-styled', 'tiles']
+// The restyled tiles where there are any, else the plain bake; `?paint=bake` asks for the plain bake, `?paint=vector`
+// for none (the painted map alone).
+const tileDirs = { bake: ['tiles'], vector: [] }[params.get('paint')] ?? ['tiles-styled', 'tiles']
 if (!bake)
 	(async () => {
 		for (const dir of tileDirs) {
@@ -796,6 +797,13 @@ try {
 	const res = await fetch('/api/airport')
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
+	// The ground's true colours from Sentinel-2 (tools/ground/sentinel.py), under the painted map where it reaches.
+	const ground = await fetch('/ground/sentinel.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
+	if (ground) {
+		const img = new Image()
+		img.src = '/ground/sentinel.png'
+		if (await img.decode().then(() => true, () => false)) airport.ground = { ...ground, img }
+	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake })
 	resize()
 	sky()
