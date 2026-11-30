@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 
 const TILT = Math.SQRT1_2
@@ -371,6 +371,25 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 		if (trees.instanceColor) trees.instanceColor.needsUpdate = true
 	}
 	scene.add(trees, lampPosts)
+	// Village houses round the airport (tools/ground/plots.py), one draw for all.
+	const houseList = airport.ground?.plots?.houses ?? []
+	const houses = new THREE.InstancedMesh(houseShape(), painted, Math.max(1, houseList.length))
+	{
+		const m = new THREE.Matrix4()
+		const q = new THREE.Quaternion()
+		const c = new THREE.Color()
+		const yAxis = new THREE.Vector3(0, 1, 0)
+		const tones = airport.ground?.plots?.houseColours ?? ['#e9e6df']
+		houseList.forEach(([x, y, w, l, h, deg, colour], i) => {
+			m.compose(new THREE.Vector3(x, 0, -y), q.setFromAxisAngle(yAxis, (deg * Math.PI) / 180), new THREE.Vector3(l, h, w))
+			houses.setMatrixAt(i, m)
+			houses.setColorAt(i, c.setStyle(tones[colour]))
+		})
+		houses.count = houseList.length
+		houses.instanceMatrix.needsUpdate = true
+		if (houses.instanceColor) houses.instanceColor.needsUpdate = true
+	}
+	scene.add(houses)
 
 	// The aircraft's lamps, ground pools and spinning propeller discs, each one draw for all aircraft.
 	const lamps = new THREE.Points(
@@ -578,6 +597,7 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
 			trees.visible = !onTiles && s > 0.15
 			lampPosts.visible = !onTiles && s > 0.3
+			houses.visible = !onTiles && s > 0.15
 			lamps.material.uniforms.uPx.value = s * dpr
 
 			// The aircraft, kind by kind.

@@ -38,6 +38,14 @@ const BUILDING = {
 const TEXTURE_FROM = 0.5
 /** How strongly the grass texture's grain shows over the Sentinel-2 ground (0 to 1). */
 const GROUND_GRAIN = 0.18
+/** From this scale (CSS px per metre) the farmland is drawn as its plots; further out the plots blur into the picture. */
+const PLOTS_FROM = 0.35
+const bunds = new Map()
+/** A plot's bund colour: its own, darker. */
+const bund = (hex) => {
+	if (!bunds.has(hex)) bunds.set(hex, `rgb(${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.78)).join(' ')})`)
+	return bunds.get(hex)
+}
 /** Touchdown zone marks: [metres from the threshold, bars each side] (ICAO Annex 14 pattern for a long runway). */
 const TDZ = [[150, 3], [300, 3], [600, 2], [750, 2], [900, 1]]
 /** Rubber streaks drawn at each runway end. */
@@ -195,6 +203,31 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		ctx.imageSmoothingQuality = 'high'
 		ctx.drawImage(airport.ground.img, 0, 0, x1 - x0, y1 - y0)
 		ctx.restore()
+		// Close enough to tell one plot from the next, the farmland as its plots: each flat in its colour, with a darker
+		// bund (the earth bank between plots) round it.
+		const plots = airport.ground.plots
+		if (plots && s >= PLOTS_FROM) {
+			const size = plots.cell
+			if (!plots.paths) plots.paths = new Map()
+			ctx.lineWidth = Math.max(px(0.5), 0.6)
+			// A region's plots reach up to about half a cell beyond it.
+			const pad = size / 2
+			for (let i = Math.floor((seen[0] - pad) / size); i <= Math.floor((seen[2] + pad) / size); i++)
+				for (let j = Math.floor((seen[1] - pad) / size); j <= Math.floor((seen[3] + pad) / size); j++) {
+					const list = plots.cells[`${i},${j}`]
+					if (!list) continue
+					for (const p of list) {
+						ctx.beginPath()
+						ctx.moveTo(p[1], p[2])
+						for (let k = 3; k < p.length; k += 2) ctx.lineTo(p[k], p[k + 1])
+						ctx.closePath()
+						ctx.fillStyle = plots.palette[p[0]]
+						ctx.fill()
+						ctx.strokeStyle = bund(plots.palette[p[0]])
+						ctx.stroke()
+					}
+				}
+		}
 		// Close up, a fine grain of grass and earth over it, so that it reads as ground and not as a blurred photograph.
 		if (s >= TEXTURE_FROM) {
 			ctx.globalAlpha = GROUND_GRAIN

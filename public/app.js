@@ -803,6 +803,9 @@ try {
 		const img = new Image()
 		img.src = '/ground/sentinel.png'
 		if (await img.decode().then(() => true, () => false)) airport.ground = { ...ground, img }
+		// The farm plots and village houses laid out from it (tools/ground/plots.py).
+		const plots = await fetch('/ground/plots.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
+		if (plots && airport.ground) airport.ground.plots = plots
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake })
 	resize()

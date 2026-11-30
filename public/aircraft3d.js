@@ -1306,6 +1306,15 @@ export function lampPostShape() {
 	])
 }
 
+/** A village house one metre each way: a box with a low parapet round its flat roof, sat on the ground. */
+export function houseShape() {
+	const g = new THREE.BoxGeometry(1, 1, 1)
+	g.translate(0, 0.5, 0)
+	const lip = new THREE.BoxGeometry(1.02, 0.06, 1.02)
+	lip.translate(0, 1.03, 0)
+	return merge([[g, '#ffffff'], [lip, '#d0ccc4']])
+}
+
 /** One car: a body and a cabin, nose along +x, sat on the ground. */
 export function carShape() {
 	return merge([
