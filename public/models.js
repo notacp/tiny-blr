@@ -17,7 +17,8 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, propeller, shapeOf } from './aircraft3d.js'
+import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { propsFor } from './props.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
@@ -335,6 +336,39 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 		if (cars.instanceColor) cars.instanceColor.needsUpdate = true
 	}
 	scene.add(cars)
+	// The painted bays in the car parks, a hair above the ground.
+	const bayLines = new THREE.LineSegments(
+		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(parked.bays.flatMap(([x1, y1, x2, y2]) => [x1, 0.03, -y1, x2, 0.03, -y2]), 3)),
+		new THREE.LineBasicMaterial({ color: '#f4f4ef', transparent: true, opacity: 0.8 }),
+	)
+	scene.add(bayLines)
+	// Trees and street lamps round the airfield (props.js), one draw each.
+	const { trees: treeList, lamps: postList } = propsFor(airport)
+	const trees = new THREE.InstancedMesh(treeShape(), painted, Math.max(1, treeList.length))
+	const lampPosts = new THREE.InstancedMesh(lampPostShape(), painted, Math.max(1, postList.length))
+	{
+		const m = new THREE.Matrix4()
+		const q = new THREE.Quaternion()
+		const c = new THREE.Color()
+		const yAxis = new THREE.Vector3(0, 1, 0)
+		treeList.forEach((t, i) => {
+			const spread = t.r / TREE_CROWN / t.h
+			m.compose(new THREE.Vector3(t.x, 0, -t.y), q.setFromAxisAngle(yAxis, t.tone * 6.28), new THREE.Vector3(t.h * spread, t.h, t.h * spread))
+			trees.setMatrixAt(i, m)
+			// Each a slightly different green.
+			const k = 0.82 + 0.34 * t.tone
+			trees.setColorAt(i, c.setRGB(k * (0.96 + 0.08 * ((t.tone * 7) % 1)), k, k * 0.95))
+		})
+		postList.forEach((p, i) => {
+			m.compose(new THREE.Vector3(p.x, 0, -p.y), q.setFromAxisAngle(yAxis, ((90 - p.hdg) * Math.PI) / 180), new THREE.Vector3(1, 1, 1))
+			lampPosts.setMatrixAt(i, m)
+		})
+		trees.count = treeList.length
+		lampPosts.count = postList.length
+		for (const mesh of [trees, lampPosts]) mesh.instanceMatrix.needsUpdate = true
+		if (trees.instanceColor) trees.instanceColor.needsUpdate = true
+	}
+	scene.add(trees, lampPosts)
 
 	// The aircraft's lamps, ground pools and spinning propeller discs, each one draw for all aircraft.
 	const lamps = new THREE.Points(
@@ -537,6 +571,9 @@ export function createModels(canvas, airport, { bake = false } = {}) {
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
 			cars.visible = !onTiles && s > 0.3
+			bayLines.visible = !onTiles && s > 0.5
+			trees.visible = !onTiles && s > 0.15
+			lampPosts.visible = !onTiles && s > 0.3
 			lamps.material.uniforms.uPx.value = s * dpr
 
 			// The aircraft, kind by kind.

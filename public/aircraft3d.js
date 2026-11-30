@@ -990,6 +990,8 @@ export function buildBuildings(buildings) {
 		g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
 		parts.push([g, null])
 		if (canopy) return
+		facades(parts, ring, b, key, wall)
+		seams(parts, ring, b, roof)
 		// Roof furniture
 		const a = area(ring)
 		if (a < 250) return
@@ -1050,6 +1052,82 @@ export function buildBuildings(buildings) {
 		}
 	})
 	return mergeColoured(parts)
+}
+
+/** Glazing and frames on terminal walls; window bands, one a floor, on others; facade colours. */
+const FACADE = { glass: '#5b7896', frame: '#dfe4ea', window: '#5f7184' }
+/** A terminal's mullions stand this far apart (m); other buildings' floors are this tall (m). */
+const MULLION_M = 1.8
+const FLOOR_M = 3.6
+/** How far facade parts stand proud of the wall (m), so that they do not fight it for depth. */
+const PROUD_M = 0.08
+
+/**
+ * The detail on a building's walls, added to `parts` in map metres: a terminal's curtain wall (glass between a
+ * plinth and the roof, with mullions and a transom), or an office's band of windows on every floor; and a parapet
+ * round the roof, a shade darker than the walls.
+ */
+function facades(parts, ring, b, key, wall) {
+	if (b.h < 4) return
+	const signed = ring.reduce((sum, p, i) => sum + p[0] * ring[(i + 1) % ring.length][1] - ring[(i + 1) % ring.length][0] * p[1], 0)
+	const glazed = key === 'terminal' || key === 'Terminal 2' || key === 'tower'
+	const parapet = `#${wall.clone().multiplyScalar(0.86).getHexString()}`
+	for (let i = 0; i < ring.length; i++) {
+		const a = ring[i]
+		const c = ring[(i + 1) % ring.length]
+		const len = Math.hypot(c[0] - a[0], c[1] - a[1])
+		if (len < 2) continue
+		const d = [(c[0] - a[0]) / len, (c[1] - a[1]) / len]
+		// Outwards from the building, whichever way its outline runs.
+		const n = signed > 0 ? [d[1], -d[0]] : [-d[1], d[0]]
+		const at = (t, out = PROUD_M) => [a[0] + d[0] * t + n[0] * out, a[1] + d[1] * t + n[1] * out]
+		parts.push([beam([...at(0, 0), b.h + 0.35], [...at(len, 0), b.h + 0.35], 0.35, 0.7), parapet])
+		if (glazed && b.h >= 6) {
+			const z0 = 1.0
+			const z1 = b.h - 1.2
+			parts.push([beam([...at(0), (z0 + z1) / 2], [...at(len), (z0 + z1) / 2], 0.05, z1 - z0), FACADE.glass])
+			parts.push([beam([...at(0, PROUD_M * 2), (z0 + z1) / 2], [...at(len, PROUD_M * 2), (z0 + z1) / 2], 0.12, 0.14), FACADE.frame])
+			for (let t = MULLION_M / 2; t < len; t += MULLION_M) parts.push([beam([...at(t, PROUD_M * 2), z0], [...at(t, PROUD_M * 2), z1], 0.12, 0.12), FACADE.frame])
+		} else if (!glazed && b.h >= 6 && len >= 4) {
+			for (let z = 1.2; z + 1.6 < b.h; z += FLOOR_M) parts.push([beam([...at(0.6), z + 0.75], [...at(len - 0.6), z + 0.75], 0.05, 1.3), FACADE.window])
+		}
+	}
+}
+
+/** Large roofs (m² and up) are metal, in standing seams this far apart (m), a shade darker than the roof. */
+const SEAM_ROOF_M2 = 2500
+const SEAM_M = 5
+
+/**
+ * The standing seams of a large metal roof, added to `parts`: thin ribs along its longest side, each cut to the roof's
+ * outline (where a line across it goes in and out of the outline, the rib runs between).
+ */
+function seams(parts, ring, b, roof) {
+	if (area(ring) < SEAM_ROOF_M2) return
+	const along = grain(ring)
+	const across = [-along[1], along[0]]
+	const ribColour = `#${roof.clone().multiplyScalar(0.9).getHexString()}`
+	const vs = ring.map((p) => p[0] * across[0] + p[1] * across[1])
+	for (let v = Math.min(...vs) + SEAM_M / 2; v < Math.max(...vs); v += SEAM_M) {
+		// Where the line at `v` across the roof crosses the outline, as distances along it.
+		const hitsAt = []
+		for (let i = 0; i < ring.length; i++) {
+			const p = ring[i]
+			const q = ring[(i + 1) % ring.length]
+			const pv = p[0] * across[0] + p[1] * across[1]
+			const qv = q[0] * across[0] + q[1] * across[1]
+			if (pv > v === qv > v) continue
+			const k = (v - pv) / (qv - pv)
+			hitsAt.push((p[0] + (q[0] - p[0]) * k) * along[0] + (p[1] + (q[1] - p[1]) * k) * along[1])
+		}
+		hitsAt.sort((x, y) => x - y)
+		for (let i = 0; i + 1 < hitsAt.length; i += 2) {
+			const [u0, u1] = [hitsAt[i] + 0.6, hitsAt[i + 1] - 0.6]
+			if (u1 - u0 < 2) continue
+			const at = (u) => [along[0] * u + across[0] * v, along[1] * u + across[1] * v, b.h + 0.06]
+			parts.push([beam(at(u0), at(u1), 0.14, 0.12), ribColour])
+		}
+	}
 }
 
 /** Like merge, but a part given no colour keeps the colours it carries. */
@@ -1118,10 +1196,12 @@ export function buildMasts(aprons) {
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
 /**
  * Parked cars filling the car parks in rows, as instance matrices and colours for one car shape: 4.4 m long, along
- * the car park's grain, with a lane between every two rows.
+ * the car park's grain, with a lane between every two rows. The array's `bays` are the painted bay lines, as
+ * [x1, y1, x2, y2] in map metres.
  */
 export function carsFor(parking) {
 	const out = []
+	const bays = []
 	parking.forEach((lot, n) => {
 		const ring = lot.poly
 		if (area(ring) < 300) return
@@ -1139,6 +1219,9 @@ export function carsFor(parking) {
 					const x = c[0] + along[0] * u + across[0] * rv
 					const y = c[1] + along[1] * u + across[1] * rv
 					if (!inside(ring, x, y) || !inside(ring, x + across[0] * 2.4, y + across[1] * 2.4) || !inside(ring, x - across[0] * 2.4, y - across[1] * 2.4)) continue
+					// A painted bay for every place, filled or not: its lines either side, across the row.
+					const bay = (k) => [c[0] + along[0] * (u + k) + across[0] * (rv - 2.5), c[1] + along[1] * (u + k) + across[1] * (rv - 2.5), c[0] + along[0] * (u + k) + across[0] * (rv + 2.5), c[1] + along[1] * (u + k) + across[1] * (rv + 2.5)]
+					bays.push(bay(-1.3), bay(1.3))
 					if (rnd() > full) continue
 					out.push({ x, y, angle: Math.atan2(across[1], across[0]) + (row ? Math.PI : 0) + (rnd() - 0.5) * 0.06, colour: CAR_COLOURS[Math.floor(rnd() * CAR_COLOURS.length)] })
 				}
@@ -1146,7 +1229,28 @@ export function carsFor(parking) {
 			v += 17
 		}
 	})
+	out.bays = bays
 	return out
+}
+
+/** A tree one metre tall: a trunk and a round crown, coloured, to be scaled to each tree's height and spread. */
+export function treeShape() {
+	const crown = new THREE.IcosahedronGeometry(TREE_CROWN, 1)
+	crown.translate(0, 1 - TREE_CROWN, 0)
+	const trunk = new THREE.CylinderGeometry(0.035, 0.05, 0.5, 6)
+	trunk.translate(0, 0.25, 0)
+	return merge([[trunk, '#6b5440'], [crown, '#6f9a55']])
+}
+/** A tree's crown radius as a share of its height, in treeShape. */
+export const TREE_CROWN = 0.35
+
+/** A street lamp: a 9 m pole with an arm reaching 1.8 m forward (body x) and its lamp head. */
+export function lampPostShape() {
+	return merge([
+		[beam([0, 0, 0], [0, 0, 9], 0.18, 0.18), '#8a929c'],
+		[beam([0, 0, 8.85], [1.8, 0, 8.85], 0.1, 0.1), '#8a929c'],
+		[beam([1.5, 0, 8.75], [2.1, 0, 8.75], 0.35, 0.18), '#4a5058'],
+	])
 }
 
 /** One car: a body and a cabin, nose along +x, sat on the ground. */

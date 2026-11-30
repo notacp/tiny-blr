@@ -2,6 +2,7 @@
 // It is drawn once for a view and kept; app.js moves and scales that picture while the view is dragged.
 import { TILT } from './view.js'
 import { groundPattern } from './textures.js'
+import { propsFor } from './props.js'
 
 const C = {
 	land: '#d5dcc0',
@@ -11,8 +12,8 @@ const C = {
 	urban: '#dedbd0',
 	water: '#a9cbdc',
 	airfield: '#93b47c',
-	road: '#f3f0e8',
-	roadEdge: '#c9c5b8',
+	road: '#8d9096',
+	roadEdge: '#d4d1c8',
 	rail: '#8d8a84',
 	apron: '#b8ab9a',
 	taxiway: '#5a5d66',
@@ -34,6 +35,8 @@ const BUILDING = {
 }
 /** From this scale up (CSS px per metre) the ground is textured; below it the texture would only shimmer. */
 const TEXTURE_FROM = 0.5
+/** Road lane lines: dash and gap in metres. */
+const LANE_DASH_M = [3, 6]
 /** A stand's red equipment boxes: side (m), how far ahead of the nose wheel's stop (m) and out to each side (m). */
 const EQUIPMENT_BOX_M = [3.5, 6, 9]
 const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
@@ -176,7 +179,29 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			if (s < 0.12 && (cls === 'service' || cls === 'residential')) continue
 			const w = Math.max(ROAD_WIDTH[cls], px(cls === 'service' ? 0.8 : 1.4))
 			if (s > 0.25) strokeAll(airport.roads, C.roadEdge, w + px(1.2), (f) => f.cls === cls)
-			strokeAll(airport.roads, C.road, w, (f) => f.cls === cls)
+			strokeAll(airport.roads, ground('asphalt', C.road), w, (f) => f.cls === cls)
+		}
+		// Lane markings close up: a dashed line down the middle of every road but a service road, and on the widest a
+		// dashed line between the lanes each way. Lines are offset per segment, which is close enough for dashes.
+		if (s > 0.8) {
+			ctx.strokeStyle = 'rgb(255 255 255 / 0.85)'
+			ctx.lineWidth = 0.15
+			ctx.setLineDash(LANE_DASH_M)
+			ctx.beginPath()
+			for (const r of airport.roads) {
+				if (r.cls === 'service' || r.cls === 'residential' || !hits(r.box, seen)) continue
+				const w = ROAD_WIDTH[r.cls] ?? 6
+				for (const off of w >= 12 ? [0, -w / 4, w / 4] : [0])
+					for (let i = 1; i < r.line.length; i++) {
+						const [a, c] = [r.line[i - 1], r.line[i]]
+						const len = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1
+						const n = [(-(c[1] - a[1]) / len) * off, ((c[0] - a[0]) / len) * off]
+						ctx.moveTo(a[0] + n[0], a[1] + n[1])
+						ctx.lineTo(c[0] + n[0], c[1] + n[1])
+					}
+			}
+			ctx.stroke()
+			ctx.setLineDash([])
 		}
 		ctx.strokeStyle = C.rail
 		ctx.lineWidth = Math.max(3, px(1.2))
@@ -422,6 +447,19 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.closePath()
 		}
 		ctx.fill('nonzero')
+		// The trees' shadows: each crown's, cast along the ground from where it hangs.
+		if (s > 0.15) {
+			ctx.beginPath()
+			for (const t of propsFor(airport).trees) {
+				const lift = t.h * 0.62
+				const c = v.project(t.x + shadow.v[0] * lift, t.y + shadow.v[1] * lift)
+				if (c[0] < -40 || c[1] < -40 || c[0] > v.W + 40 || c[1] > v.H + 40) continue
+				const rx = t.r * s
+				ctx.moveTo(c[0] + rx, c[1])
+				ctx.ellipse(c[0], c[1], rx, rx * TILT, 0, 0, Math.PI * 2)
+			}
+			ctx.fill()
+		}
 	}
 	// (With the 3D layer the buildings are models there, and only their shadows and names are painted here.)
 	if (solids) for (const b of shown) drawBuilding(ctx, v, b, night)
