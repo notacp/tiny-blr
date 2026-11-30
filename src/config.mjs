@@ -23,8 +23,11 @@ export const UA = 'tiny-blr/0.1 (personal prototype; local use)'
 /** OpenStreetMap box around Kempegowda International: west, south, east, north. */
 export const BBOX = [77.675, 13.18, 77.74, 13.218]
 export const CENTER = { lat: 13.1986, lon: 77.7066 }
-/** Aircraft are asked for within this many nautical miles of the field. */
-export const ADSB_RADIUS_NM = 15
+/**
+ * Aircraft are asked for within this many nautical miles of the field: wide enough that arrivals are heard 10 to 15
+ * minutes out, at no extra cost per request (adsb.lol heard 19 aircraft within 40 nm, 13 within 15, on 30 Nov 2026).
+ */
+export const ADSB_RADIUS_NM = 40
 
 export const SOURCES = {
 	adsbLol: `https://api.adsb.lol/v2/lat/${CENTER.lat}/lon/${CENTER.lon}/dist/${ADSB_RADIUS_NM}`,
@@ -57,6 +60,13 @@ export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000 }
 export const ADSB_LOL_KEY = env('ADSB_LOL_KEY')
 export const ADSB_LOL_PER_DAY = ADSB_LOL_KEY ? 1000 : 500
 export const ADSB_LOL_HOURS = 8
+/**
+ * Its pace changes with the field: a third of the even gap while anything taxis, lands or takes off (World.busy),
+ * three times it while all is still, and three times it always once a fifth of the day's quota is left.
+ */
+export const ADSB_LOL_BUSY = 1 / 3
+export const ADSB_LOL_QUIET = 3
+export const ADSB_LOL_RESERVE = 0.2
 /** Rest after a 429 that gives no Retry-After, in ms. */
 export const ADSB_LOL_REST_MS = 5 * 60_000
 /** A file of aircraft (one transponder prefix) is fetched again after this long, in ms. */

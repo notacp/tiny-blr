@@ -79,6 +79,11 @@ const STAND_NEAR = 45
 const STAND_SNAP = 30
 /** A parked aircraft not seen to leave is kept this long, in ms: long enough for a night stop. */
 const PARKED_MAX_MS = 16 * 3600_000
+/** The least position accuracy (NACp) a ground report needs to move an aircraft already placed: 9 is within 30 m. */
+const GROUND_NACP_MIN = 9
+/** Aircraft count as close at hand below this height (m above the field) and within this distance (m). */
+const BUSY_LOW_M = 1000
+const BUSY_NEAR_M = 25_000
 const MIN = 60_000
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1]
@@ -331,6 +336,19 @@ export class World {
 		for (const e of this.ends) add(`e:${e.id}`, e.node)
 	}
 
+	/**
+	 * Whether anything is moving at or near the field: taxiing, or in the air low and close (landing or taking off),
+	 * heard within the last minute. The server asks adsb.lol more often then.
+	 */
+	busy(now) {
+		for (const tr of this.tracks.values()) {
+			const last = tr.fixes.at(-1)
+			if (!last || now - last.t > MIN) continue
+			if (last.ground ? last.gs > 1 : last.z < BUSY_LOW_M && Math.hypot(last.x, last.y) < BUSY_NEAR_M) return true
+		}
+		return false
+	}
+
 	occupied(except) {
 		const out = new Set()
 		for (const p of this.parked.values()) out.add(p.stand)
@@ -520,6 +538,9 @@ export class World {
 					if (pk.role === 'arr' && now - pk.since < 40 * MIN) tr.landedAt = tr.obs.lan ?? pk.since
 				}
 			}
+			// A ground position the transponder itself rates as rough (NACp 8 or less: within 93 m at best) does not move an
+			// aircraft that has a better one; it still places an aircraft heard for the first time.
+			if (r.ground && r.acc !== undefined && r.acc < GROUND_NACP_MIN && tr.fixes.length) continue
 			const who = this.identity.get(r.hex)
 			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg ?? who?.reg, type: r.type ?? tr.type ?? who?.type, cat: r.cat ?? tr.cat, src: r.src })
 			this.addFix(tr, { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }, now)

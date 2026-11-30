@@ -56,6 +56,7 @@ export async function adsb(name) {
 			gs: typeof a.gs === 'number' ? a.gs * KT : ground ? 0 : undefined,
 			trk: typeof trk === 'number' ? trk : undefined,
 			vs: ((a.baro_rate ?? a.geom_rate ?? 0) * FT) / 60,
+			acc: typeof a.nac_p === 'number' ? a.nac_p : undefined,
 			src: name,
 		})
 	}

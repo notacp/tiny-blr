@@ -3,7 +3,7 @@
 import http from 'node:http'
 import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_REST_MS, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, AIRCRAFT_FILE_MS } from './src/config.mjs'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_REST_MS, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, AIRCRAFT_FILE_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World, VOBL_STAND_RULES, calibrateStands } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
@@ -81,9 +81,11 @@ const positions = guarded('positions', async () => {
 	const now0 = Date.now()
 	const day = new Date(now0).toISOString().slice(0, 10)
 	if (lol.day !== day) Object.assign(lol, { day, n: 0, restUntil: 0 })
-	// Its quota spread over a day's viewing: the gap between requests that would spend what is left in ADSB_LOL_HOURS.
+	// Its quota spread over a day's viewing, asked more often while the field is busy and less while it is still.
 	const left = ADSB_LOL_PER_DAY - lol.n
-	const gap = Math.max(EVERY.adsb - 500, (ADSB_LOL_HOURS * 3600_000) / ADSB_LOL_PER_DAY)
+	const even = (ADSB_LOL_HOURS * 3600_000) / ADSB_LOL_PER_DAY
+	const pace = left < ADSB_LOL_PER_DAY * ADSB_LOL_RESERVE || !world.busy(now0) ? ADSB_LOL_QUIET : ADSB_LOL_BUSY
+	const gap = Math.max(EVERY.adsb - 500, even * pace)
 	const ask = left > 0 && now0 >= lol.restUntil && now0 - lol.last >= gap
 	const names = ask ? ['adsbLol', 'adsbFi'] : ['adsbFi']
 	if (ask) {

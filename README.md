@@ -16,7 +16,7 @@ sources only while a page is open, and restarts itself when its code changes.
 
 | What | Source | How often |
 |---|---|---|
-| Aircraft positions | adsb.lol and adsb.fi (volunteer ADS-B receivers; adsb.lol hears far more at BLR) | every 6 s; adsb.lol rests 5 min after a 429 |
+| Aircraft positions within 40 nm | adsb.fi, and adsb.lol (hears far more at BLR) within its daily quota (500, or 1,000 with a free key in .env as ADSB_LOL_KEY) | adsb.fi every 6 s; adsb.lol about every 10–30 s while the field is busy, 1.5–3 min while it is still |
 | Where each callsign flies | Virtual Radar Server standing data (CC0), via vrs-standing-data.adsb.lol | once per callsign |
 | Who each aircraft is (model, operator, year built) | Virtual Radar Server standing data (CC0), on GitHub | once per transponder prefix a week |
 | Gates and the airport's milestones | the airport website's flight feed: **off**, see below | every 60 s |

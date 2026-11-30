@@ -174,6 +174,21 @@ console.log('departure:', seen.map(([s, p]) => `${p}@${s}s`).join(' -> '))
 assert.deepEqual(seen.map((x) => x[1]), ['pushback', 'taxi-out', 'lined up', 'take-off', 'climb'])
 assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 
+// The field is busy while something taxis or is low and close, not while all stands still or flies high and far.
+{
+	const w = new World(airport)
+	const T = 1e12
+	const put = (fix) => w.tracks.set('x', { fixes: [{ t: T - 5000, x: 0, y: 0, z: 0, gs: 0, ground: true, ...fix }] })
+	put({})
+	assert.equal(w.busy(T), false, 'a standing aircraft is not busy')
+	put({ gs: 6 })
+	assert.equal(w.busy(T), true, 'a taxiing aircraft is busy')
+	put({ ground: false, z: 400, x: 8000 })
+	assert.equal(w.busy(T), true, 'one low and close is busy')
+	put({ ground: false, z: 9000, x: 60_000 })
+	assert.equal(w.busy(T), false, 'one high and far is not')
+}
+
 // Stand calibration: three aircraft standing about 10 m east of a stand move it (and its graph node) there; two do
 // not, and nor do three that disagree.
 {
