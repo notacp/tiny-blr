@@ -182,16 +182,43 @@ function inside(poly, x, y) {
 	return hit
 }
 
-/** Which lights an aircraft has on, by what it is doing. */
-function lightsFor(phase, z, speed) {
+/** Which lights an aircraft has on, by what it is doing. `soon` is true when its pushback is due shortly. */
+function lightsFor(phase, z, speed, soon = false) {
 	const flying = z > 3 || ['take-off', 'climb', 'approach', 'final', 'overflight', 'landing', 'lined up'].includes(phase)
 	return {
-		nav: phase !== 'parked',
-		beacon: phase !== 'parked',
+		nav: phase !== 'parked' || soon,
+		// The beacon goes on before pushback, as a warning to the ground crew that engines are about to start.
+		beacon: phase !== 'parked' || soon,
 		strobe: flying,
 		landing: z < 3000 && ['take-off', 'climb', 'approach', 'final', 'landing', 'lined up'].includes(phase),
 		taxi: ['taxi-in', 'taxi-out', 'holding'].includes(phase) && speed > 0.5,
 	}
+}
+
+/** The flap setting is this share of full (landing) flap for take-off. */
+const TAKEOFF_FLAP = 0.35
+/** How quickly the surfaces move towards their setting: time constants in seconds. */
+const EASE_S = { flaps: 3, spoilers: 0.6, reversers: 0.8, steer: 0.35 }
+/** The nose wheel turns no further than this, in degrees. */
+const STEER_MAX = 70
+/** The beacon goes on this many seconds before a planned pushback. */
+const BEACON_BEFORE_S = 150
+const clamp01 = (v) => Math.max(0, Math.min(1, v))
+
+/**
+ * Where an aircraft's flaps (0 up to 1 full), spoilers and reversers (0 or 1) should be, by what it is doing and how
+ * high (metres) and fast (m/s) it is: take-off flap from taxi-out to the climb, flaps running out from 1,200 m to full
+ * by 300 m on approach, spoilers and reversers on the landing roll.
+ */
+function surfacesFor(phase, z, speed) {
+	const flaps =
+		['taxi-out', 'holding', 'lined up', 'take-off'].includes(phase) ? TAKEOFF_FLAP
+		: phase === 'climb' ? TAKEOFF_FLAP * clamp01((900 - z) / 600)
+		: ['approach', 'final'].includes(phase) ? clamp01((1200 - z) / 900)
+		: phase === 'landing' ? 1
+		: 0
+	const rolling = phase === 'landing' && z < 1
+	return { flaps, spoilers: rolling && speed > 15 ? 1 : 0, reversers: rolling && speed > 35 ? 1 : 0 }
 }
 
 const phaseAt = (ac, t) => {
@@ -237,6 +264,18 @@ function frame(ts) {
 			for (const side of [-1, 1]) puffs.push({ x: it.x - f[0] * back - f[1] * side * 4, y: it.y - f[1] * back + f[0] * side * 4, born: ts })
 		}
 		entry.z = it.z
+		// The moving surfaces ease towards where they should be.
+		const want = surfacesFor(phase, it.z, it.speed)
+		const ease = (k) => 1 - Math.exp(-dt / EASE_S[k])
+		for (const k of ['flaps', 'spoilers', 'reversers']) it[k] = entry[k] = (entry[k] ?? want[k]) + (want[k] - (entry[k] ?? want[k])) * ease(k)
+		// The nose wheel's angle that makes the turn it is making: atan(wheelbase × turn rate / speed), the speed
+		// counted backwards while pushed back. Held where it was while standing still.
+		const turn = ((((it.hdg - (entry.hdg ?? it.hdg) + 540) % 360) - 180) * Math.PI) / 180 / Math.max(dt, 1e-3)
+		const v = it.speed * (phase === 'pushback' ? -1 : 1)
+		const aim = it.z < 1 && Math.abs(v) > 0.3 && dt > 0 ? Math.max(-STEER_MAX, Math.min(STEER_MAX, (Math.atan((wheelbase(ac.type, ac.cat) * turn) / v) * 180) / Math.PI)) : entry.steer ?? 0
+		it.steer = entry.steer = (entry.steer ?? 0) + (aim - (entry.steer ?? 0)) * ease('steer')
+		entry.hdg = it.hdg
+		it.soon = phase === 'parked' && (ac.phases ?? []).some(([at, n]) => n === 'pushback' && at > m.tau && at - m.tau < BEACON_BEFORE_S)
 		// High up, it leaves a contrail.
 		const trail = trails.get(ac.id) ?? []
 		if (it.z > 7500 && (!trail.length || ts - trail.at(-1)[3] > 400)) trail.push([it.x, it.y, it.z, ts])
@@ -280,8 +319,8 @@ function frame(ts) {
 			drawn.push({
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
-				lit: lightsFor(it.phase, it.z, it.speed), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed, ghost: it.parked?.assumed,
-				serviced: it.phase === 'parked',
+				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed, ghost: it.parked?.assumed,
+				serviced: it.phase === 'parked', flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
 		models.update(drawn, { view, night, sun, shadow })

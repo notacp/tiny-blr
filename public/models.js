@@ -39,8 +39,14 @@ const BRIDGE_M = 20
 const CREWS = 5
 
 /** The parts of an aircraft model, each moved by its own matrix. Crew layouts take the numbers from `crew` up. */
-const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5 }
-const PARTS = PART.crew + CREWS
+const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGear: 5 + CREWS, reverser: 6 + CREWS, panel: 7 + CREWS }
+/** Moving surfaces (flaps, spoilers, slats, both sides) a model may have, each a part. */
+const PANELS = 10
+const PARTS = PART.panel + PANELS
+/** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
+const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
+/** Slats are fully out by this share of the flaps' travel (they run out first). */
+const SLATS_PER_FLAP = 2.5
 /** Texels per aircraft in the part texture: four for each part's matrix, then one of its own values. */
 const ROW = PARTS * 4 + 1
 
@@ -389,6 +395,18 @@ export function createModels(canvas, airport) {
 		}
 		return k.ready ? k : undefined
 	}
+	/**
+	 * A moving surface ready to turn: its hinge point, axis and the turn's sign that sends it the right way (a flap's
+	 * trailing edge and a slat's leading edge down, a spoiler's trailing edge up), and its slide as a vector.
+	 */
+	const hinged = (p) => {
+		const [h, h2] = p.hinge
+		const axis = h2.clone().sub(h).normalize()
+		const probe = new THREE.Vector3(p.kind === 'slat' ? 1 : -1, 0, 0)
+		const dy = probe.clone().applyAxisAngle(axis, 0.2).y - probe.y
+		const up = p.kind === 'spoiler'
+		return { kind: p.kind, h, axis, sign: dy > 0 === up ? 1 : -1, slide: new THREE.Vector3(-p.slide, 0, 0) }
+	}
 	/** Builds kind `k` in steps of a few milliseconds each, so that no frame stalls (HANDOFF §7.3). */
 	function* build(k, type, cat, paint) {
 		const a = buildAircraft(type, cat, paint)
@@ -402,13 +420,16 @@ export function createModels(canvas, airport) {
 			[a.fin, PART.fuselage],
 			[a.body, PART.body],
 			[a.gear, PART.gear],
+			[a.noseGear, PART.noseGear],
+			[a.reverser, PART.reverser],
+			...a.panels.slice(0, PANELS).map((p, i) => [p.g, PART.panel + i, p.colour]),
 			...blades.map((g) => [g, PART.blades]),
 			[tugGeometry, PART.tug],
 			...crews.map((g, v) => [g, PART.crew + v]),
 		])
 		yield
 		renderer.initTexture(a.livery)
-		Object.assign(k, { s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })) })
+		Object.assign(k, { s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
 	}
@@ -419,6 +440,7 @@ export function createModels(canvas, airport) {
 	const whole = new THREE.Matrix4()
 	const m = new THREE.Matrix4()
 	const m2 = new THREE.Matrix4()
+	const m3 = new THREE.Matrix4()
 	const q = new THREE.Quaternion()
 	const v = new THREE.Vector3()
 	const one = new THREE.Vector3()
@@ -466,7 +488,7 @@ export function createModels(canvas, airport) {
 			const px = (x) => Math.round(x * s * 4)
 			const lit = items.map((it) => lampsOn(it, night))
 			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length}`
-			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
+			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
 
@@ -544,6 +566,18 @@ export function createModels(canvas, airport) {
 				const g = it.gear ?? 1
 				kind.part(n, PART.gear, g > 0.04 ? m.copy(tilt).multiply(m2.makeTranslation(0, (1 - g) * sh.zc * 0.55, 0)).multiply(m2.makeScale(1, Math.max(0.05, g), 1)) : undefined)
 				kind.part(n, PART.blades, it.running ? undefined : tilt)
+				// The nose wheel steers about its own leg (positive to the right), and folds up with the rest.
+				kind.part(n, PART.noseGear, g > 0.04 ? m.copy(tilt).multiply(m2.makeTranslation(0, (1 - g) * sh.zc * 0.55, 0)).multiply(m2.makeScale(1, Math.max(0.05, g), 1)).multiply(m2.makeTranslation(sh.noseX, 0, 0)).multiply(m3.makeRotationY(-(it.steer ?? 0) * D)).multiply(m2.makeTranslation(-sh.noseX, 0, 0)) : undefined)
+				kind.part(n, PART.reverser, (it.reversers ?? 0) > 0.5 ? tilt : undefined)
+				kind.panels.forEach((p, j) => {
+					const out = p.kind === 'flap' ? (it.flaps ?? 0) : p.kind === 'slat' ? Math.min(1, (it.flaps ?? 0) * SLATS_PER_FLAP) : (it.spoilers ?? 0)
+					if (out < 0.01) return kind.part(n, PART.panel + j, undefined)
+					// Slide, then turn about the slid hinge: tilt · T(h + d) · R · T(−h).
+					v.copy(p.slide).multiplyScalar(out).add(p.h)
+					m.copy(tilt).multiply(m2.makeTranslation(v.x, v.y, v.z)).multiply(m3.makeRotationAxis(p.axis, p.sign * out * PANEL_DEG[p.kind] * D)).multiply(m2.makeTranslation(-p.h.x, -p.h.y, -p.h.z))
+					kind.part(n, PART.panel + j, m)
+				})
+				for (let j = kind.panels.length; j < PANELS; j++) kind.part(n, PART.panel + j, undefined)
 				kind.part(n, PART.tug, it.towed && s > 0.25 ? tugAt : undefined)
 				let hash = 0
 				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0

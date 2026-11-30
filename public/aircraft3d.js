@@ -28,6 +28,11 @@ const B = (x, y, z) => [x, z, -y]
 const NACELLE_LENGTH_PER_D = 1.5
 /** An intake sits about this share of its nacelle's length ahead of the wing (A320neo 0.93, A350 0.97, from the drawings). */
 const INTAKE_AHEAD_PER_LEN = 0.95
+/** Flaps run out to this share of the half span; the ailerons are beyond. */
+const FLAP_END_SHARE = 0.72
+/** A thrust reverser opens this far back along its nacelle (share of the fan cowl), and slides back this many radii. */
+const REVERSER_AT = 0.55
+const REVERSER_SLIDE_PER_R = 0.45
 /** Flap-track fairings, at these shares of the half span out from the body. */
 const FLAP_TRACKS = [0.22, 0.45, 0.68]
 /** A jet's core cowl, behind its fan cowl, as a share of the fan cowl's length. */
@@ -686,6 +691,7 @@ export function buildAircraft(type, cat, paint) {
 	// Engines
 	const lights = []
 	const props = []
+	const reverser = []
 	const nacelle = (x0, y, z, len, r) => {
 		// x0 is the intake lip; the nacelle runs back from it.
 		if (prop) {
@@ -705,6 +711,12 @@ export function buildAircraft(type, cat, paint) {
 		const disc = loft([ring(x0 - 0.06, y, z, r * 0.84, r * 0.84, 18), ring(x0 - 0.08, y, z, 0.01, 0.01, 18)], { caps: false })
 		parts.push([disc, COLOURS.fan])
 		parts.push([lathe([[x0 + 0.1, 0.02], [x0 - 0.1, r * 0.25], [x0 - 0.2, r * 0.27]], y, z, 10), COLOURS.spinner])
+		// The thrust reverser, deployed: the rear of the fan cowl slid back, the dark cascades bared in the gap. It is a
+		// part of its own, shown only while reversing.
+		const gap = REVERSER_SLIDE_PER_R * r
+		const at = x0 - REVERSER_AT * len
+		reverser.push([lathe([[at, r * 0.99], [at - gap, r * 0.99]], y, z, 18), COLOURS.dark])
+		reverser.push([lathe([[at - gap, r * 0.99], [at - gap - 0.5 * (fan - REVERSER_AT * len), r * 0.97], [x0 - fan - gap, r * 0.82]], y, z, 18), paint.engine ?? '#c9d0d9'])
 		return g
 	}
 	if (rear) {
@@ -738,6 +750,40 @@ export function buildAircraft(type, cat, paint) {
 			}
 	}
 
+	// Moving surfaces, each a panel that turns about its own hinge and is shown only while out: flaps sliding back
+	// and down from under the trailing edge, spoilers rising from the upper surface, slats sliding forward and down from
+	// the leading edge. Hinges are in the model frame; `slide` is how far the panel moves aft when fully out (metres;
+	// forward is negative).
+	const panels = []
+	const leAt = (y) => xr - sweep * (y - R)
+	const zAt = (y) => wz + dihedral * (y - R)
+	const addPanel = (kind, y1, y2, f0, f1, t, lift, hingeF, slideShare) => {
+		const sec = (y, side) => {
+			const c = chordAt(y)
+			return { x: leAt(y) - f0 * c, y: side * y, z: zAt(y) + lift * c, c: (f1 - f0) * c }
+		}
+		const hinge = (y, side) => {
+			const c = chordAt(y)
+			return new THREE.Vector3(...B(leAt(y) - hingeF * c, side * y, zAt(y) + lift * c))
+		}
+		const slide = slideShare * (chordAt(y1) + chordAt(y2)) / 2
+		for (const side of [1, -1]) {
+			const g = surface([sec(y1, side), sec(y2, side)], t)
+			panels.push({ kind, g, colour: COLOURS.wing, hinge: [hinge(y1, side), hinge(y2, side)], slide })
+		}
+	}
+	if (!rear || prop) {
+		const yOut = R + FLAP_END_SHARE * (sw - R)
+		const yIn = R * 1.05
+		const yMid = prop ? R + 0.4 * (sw - R) : yk
+		for (const [a, b] of [[yIn, yMid], [yMid, yOut]]) addPanel('flap', a, b, 0.72, 1.0, 0.08, -0.012, 0.72, 0.22)
+		if (!prop) {
+			for (const [a, b] of [[yIn * 1.05, yk], [yk, yOut * 0.97]]) addPanel('spoiler', a, b, 0.55, 0.72, 0.025, 0.05, 0.55, 0)
+			const yEng = (engines.at(-1)?.y ?? R + 0.34 * (sw - R)) + 1.2
+			addPanel('slat', yEng, R + 0.95 * (sw - R), 0, 0.14, 0.1, 0, 0.14, -0.07)
+		}
+	}
+
 	// Lamps: navigation lights on the wingtips and tail, beacons above and below, landing lights in the wing roots.
 	lights.push(
 		{ kind: 'navL', at: [wingTip.x - 0.5 * ct, sw + 0.1, wingTip.z] },
@@ -756,8 +802,9 @@ export function buildAircraft(type, cat, paint) {
 	const tyre = clamp(L * 0.017, 0.35, 0.68)
 	const gearParts = []
 	const belly = zc - Rz * 0.75
-	gearParts.push([beam([s.noseX, 0, belly], [s.noseX, 0, tyre], 0.22, 0.22), COLOURS.metal])
-	for (const side of [1, -1]) gearParts.push([wheel(s.noseX, side * tyre * 0.55, tyre, tyre * 0.82, tyre * 0.7), COLOURS.tyre])
+	// The nose gear is apart from the main gear, so that it can steer.
+	const noseParts = [[beam([s.noseX, 0, belly], [s.noseX, 0, tyre], 0.22, 0.22), COLOURS.metal]]
+	for (const side of [1, -1]) noseParts.push([wheel(s.noseX, side * tyre * 0.55, tyre, tyre * 0.82, tyre * 0.7), COLOURS.tyre])
 	// Main legs: two, or on a 747 two under the wings and two under the body, the wheelbase running to between them.
 	const legs = s.bodyGear
 		? [{ x: s.mainX + s.bodyGear.back / 2, y: s.track, top: wz - 0.2 }, { x: s.mainX - s.bodyGear.back / 2, y: s.bodyGear.track / 2, top: belly }]
@@ -774,7 +821,10 @@ export function buildAircraft(type, cat, paint) {
 			if (prop) gearParts.push([lathe([[leg.x + 1.6, 0.1], [leg.x + 1.0, 0.6], [leg.x - 1.2, 0.6], [leg.x - 2, 0.1]], side * (R * 0.85), zc - R * 0.6, 10), COLOURS.wing])
 		}
 
-	return { shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R, finShape, s.cockpit), props, lights }
+	return {
+		shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), noseGear: merge(noseParts),
+		reverser: reverser.length ? merge(reverser) : undefined, panels, livery: liveryTexture(paint, L, R, finShape, s.cockpit), props, lights,
+	}
 }
 
 /** Blades of a propeller of radius r, and the disc they sweep, as geometries centred on its hub, facing forward. */

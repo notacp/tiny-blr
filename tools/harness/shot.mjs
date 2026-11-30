@@ -44,6 +44,19 @@ const result = await page.evaluate(async (frame) => {
 // Every model on screen built (they are built a few milliseconds a frame), then a moment to settle.
 await page.waitForFunction(() => !window.tiny.models || window.tiny.models.stats().building === 0, null, { timeout: 60_000 })
 await page.waitForTimeout(2500)
+// A followed aircraft has moved on while the page settled: centre it again just before the picture.
+if (frame?.[0] === 'follow')
+	await page.evaluate(([id, s]) => {
+		const t = window.tiny
+		const v = t.view
+		const it = t.items.find((i) => i.id === id)
+		if (!it) return
+		v.scale = s
+		v.cx = it.x * v.r[0] + it.y * v.r[1]
+		v.cy = it.x * v.u[0] + it.y * v.u[1] + it.z
+		t.touch()
+	}, [frame[1][0], +frame[1][1]])
+await page.waitForTimeout(150)
 // The 3D layer's counts once it has settled, not on its first frame.
 result.models = await page.evaluate(() => window.tiny.models?.stats?.())
 await page.screenshot({ path: out })
