@@ -30,6 +30,35 @@ export const VOBL_STAND_RULES = (() => {
 		return new Map()
 	}
 })()
+/** A stand moves to where aircraft are seen standing once this many different aircraft agree. */
+const CALIBRATE_MIN = 3
+/** ...within this many metres of their middle (median), and only if that middle is within CALIBRATE_MAX_M of the map's. */
+const CALIBRATE_SPREAD_M = 8
+const CALIBRATE_MAX_M = 30
+/** The positions kept per stand, the most recent aircraft's. */
+const STAND_FIXES_PER = 12
+
+/**
+ * Moves each stand of `airport` (and its node in the taxi graph, so that paths still end on it) to where aircraft
+ * have been seen standing still on it, from `fixes` ({ [stand]: { [hex]: [x, y] } }, gathered by World): where
+ * CALIBRATE_MIN aircraft agree within CALIBRATE_SPREAD_M and the shift is under CALIBRATE_MAX_M. OSM's stand points can
+ * be some metres off where aircraft really stop. Returns how many stands moved.
+ */
+export function calibrateStands(airport, fixes = {}) {
+	let moved = 0
+	for (const s of airport.stands) {
+		const seen = Object.values(fixes[s.ref] ?? {})
+		if (seen.length < CALIBRATE_MIN) continue
+		const mid = [seen.reduce((t, p) => t + p[0], 0) / seen.length, seen.reduce((t, p) => t + p[1], 0) / seen.length]
+		const spread = seen.map((p) => dist(p, mid)).sort((a, b) => a - b)[seen.length >> 1]
+		if (spread > CALIBRATE_SPREAD_M || dist(mid, s.pos) > CALIBRATE_MAX_M) continue
+		s.pos = [Math.round(mid[0] * 10) / 10, Math.round(mid[1] * 10) / 10]
+		if (s.node !== undefined && airport.graph?.nodes[s.node]) airport.graph.nodes[s.node] = [...s.pos]
+		moved++
+	}
+	return moved
+}
+
 /** Wingspan (m) from which an aircraft is code D or wider, a widebody in the stand rules. */
 const CODE_D_M = 36
 const wide = (type, cat) => dims(type, cat)[0] > CODE_D_M
@@ -48,6 +77,8 @@ const HISTORY_MS = 150_000
 /** A stand is taken to hold the aircraft standing within this of it, and to square it up within the lesser, in metres. */
 const STAND_NEAR = 45
 const STAND_SNAP = 30
+/** A parked aircraft not seen to leave is kept this long, in ms: long enough for a night stop. */
+const PARKED_MAX_MS = 16 * 3600_000
 const MIN = 60_000
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1]
@@ -70,6 +101,9 @@ export class World {
 		this.byNumber = new Map()
 		/** gate -> { stand: times seen }, learned from arrivals that were followed onto a stand. */
 		this.learned = learned
+		/** Where aircraft have stood still on each stand: { [stand]: { [hex]: [x, y] } }, for calibrateStands. */
+		this.standFixes = {}
+		this.standFixesDirty = false
 		this.learnedDirty = false
 		this.rwUse = {}
 		this.metar = undefined
@@ -645,6 +679,18 @@ export class World {
 			const still = last.gs < 0.8 && tr.heard - last.t > 15_000
 			const s = still || last.gs < 0.4 ? this.standNear(p) : undefined
 			if (s?.ref !== tr.stand) tr.dirty = true
+			// Where it really stands, for calibrating the stand: its latest still position, one per aircraft.
+			if (s && still && last.gs < 0.4) {
+				const at = (this.standFixes[s.ref] ??= {})
+				const was = at[tr.hex]
+				if (!was || dist(was, p) > 1) {
+					delete at[tr.hex]
+					at[tr.hex] = [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]
+					const keys = Object.keys(at)
+					if (keys.length > STAND_FIXES_PER) delete at[keys[0]]
+					this.standFixesDirty = true
+				}
+			}
 			// What the model sees for itself: on its stand, and off it again.
 			if (s && !tr.stand && tr.role === 'arr' && !tr.obs.onb) {
 				tr.obs.onb = last.t
@@ -1193,7 +1239,7 @@ export class World {
 		}
 		for (const [reg, pk] of this.parked) {
 			const gone = (this.byReg.get(reg) ?? []).some((f) => f.kind === 'dep' && f.ms.atot && f.ms.atot > pk.since && now - f.ms.atot > 3 * MIN)
-			if (gone || now - pk.since > 16 * 60 * MIN) this.parked.delete(reg)
+			if (gone || now - pk.since > PARKED_MAX_MS) this.parked.delete(reg)
 		}
 		while (this.events.length > 400) this.events.shift()
 	}
@@ -1216,8 +1262,11 @@ export class World {
 	}
 
 	restore(d, now) {
-		if (!d || now - d.at > 6 * 60 * MIN) return
-		for (const p of d.parked ?? []) this.parked.set(p.reg, p)
+		if (!d) return
+		// Parked aircraft keep their own clock (prune drops them 16 h after they parked), so a server that was off
+		// overnight still finds the apron as it left it; what was moving is only worth keeping for a few hours.
+		for (const p of d.parked ?? []) if (now - p.since < PARKED_MAX_MS) this.parked.set(p.reg, p)
+		if (now - d.at > 6 * 60 * MIN) return
 		this.memo = new Map(d.tracks ?? [])
 		this.seenTaxi = d.seenTaxi ?? this.seenTaxi
 		this.events = d.events ?? []

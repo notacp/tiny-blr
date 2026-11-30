@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_REST_MS, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, AIRCRAFT_FILE_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
-import { World, VOBL_STAND_RULES } from './src/world.mjs'
+import { World, VOBL_STAND_RULES, calibrateStands } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
 
 await mkdir(DATA, { recursive: true })
@@ -42,7 +42,11 @@ async function loadAirport() {
 }
 
 const airport = await loadAirport()
+// Stands moved to where aircraft have been seen to stop, before the model and the page see them.
+const standFixes = (await readJson('stand-fixes.json')) ?? {}
+if (airport) log(`map: ${calibrateStands(airport, standFixes)} stands moved to where aircraft stop`)
 const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}, VOBL_STAND_RULES) : undefined
+if (world) world.standFixes = standFixes
 world?.restore(await readJson('state.json'), Date.now())
 const status = {}
 const mark = (name, ok, detail) => {
@@ -108,6 +112,10 @@ const positions = guarded('positions', async () => {
 	if (world.learnedDirty) {
 		world.learnedDirty = false
 		writeFile(file('learned.json'), JSON.stringify(world.learned)).catch(() => {})
+	}
+	if (world.standFixesDirty) {
+		world.standFixesDirty = false
+		writeFile(file('stand-fixes.json'), JSON.stringify(world.standFixes)).catch(() => {})
 	}
 })
 

@@ -2,7 +2,7 @@
 // from its milestones. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { convert } from '../src/osm.mjs'
-import { World, DELAY_MS } from '../src/world.mjs'
+import { World, DELAY_MS, calibrateStands } from '../src/world.mjs'
 import { at as on } from '../public/shared/line.js'
 import { toLatLon, dist, angDiff } from '../public/shared/geo.js'
 
@@ -173,4 +173,16 @@ for (let s = 0; s <= 14 * 60; s += 5) {
 console.log('departure:', seen.map(([s, p]) => `${p}@${s}s`).join(' -> '))
 assert.deepEqual(seen.map((x) => x[1]), ['pushback', 'taxi-out', 'lined up', 'take-off', 'climb'])
 assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
+
+// Stand calibration: three aircraft standing about 10 m east of a stand move it (and its graph node) there; two do
+// not, and nor do three that disagree.
+{
+	const map = { stands: [{ ref: 'A', pos: [0, 0], node: 0 }, { ref: 'B', pos: [100, 0], node: 1 }, { ref: 'C', pos: [200, 0], node: 2 }], graph: { nodes: [[0, 0], [100, 0], [200, 0]] } }
+	const fixes = { A: { a: [10, 1], b: [11, -1], c: [9, 0] }, B: { a: [110, 0], b: [111, 0] }, C: { a: [210, 0], b: [240, 30], c: [180, -40] } }
+	assert.equal(calibrateStands(map, fixes), 1, 'only the stand three aircraft agree on moves')
+	assert.deepEqual(map.stands[0].pos, [10, 0], 'stand A moved to where aircraft stand')
+	assert.deepEqual(map.graph.nodes[0], [10, 0], 'its graph node moved with it')
+	assert.deepEqual(map.stands[1].pos, [100, 0], 'two aircraft are not enough')
+	assert.deepEqual(map.stands[2].pos, [200, 0], 'aircraft that disagree do not move it')
+}
 console.log('ok')
