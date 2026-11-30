@@ -227,6 +227,22 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 						ctx.stroke()
 					}
 				}
+			// Inside the fence: ground zones, a class each, with no line between them, so that one class reads as one
+			// patch. Each zone is stroked in its own colour to close the hairline gaps antialiasing leaves.
+			if (plots.infield) {
+				ctx.lineWidth = Math.max(px(0.6), 0.5)
+				for (let i = Math.floor((seen[0] - pad) / size); i <= Math.floor((seen[2] + pad) / size); i++)
+					for (let j = Math.floor((seen[1] - pad) / size); j <= Math.floor((seen[3] + pad) / size); j++)
+						for (const p of plots.infield[`${i},${j}`] ?? []) {
+							ctx.beginPath()
+							ctx.moveTo(p[1], p[2])
+							for (let k = 3; k < p.length; k += 2) ctx.lineTo(p[k], p[k + 1])
+							ctx.closePath()
+							ctx.fillStyle = ctx.strokeStyle = plots.infieldPalette[p[0]]
+							ctx.fill()
+							ctx.stroke()
+						}
+			}
 		}
 		// Close up, a fine grain of grass and earth over it, so that it reads as ground and not as a blurred photograph.
 		if (s >= TEXTURE_FROM) {
@@ -293,6 +309,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	fillAll(airport.aprons, concrete)
 	ctx.strokeStyle = concrete
 	ctx.lineWidth = 78
+	// Square-ended: round ends left a row of half-discs along the apron's edge.
+	ctx.lineCap = 'butt'
 	ctx.beginPath()
 	for (const st of airport.stands) if (st.from) {
 		const back = [st.pos[0] + (st.pos[0] - st.from[0]) * 0.25, st.pos[1] + (st.pos[1] - st.from[1]) * 0.25]
@@ -300,6 +318,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		ctx.lineTo(back[0], back[1])
 	}
 	ctx.stroke()
+	ctx.lineCap = 'round'
 	for (const [extra, colour] of s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
 		ctx.strokeStyle = ground('asphalt', colour)
 		for (const t of airport.taxiways) if (hits(t.box, seen, 40)) {

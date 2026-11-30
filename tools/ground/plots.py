@@ -164,5 +164,44 @@ for r, c in zip(*np.nonzero(village)):
 		ang = math.degrees(direction(hx, hy)) + random.choice([0, 90]) + random.uniform(-4, 4)
 		houses.append([round(hx, 1), round(hy, 1), round(random.uniform(5, 8), 1), round(random.uniform(6, 10), 1), round(random.choice([3.2, 3.4, 6.4, 6.6]) + random.uniform(0, 0.4), 1), round(ang), random.choice(range(len(HOUSE)))])
 
-json.dump({'cell': CELL_M, 'palette': palette, 'houseColours': HOUSE, 'cells': cells, 'houses': houses, 'credit': 'Contains modified Copernicus Sentinel data 2026'}, open('public/ground/plots.json', 'w'), separators=(',', ':'))
-print(f'{sum(len(p) for p in cells.values())} plots in {len(cells)} cells, {len(houses)} houses')
+# Inside the fence the land is not farmed: mown grass, dry grass, bare red earth, pale sand where building goes on,
+# and scrub. It is laid out as zones on a grid of ZONE_M with its corners moved at random (irregular four-sided
+# zones), each given one of a few ground classes found by clustering the scene's colours there, then smoothed so
+# that single zones do not speckle. Zones of one class draw as one patch, with clean edges.
+ZONE_M = 60
+CLASSES = 6
+inside = []
+for gx in np.arange(x0, x1, ZONE_M):
+	for gy in np.arange(y0, y1, ZONE_M):
+		if hit(fence, gx + ZONE_M / 2, gy + ZONE_M / 2) and not hit(water, gx + ZONE_M / 2, gy + ZONE_M / 2):
+			inside.append((gx, gy))
+cols_in = np.array([at10(gx + ZONE_M / 2, gy + ZONE_M / 2) for gx, gy in inside])
+# k-means, from evenly spread starting colours (sorted by brightness), a fixed number of rounds: repeatable.
+order = np.argsort(cols_in.sum(1))
+centres = cols_in[order[np.linspace(0, len(order) - 1, CLASSES).astype(int)]].copy()
+for _ in range(25):
+	label = np.argmin(((cols_in[:, None] - centres[None]) ** 2).sum(2), 1)
+	centres = np.array([cols_in[label == k].mean(0) if (label == k).any() else centres[k] for k in range(CLASSES)])
+grid = {(round((gx - x0) / ZONE_M), round((gy - y0) / ZONE_M)): int(k) for (gx, gy), k in zip(inside, label)}
+# Each zone takes its neighbourhood's commonest class (a 3x3 majority), twice.
+for _ in range(2):
+	grid = {(i, j): max(set(v), key=v.count) for (i, j) in grid for v in [[grid[(i + a, j + b)] for a in (-1, 0, 1) for b in (-1, 0, 1) if (i + a, j + b) in grid]]}
+rz = random.Random(SEED + 1)
+jit = {}
+def corner(i, j):
+	if (i, j) not in jit: jit[(i, j)] = (x0 + i * ZONE_M + rz.uniform(-0.35, 0.35) * ZONE_M, y0 + j * ZONE_M + rz.uniform(-0.35, 0.35) * ZONE_M)
+	return jit[(i, j)]
+infield = {}
+for (i, j), k in grid.items():
+	quad = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)]
+	mx, my = sum(p[0] for p in quad) / 4, sum(p[1] for p in quad) / 4
+	key = f'{int(mx // CELL_M)},{int(my // CELL_M)}'
+	infield.setdefault(key, []).append([k] + [round(v, 1) for p in quad for v in p])
+# Classes brighter than SAND_LUM are concrete and roofs the scene sees, not ground: they are painted pale sand.
+SAND_LUM = 0.82
+SAND = (0.86, 0.78, 0.63)
+centres = np.array([SAND if c @ np.array([0.3, 0.59, 0.11]) > SAND_LUM else c for c in centres])
+infield_palette = ['#%02x%02x%02x' % tuple(int(v * 255) for v in c) for c in centres]
+
+json.dump({'cell': CELL_M, 'palette': palette, 'houseColours': HOUSE, 'cells': cells, 'houses': houses, 'infield': infield, 'infieldPalette': infield_palette, 'credit': 'Contains modified Copernicus Sentinel data 2026'}, open('public/ground/plots.json', 'w'), separators=(',', ':'))
+print(f'{sum(len(p) for p in cells.values())} plots in {len(cells)} cells, {len(houses)} houses, {len(grid)} infield zones in {CLASSES} classes {infield_palette}')
