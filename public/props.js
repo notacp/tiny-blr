@@ -43,6 +43,8 @@ const boxOf = (pts) => pts.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1]
 const CELL_M = 20
 const RUNWAY_STRIP_M = 140
 const TAXIWAY_CLEAR_M = 25
+/** Kept clear of trees beyond each runway end (m): the approach area. */
+const APPROACH_CLEAR_M = 900
 
 /**
  * A test for ground that is taken: airside (aprons, runway strips, taxiways' clear ways, on a coarse grid), under a
@@ -60,7 +62,13 @@ function blockedBy(airport) {
 					for (let dy = -reach; dy <= reach; dy += CELL_M / 2) if (dx * dx + dy * dy <= reach * reach) cells.add(cell(a[0] + ((c[0] - a[0]) * t) / (len || 1) + dx, a[1] + ((c[1] - a[1]) * t) / (len || 1) + dy))
 		}
 	}
-	for (const r of airport.runways) along(r.line, r.width / 2 + RUNWAY_STRIP_M)
+	for (const r of airport.runways) {
+		// The strip, and the approach areas kept clear beyond each end.
+		const [a, c] = [r.line[0], r.line.at(-1)]
+		const len = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1
+		const d = [(c[0] - a[0]) / len, (c[1] - a[1]) / len]
+		along([[a[0] - d[0] * APPROACH_CLEAR_M, a[1] - d[1] * APPROACH_CLEAR_M], ...r.line, [c[0] + d[0] * APPROACH_CLEAR_M, c[1] + d[1] * APPROACH_CLEAR_M]], r.width / 2 + RUNWAY_STRIP_M)
+	}
 	for (const t of airport.taxiways) along(t.line, (t.width ?? 23) / 2 + TAXIWAY_CLEAR_M)
 	for (const ap of airport.aprons) {
 		const box = boxOf(ap.poly)

@@ -35,6 +35,12 @@ const BUILDING = {
 }
 /** From this scale up (CSS px per metre) the ground is textured; below it the texture would only shimmer. */
 const TEXTURE_FROM = 0.5
+/** Touchdown zone marks: [metres from the threshold, bars each side] (ICAO Annex 14 pattern for a long runway). */
+const TDZ = [[150, 3], [300, 3], [600, 2], [750, 2], [900, 1]]
+/** Rubber streaks drawn at each runway end. */
+const RUBBER_STREAKS = 60
+/** The no-parking hatching at the head of each stand: width and depth (m), and how far ahead of the stop bar (m). */
+const HATCH_M = [14, 7, 12]
 /** Road lane lines: dash and gap in metres. */
 const LANE_DASH_M = [3, 6]
 /** A stand's red equipment boxes: side (m), how far ahead of the nose wheel's stop (m) and out to each side (m). */
@@ -45,6 +51,17 @@ const box = (pts) => {
 	let b = [Infinity, Infinity, -Infinity, -Infinity]
 	for (const p of pts) b = [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])]
 	return b
+}
+/** A random number generator giving the same numbers for the same seed. */
+function seeded(seed) {
+	let a = seed >>> 0 || 1
+	return () => {
+		a = (a + 0x6d2b79f5) >>> 0
+		let t = a
+		t = Math.imul(t ^ (t >>> 15), t | 1)
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
 }
 const hits = (a, b, pad = 0) => a[0] - pad < b[2] && a[2] + pad > b[0] && a[1] - pad < b[3] && a[3] + pad > b[1]
 
@@ -300,6 +317,38 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 				const letter = end.id.slice(number.length)
 				painted(ctx, v, number, ...at(from + sign * (letter ? 84 : 66), 0), end.hdg + 90, 18, C.white)
 				if (letter) painted(ctx, v, letter, c[0] - d[0] * sign * 16, c[1] - d[1] * sign * 16, end.hdg + 90, 14, C.white)
+				// Touchdown zone: pairs of bar groups every 150 m, fewer bars further in (the aiming point stands in for
+				// the pair at 450 m).
+				ctx.lineWidth = 1.8
+				ctx.beginPath()
+				for (const [along, bars] of TDZ) {
+					if (along > len / 2 - 100) continue
+					for (const side of [-1, 1])
+						for (let b = 0; b < bars; b++) {
+							const across = side * (6 + b * 3)
+							ctx.moveTo(...at(from + sign * along, across))
+							ctx.lineTo(...at(from + sign * (along + 22.5), across))
+						}
+				}
+				ctx.stroke()
+				if (s > 0.5) {
+					// Rubber laid down where wheels touch: dark streaks along the main gears' tracks, thickest at the
+					// aiming point and fading either side.
+					const rnd = seeded(end.id.charCodeAt(0) * 97 + end.id.length)
+					ctx.lineCap = 'butt'
+					for (let k = 0; k < RUBBER_STREAKS; k++) {
+						const track = (rnd() < 0.5 ? -1 : 1) * (2.5 + rnd() * 5)
+						const start = 180 + rnd() * 380
+						const length = 60 + rnd() * 320
+						ctx.strokeStyle = `rgb(22 22 26 / ${0.05 + rnd() * 0.1})`
+						ctx.lineWidth = 0.6 + rnd() * 1.6
+						ctx.beginPath()
+						ctx.moveTo(...at(from + sign * start, track))
+						ctx.lineTo(...at(from + sign * (start + length), track + (rnd() - 0.5) * 1.5))
+						ctx.stroke()
+					}
+					ctx.strokeStyle = C.white
+				}
 			}
 		}
 	}
@@ -338,6 +387,24 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.beginPath()
 			ctx.moveTo(...at(0, -2))
 			ctx.lineTo(...at(0, 2))
+			ctx.stroke()
+			// Ahead of the stop bar, under where the bridge's cab swings: a white-edged box hatched across, kept clear.
+			const [hw, hd, ahead] = HATCH_M
+			const corner = [at(ahead, -hw / 2), at(ahead, hw / 2), at(ahead + hd, hw / 2), at(ahead + hd, -hw / 2)]
+			ctx.strokeStyle = 'rgb(244 244 239 / 0.85)'
+			ctx.lineWidth = 0.3
+			ctx.beginPath()
+			ctx.moveTo(...corner[0])
+			for (const p of corner.slice(1)) ctx.lineTo(...p)
+			ctx.closePath()
+			for (let t = -hw / 2 + 1.5; t < hw / 2 + hd; t += 2) {
+				// Diagonals at 45°, each cut to the box.
+				const a0 = Math.max(0, t - hw / 2)
+				const b0 = Math.min(hd, t + hw / 2)
+				if (a0 > b0) continue
+				ctx.moveTo(...at(ahead + a0, t - a0))
+				ctx.lineTo(...at(ahead + b0, t - b0))
+			}
 			ctx.stroke()
 			for (const side of [-1, 1]) {
 				const c = at(EQUIPMENT_BOX_M[1], side * EQUIPMENT_BOX_M[2])
