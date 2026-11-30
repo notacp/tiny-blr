@@ -362,7 +362,10 @@ function frame(ts) {
 		items.push(it)
 	}
 	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
-	for (const p of data?.parked ?? []) if (!movers.has(p.reg)) items.push({ id: p.reg, parked: p, ac: { ...p, id: p.reg, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
+	for (const p of data?.parked ?? []) {
+		const id = p.reg ?? p.hex
+		if (!movers.has(id)) items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
+	}
 
 	// Following the selected aircraft, the view glides along with it.
 	const followed = follow && items.find((it) => it.id === selected)
@@ -615,7 +618,8 @@ function renderCard() {
 		f && [f.kind === 'arr' ? 'Arrives at' : 'Leaves from', [f.terminal, f.gate && `gate ${f.gate}`, f.belt && `belt ${f.belt}`].filter(Boolean).join(', ')],
 		ac.aircraft?.model && ['Aircraft', [ac.aircraft.model, ac.aircraft.built && `built ${ac.aircraft.built}`].filter(Boolean).join(', ')],
 		ac.aircraft?.operator && ac.aircraft.operator !== (f?.airline ?? rt?.airline) && ['Operator', ac.aircraft.operator],
-		ac.stand && ['Stand', ac.stand],
+		// A stand worked out from the aircraft's plan, not seen, is said to be a guess.
+		ac.stand && ['Stand', ac.standGuessed ? `${ac.stand} (guessed)` : ac.stand],
 		ac.rw && ['Runway', ac.rw],
 		ac.via?.length && ['Taxi via', ac.via.join(' ')],
 		taxi && [arriving ? 'Taxi in took' : 'Taxi out took', taxi],

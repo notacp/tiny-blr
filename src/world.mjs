@@ -79,6 +79,27 @@ const STAND_NEAR = 45
 const STAND_SNAP = 30
 /** A parked aircraft not seen to leave is kept this long, in ms: long enough for a night stop. */
 const PARKED_MAX_MS = 16 * 3600_000
+/**
+ * An aircraft left on a stand by its plan alone (not seen to stop: ground coverage at BLR is thin) is a guess, kept
+ * only as long as a turnaround usually lasts: 3 h for a narrowbody, 6 h for a widebody. One that arrived for the night
+ * (from NIGHT_FROM_H to NIGHT_TO_H, Indian time) is kept until NIGHT_TO_H next morning.
+ */
+const ASSUMED_MS = { narrow: 3 * 3600_000, wide: 6 * 3600_000 }
+const NIGHT_FROM_H = 21
+const NIGHT_TO_H = 9
+const IST_MS = 5.5 * 3600_000
+
+/** Until when a parked aircraft is kept, from when it parked (ms), whether it was assumed, and its type and category. */
+export function parkedUntil(since, assumed, type, cat) {
+	if (!assumed) return since + PARKED_MAX_MS
+	const turn = since + (dims(type, cat)[0] > CODE_D_M ? ASSUMED_MS.wide : ASSUMED_MS.narrow)
+	const local = new Date(since + IST_MS)
+	const hour = local.getUTCHours()
+	if (hour < NIGHT_FROM_H && hour >= NIGHT_TO_H) return turn
+	// The next NIGHT_TO_H in India after it parked.
+	const morning = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + (hour >= NIGHT_FROM_H ? 1 : 0), NIGHT_TO_H) - IST_MS
+	return Math.max(turn, morning)
+}
 /** The least position accuracy (NACp) a ground report needs to move an aircraft already placed: 9 is within 30 m. */
 const GROUND_NACP_MIN = 9
 /** Aircraft count as close at hand below this height (m above the field) and within this distance (m). */
@@ -546,7 +567,7 @@ export class World {
 				if (!Array.isArray(tr.line) || tr.line.some((q) => !Array.isArray(q) || q.length < 7)) tr.line = undefined
 			}
 				// Heard again after being left on a stand: it is still the arrival it was, with what was seen of it.
-				const pk = r.reg && this.parked.get(r.reg)
+				const pk = (r.reg && this.parked.get(r.reg)) || this.parked.get(r.hex)
 				if (pk && r.ground) {
 					tr.obs = pk.obs ?? {}
 					tr.target = pk.stand
@@ -686,7 +707,9 @@ export class World {
 	update(tr, now) {
 		const last = tr.fixes.at(-1)
 		const p = [last.x, last.y]
-		if (this.parked.has(tr.reg)) this.parked.delete(tr.reg)
+		// Heard again: it is no longer parked, by its registration or (when it has none) its transponder address.
+		this.parked.delete(tr.reg ?? tr.hex)
+		if (tr.reg) this.parked.delete(tr.hex)
 		const syn = tr.reg && this.tracks.get(`syn:${tr.reg}`)
 		if (syn) {
 			tr.line ??= syn.line
@@ -1280,13 +1303,14 @@ export class World {
 		}
 		for (const [reg, pk] of this.parked) {
 			const gone = (this.byReg.get(reg) ?? []).some((f) => f.kind === 'dep' && f.ms.atot && f.ms.atot > pk.since && now - f.ms.atot > 3 * MIN)
-			if (gone || now - pk.since > PARKED_MAX_MS) this.parked.delete(reg)
+			if (gone || now > (pk.until ?? pk.since + PARKED_MAX_MS)) this.parked.delete(reg)
 		}
 		while (this.events.length > 400) this.events.shift()
 	}
 
 	settle(tr, stand, pos, hdg, assumed, now) {
-		if (tr.reg) this.parked.set(tr.reg, { reg: tr.reg, callsign: tr.callsign, type: tr.type, cat: tr.cat, role: tr.role, obs: tr.obs, stand, x: pos[0], y: pos[1], hdg: hdg ?? 0, since: now, assumed, flight: tr.flight?.id })
+		// Kept by its registration, or its transponder address when it has none (it would otherwise vanish on landing).
+		this.parked.set(tr.reg ?? tr.hex, { reg: tr.reg, hex: tr.hex, callsign: tr.callsign, type: tr.type, cat: tr.cat, role: tr.role, obs: tr.obs, stand, x: pos[0], y: pos[1], hdg: hdg ?? 0, since: now, until: parkedUntil(now, assumed, tr.type, tr.cat), assumed, flight: tr.flight?.id })
 		return true
 	}
 
@@ -1306,7 +1330,7 @@ export class World {
 		if (!d) return
 		// Parked aircraft keep their own clock (prune drops them 16 h after they parked), so a server that was off
 		// overnight still finds the apron as it left it; what was moving is only worth keeping for a few hours.
-		for (const p of d.parked ?? []) if (now - p.since < PARKED_MAX_MS) this.parked.set(p.reg, p)
+		for (const p of d.parked ?? []) if (now < (p.until ?? parkedUntil(p.since, p.assumed, p.type, p.cat))) this.parked.set(p.reg ?? p.hex, p)
 		if (now - d.at > 6 * 60 * MIN) return
 		this.memo = new Map(d.tracks ?? [])
 		this.seenTaxi = d.seenTaxi ?? this.seenTaxi
@@ -1346,6 +1370,7 @@ export class World {
 				path: tr.line.map(point),
 				phases: tr.plan.phases.map(([t, name], i) => [i ? r1(t / 1000) : 0, name]).sort((a, b) => a[0] - b[0]),
 				stand: tr.stand ?? tr.plan.info.stand,
+				standGuessed: !tr.stand && !!tr.plan.info.stand,
 				rw: tr.plan.info.rw,
 				via: tr.plan.info.via,
 				flight: flight(tr.flight),

@@ -2,7 +2,7 @@
 // from its milestones. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { convert } from '../src/osm.mjs'
-import { World, DELAY_MS, calibrateStands } from '../src/world.mjs'
+import { World, DELAY_MS, calibrateStands, parkedUntil } from '../src/world.mjs'
 import { at as on } from '../public/shared/line.js'
 import { toLatLon, dist, angDiff } from '../public/shared/geo.js'
 
@@ -200,6 +200,18 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.ok(a.y > 0, 'driving east, it keeps left (north of the middle)')
 	assert.ok(Math.abs(b.x - a.x - east.v * 2) < 1e-6 || b.x < a.x, 'it moves on at its speed (or wraps round)')
 	assert.equal(vehicleAt(tr, { ...east, rank: 0.9 }, 0, 0.5), undefined, 'not out when the hour is quiet')
+}
+
+// How long a parked aircraft is kept: seen to stop 16 h; assumed 3 h (narrowbody) or 6 h (widebody), or until 9 am
+// India time when it arrived for the night.
+{
+	const at = (h) => Date.UTC(2026, 10, 30, h) - 5.5 * 3600_000 // h o'clock in India on 30 Nov
+	const H = 3600_000
+	assert.equal(parkedUntil(at(12), false, 'A20N') - at(12), 16 * H, 'seen to stop: 16 h')
+	assert.equal(parkedUntil(at(12), true, 'A20N') - at(12), 3 * H, 'assumed narrowbody at noon: 3 h')
+	assert.equal(parkedUntil(at(12), true, 'B77W') - at(12), 6 * H, 'assumed widebody at noon: 6 h')
+	assert.equal(parkedUntil(at(23), true, 'A20N'), at(33), 'assumed at 11 pm: until 9 am next day')
+	assert.equal(parkedUntil(at(2), true, 'A20N'), at(9), 'assumed at 2 am: until 9 am')
 }
 
 // Stand calibration: three aircraft standing about 10 m east of a stand move it (and its graph node) there; two do
