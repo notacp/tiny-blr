@@ -1,25 +1,27 @@
 // Draws everything that does not move: ground, pavement, paint, buildings and, at night, the airfield's lights.
 // It is drawn once for a view and kept; app.js moves and scales that picture while the view is dragged.
 import { TILT } from './view.js'
+import { groundPattern } from './textures.js'
 
 const C = {
 	land: '#d5dcc0',
 	farm: '#dbe0c2',
-	green: '#bfd2a0',
+	green: '#9dbd86',
 	wood: '#9fbf8c',
 	urban: '#dedbd0',
 	water: '#a9cbdc',
-	airfield: '#c3d3a4',
+	airfield: '#93b47c',
 	road: '#f3f0e8',
 	roadEdge: '#c9c5b8',
 	rail: '#8d8a84',
-	apron: '#d3d1cb',
-	taxiway: '#c6c4be',
-	shoulder: '#b4b2ac',
-	runway: '#565b63',
-	runwayEdge: '#474b52',
+	apron: '#b8ab9a',
+	taxiway: '#5a5d66',
+	shoulder: '#767880',
+	runway: '#4a4d55',
+	runwayEdge: '#3e4148',
 	white: '#f4f4ef',
-	yellow: '#eebd2b',
+	yellow: '#d6a536',
+	red: '#c8372d',
 	ink: '#2a3442',
 }
 const BUILDING = {
@@ -30,6 +32,10 @@ const BUILDING = {
 	roof: ['#e3e6e8', '#b9bec4'],
 	building: ['#ebe5d9', '#bdb4a2'],
 }
+/** From this scale up (CSS px per metre) the ground is textured; below it the texture would only shimmer. */
+const TEXTURE_FROM = 0.5
+/** A stand's red equipment boxes: side (m), how far ahead of the nose wheel's stop (m) and out to each side (m). */
+const EQUIPMENT_BOX_M = [3.5, 6, 9]
 const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
 
 const box = (pts) => {
@@ -138,6 +144,10 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	ctx.lineJoin = 'round'
 	ctx.lineCap = 'round'
 
+	// The ground's grain (concrete slabs, mown stripes) runs with the runways.
+	const along = airport.runways[0]?.ends[0].hdg ?? 0
+	/** Ground of `kind` in `colour`: textured close up, flat further out. */
+	const ground = (kind, colour) => (s >= TEXTURE_FROM ? groundPattern(ctx, kind, colour, along) : colour)
 	const fillAll = (list, colour, test = () => true) => {
 		ctx.fillStyle = colour
 		ctx.beginPath()
@@ -153,11 +163,12 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	}
 
 	for (const kind of ['urban', 'farm']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
-	ctx.fillStyle = C.airfield
+	ctx.fillStyle = ground('grass', C.airfield)
 	ctx.beginPath()
 	for (const poly of airport.airfield) trace(ctx, poly, true)
 	ctx.fill()
-	for (const kind of ['green', 'wood', 'water']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+	fillAll(airport.cover, ground('grass', C.green), (f) => f.kind === 'green')
+	for (const kind of ['wood', 'water']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
 
 	// Roads and the railway.
 	if (s > 0.05) {
@@ -177,8 +188,9 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	}
 
 	// Pavement: aprons, a pad round every stand, and the taxiways with their shoulders.
-	fillAll(airport.aprons, C.apron)
-	ctx.strokeStyle = C.apron
+	const concrete = ground('concrete', C.apron)
+	fillAll(airport.aprons, concrete)
+	ctx.strokeStyle = concrete
 	ctx.lineWidth = 78
 	ctx.beginPath()
 	for (const st of airport.stands) if (st.from) {
@@ -188,7 +200,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	}
 	ctx.stroke()
 	for (const [extra, colour] of s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
-		ctx.strokeStyle = colour
+		ctx.strokeStyle = ground('asphalt', colour)
 		for (const t of airport.taxiways) if (hits(t.box, seen, 40)) {
 			ctx.lineWidth = t.width + extra
 			ctx.beginPath()
@@ -214,7 +226,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		ctx.beginPath()
 		trace(ctx, r.line)
 		ctx.stroke()
-		ctx.strokeStyle = C.runway
+		ctx.strokeStyle = ground('asphalt', C.runway)
 		ctx.lineWidth = r.width
 		ctx.stroke()
 		if (s < 0.06) continue
@@ -270,7 +282,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 
 	// Taxi lines, stand lines and holding positions.
 	if (s > 0.16) {
-		strokeAll(airport.taxiways, C.yellow, Math.max(0.5, px(0.7)))
+		strokeAll(airport.taxiways, C.yellow, Math.max(0.35, px(0.8)))
 		ctx.beginPath()
 		for (const st of airport.stands) if (st.from) {
 			ctx.moveTo(st.from[0], st.from[1])
@@ -286,6 +298,30 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 				ctx.arc(h.pos[0], h.pos[1], 9, Math.PI, -Math.PI)
 			}
 			ctx.stroke()
+		}
+	}
+	// At each stand, a stop bar across the lead-in line where the nose wheel stops, and red boxes either side of the
+	// nose: the equipment areas ground vehicles wait in, clear of the aircraft as it comes in.
+	if (s > 0.6) {
+		ctx.lineWidth = 0.5
+		for (const st of airport.stands) if (st.from && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen, 40)) {
+			const len = Math.hypot(st.pos[0] - st.from[0], st.pos[1] - st.from[1]) || 1
+			const d = [(st.pos[0] - st.from[0]) / len, (st.pos[1] - st.from[1]) / len]
+			const n = [-d[1], d[0]]
+			const at = (a, b) => [st.pos[0] + d[0] * a + n[0] * b, st.pos[1] + d[1] * a + n[1] * b]
+			ctx.strokeStyle = C.white
+			ctx.beginPath()
+			ctx.moveTo(...at(0, -2))
+			ctx.lineTo(...at(0, 2))
+			ctx.stroke()
+			for (const side of [-1, 1]) {
+				const c = at(EQUIPMENT_BOX_M[1], side * EQUIPMENT_BOX_M[2])
+				const h = EQUIPMENT_BOX_M[0] / 2
+				ctx.fillStyle = C.red
+				ctx.fillRect(c[0] - h, c[1] - h, 2 * h, 2 * h)
+				ctx.fillStyle = 'rgb(30 24 20 / 0.55)'
+				ctx.fillRect(c[0] - h / 2, c[1] - h / 2, h, h)
+			}
 		}
 	}
 	if (s > 0.9) for (const st of airport.stands) if (st.from && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen)) painted(ctx, v, st.ref, st.pos[0] + (st.pos[0] - st.from[0]) * 0.08, st.pos[1] + (st.pos[1] - st.from[1]) * 0.08, st.hdg + 90, 5, C.yellow)
