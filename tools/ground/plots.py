@@ -168,7 +168,7 @@ for r, c in zip(*np.nonzero(village)):
 # and scrub. It is laid out as zones on a grid of ZONE_M with its corners moved at random (irregular four-sided
 # zones), each given one of a few ground classes found by clustering the scene's colours there, then smoothed so
 # that single zones do not speckle. Zones of one class draw as one patch, with clean edges.
-ZONE_M = 60
+ZONE_M = 30
 CLASSES = 6
 inside = []
 for gx in np.arange(x0, x1, ZONE_M):
@@ -183,8 +183,8 @@ for _ in range(25):
 	label = np.argmin(((cols_in[:, None] - centres[None]) ** 2).sum(2), 1)
 	centres = np.array([cols_in[label == k].mean(0) if (label == k).any() else centres[k] for k in range(CLASSES)])
 grid = {(round((gx - x0) / ZONE_M), round((gy - y0) / ZONE_M)): int(k) for (gx, gy), k in zip(inside, label)}
-# Each zone takes its neighbourhood's commonest class (a 3x3 majority), twice.
-for _ in range(2):
+# Each zone takes its neighbourhood's commonest class (a 3x3 majority), once: enough to clear lone specks.
+for _ in range(1):
 	grid = {(i, j): max(set(v), key=v.count) for (i, j) in grid for v in [[grid[(i + a, j + b)] for a in (-1, 0, 1) for b in (-1, 0, 1) if (i + a, j + b) in grid]]}
 rz = random.Random(SEED + 1)
 jit = {}
