@@ -189,6 +189,19 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.equal(w.busy(T), false, 'one high and far is not')
 }
 
+// Road traffic: vehicles drive on the left, move along their lane with time, and stay on it.
+{
+	const { trafficFor, vehicleAt } = await import('../public/traffic.js')
+	const tr = trafficFor({ roads: [{ cls: 'primary', line: [[0, 0], [1000, 0]] }] })
+	assert.equal(tr.lanes.length, 2, 'one lane each way')
+	const east = tr.vehicles.find((v) => tr.lanes[v.lane].line[0][0] === 0)
+	const a = vehicleAt(tr, east, 0, 1)
+	const b = vehicleAt(tr, east, 2, 1)
+	assert.ok(a.y > 0, 'driving east, it keeps left (north of the middle)')
+	assert.ok(Math.abs(b.x - a.x - east.v * 2) < 1e-6 || b.x < a.x, 'it moves on at its speed (or wraps round)')
+	assert.equal(vehicleAt(tr, { ...east, rank: 0.9 }, 0, 0.5), undefined, 'not out when the hour is quiet')
+}
+
 // Stand calibration: three aircraft standing about 10 m east of a stand move it (and its graph node) there; two do
 // not, and nor do three that disagree.
 {

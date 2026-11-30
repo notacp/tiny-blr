@@ -1315,6 +1315,15 @@ export function houseShape() {
 	return merge([[g, '#ffffff'], [lip, '#d0ccc4']])
 }
 
+/** A bus, 12 m long: a tall body with a band of windows and a roof unit, nose along +x, sat on the ground. */
+export function busShape() {
+	return merge([
+		[beam([-6, 0, 1.75], [6, 0, 1.75], 2.5, 2.9), '#ffffff'],
+		[beam([-5.4, 0, 2.15], [5.85, 0, 2.15], 2.54, 0.9), '#2b3440'],
+		[beam([-3, 0, 3.32], [2, 0, 3.32], 1.6, 0.25), '#d8dde2'],
+	])
+}
+
 /** One car: a body and a cabin, nose along +x, sat on the ground. */
 export function carShape() {
 	return merge([

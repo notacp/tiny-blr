@@ -17,8 +17,9 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, busShape, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
+import { trafficFor, vehicleAt, outShare } from './traffic.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
@@ -48,6 +49,14 @@ const PANELS = 10
 const PARTS = PART.panel + PANELS
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
+/** Road traffic is laid on roads this far (m) beyond the aerodrome's fence: what the cloud clearing shows. */
+const TRAFFIC_REACH_M = 1400
+/** Traffic is drawn from this scale (CSS px per metre), and moves on in steps of this many ms (about 30 a second). */
+const TRAFFIC_FROM = 0.3
+const TRAFFIC_STEP_MS = 33
+const CAB_COLOUR = '#f4f4f0'
+const BUS_COLOURS = ['#3d7a5a', '#c0392b', '#f2f2ee']
+const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
 /** Slats are fully out by this share of the flaps' travel (they run out first). */
 const SLATS_PER_FLAP = 2.5
 /** Texels per aircraft in the part texture: four for each part's matrix, then one of its own values. */
@@ -491,6 +500,22 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	}
 	scene.add(houses)
 
+	// Road traffic (traffic.js) on the roads that can be seen through the clouds: one instanced draw per kind.
+	const fence = (airport.airfield ?? []).flat()
+	const reach = [Math.min(...fence.map((p) => p[0])) - TRAFFIC_REACH_M, Math.min(...fence.map((p) => p[1])) - TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[0])) + TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[1])) + TRAFFIC_REACH_M]
+	const traffic = trafficFor(airport, (x, y) => x > reach[0] && x < reach[2] && y > reach[1] && y < reach[3])
+	const fleets = {}
+	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()]]) {
+		const n = Math.max(1, traffic.vehicles.filter((c) => c.kind === kind).length)
+		const mesh = new THREE.InstancedMesh(shape, painted, n)
+		mesh.frustumCulled = false
+		mesh.count = 0
+		scene.add(mesh)
+		fleets[kind] = mesh
+	}
+	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
+	const vehicleColour = (c) => (c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
+
 	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
 	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
 	const deck = new THREE.Mesh(
@@ -664,10 +689,37 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const px = (x) => Math.round(x * s * 4)
 			const lit = items.map((it) => lampsOn(it, night))
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
-			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step}`
+			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
+			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
+			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
+
+			// Road traffic, where the view can see it.
+			for (const mesh of Object.values(fleets)) mesh.count = 0
+			if (moving) {
+				const nowMs = Date.now()
+				const share = outShare(nowMs)
+				const b = view.bounds(120)
+				const m = new THREE.Matrix4()
+				const q = new THREE.Quaternion()
+				const yAxis = new THREE.Vector3(0, 1, 0)
+				const c = new THREE.Color()
+				for (const v of traffic.vehicles) {
+					const at = vehicleAt(traffic, v, nowMs / 1000, share)
+					if (!at || at.x < b[0] || at.x > b[2] || at.y < b[1] || at.y > b[3]) continue
+					const mesh = fleets[v.kind]
+					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), new THREE.Vector3(at.scale, at.scale, at.scale))
+					mesh.setMatrixAt(mesh.count, m)
+					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
+				}
+			}
+			for (const mesh of Object.values(fleets)) {
+				mesh.instanceMatrix.needsUpdate = true
+				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+				mesh.visible = mesh.count > 0
+			}
 
 			// The clouds drift, and darken with the night.
 			deck.material.uniforms.uDrift.value.set(step * CLOUD_STEP_MS * CLOUD_DRIFT[0], step * CLOUD_STEP_MS * CLOUD_DRIFT[1])
