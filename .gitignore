@@ -8,3 +8,4 @@ out/
 .env
 public/tiles/
 public/tiles-styled/
+local/

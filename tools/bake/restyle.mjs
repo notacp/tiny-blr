@@ -30,6 +30,8 @@ const PROMPT = [
 	'building, roof, wall, road, kerb, tree and car. It is one piece of a larger map, so treat it as a crop: keep the',
 	'composition, scale and framing exactly the same. Keep every building, roof edge, road, taxiway, runway, apron, line',
 	'and marking exactly where it is, at the same size and shape, and keep the same colours as the original.',
+	'Paint open ground as crisp, clean-edged patches of dry grass, red earth and farm plots, in the same colours and',
+	'places, with fine painted texture: never blurred or hazy.',
 	'Add small plausible detail where it belongs: units, vents, fans and skylights on roofs, windows on walls, parked cars',
 	'in car park bays, arrows and crossings painted on roads, kerbs, planting and shrubs, texture on grass and concrete.',
 	'Keep every road and taxiway clear: no cars, buses or vehicles on any road, lane or apron (traffic is drawn later).',
@@ -38,6 +40,9 @@ const PROMPT = [
 ].join(' ')
 /** How well a result's edges must match its input's (drift() in app.js), and how far the best match may stray (px of 256). */
 const DRIFT_MIN = 0.3
+/** Attempts at each fal call, and how long each may take (ms). */
+const TRIES = 3
+const CALL_MS = 300_000
 const DRIFT_SLACK = 0.03
 
 const env = Object.fromEntries(
@@ -79,11 +84,26 @@ async function one(b) {
 	// A seed from the block's name, so the same block comes out the same.
 	const seed = [...b].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 17)
 	const t0 = Date.now()
-	const res = await fetch(`https://fal.run/${MODEL}`, {
-		method: 'POST',
-		headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
-		body: JSON.stringify({ prompt: PROMPT, image_urls: [input], resolution: '2K', output_format: 'png', seed, num_images: 1 }),
-	})
+	let res
+	// fal can be slow or drop a call: up to TRIES attempts, each given CALL_MS.
+	for (let attempt = 1; attempt <= TRIES; attempt++) {
+		try {
+			res = await fetch(`https://fal.run/${MODEL}`, {
+				method: 'POST',
+				headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+				body: JSON.stringify({ prompt: PROMPT, image_urls: [input], resolution: '2K', output_format: 'png', seed, num_images: 1 }),
+				signal: AbortSignal.timeout(CALL_MS),
+			})
+			if (res.ok || res.status < 500) break
+		} catch (e) {
+			console.log(`block ${b}: attempt ${attempt} failed (${e.name}): ${e.message.slice(0, 120)}`)
+			res = undefined
+		}
+	}
+	if (!res) {
+		console.log(`block ${b}: gave up after ${TRIES} attempts; left for the next run`)
+		return
+	}
 	if (!res.ok) {
 		console.log(`block ${b}: fal answered ${res.status}: ${(await res.text()).slice(0, 300)}`)
 		stop = true
@@ -109,7 +129,11 @@ async function one(b) {
 }// A few blocks at a time: each call mostly waits on fal.
 const queue = [...todo]
 await Promise.all(Array.from({ length: Number(opt('parallel', 4)) }, async () => {
-	while (queue.length && !stop) await one(queue.shift())
+	while (queue.length && !stop) {
+		const b = queue.shift()
+		// One block's failure (a bad download, say) is reported and skipped, never the end of the run.
+		await one(b).catch((e) => console.log(`block ${b}: failed: ${e.message.slice(0, 200)}`))
+	}
 }))
 
 // The styled tiles' pyramid and manifest: every level-0 tile styled so far.

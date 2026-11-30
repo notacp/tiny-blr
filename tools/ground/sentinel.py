@@ -43,7 +43,15 @@ ci = np.clip(np.round(cols - c0).astype(int), 0, c1 - c0 - 1)
 rgb = block[:, ri, ci].transpose(1, 2, 0).astype(np.float32) / 255
 # Lighter and a touch softer than the raw scene: lift the mid-tones and the haze-dark shadows.
 rgb = np.clip(rgb ** 0.8 * 1.08, 0, 1)
-img = Image.fromarray((rgb * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.6))
-img.save('public/ground/sentinel.png', optimize=True)
-json.dump({'scene': SCENE, 'credit': 'Contains modified Copernicus Sentinel data 2026', 'extent': EXTENT, 'mPerPx': M_PER_PX}, open('public/ground/sentinel.json', 'w'))
-print(img.size, 'from', SCENE)
+img = Image.fromarray((rgb * 255).astype(np.uint8))
+# Simplified into flat patches with clean edges, as farmland and bare earth look from above, rather than 10 m pixels
+# blurred together: enlarged UPSCALE times, smoothed within patches (median), reduced to a palette of COLOURS (k-means),
+# and cleaned of specks (each pixel takes its neighbourhood's commonest colour).
+UPSCALE = 4
+COLOURS = 28
+big = img.resize((img.width * UPSCALE, img.height * UPSCALE), Image.BICUBIC).filter(ImageFilter.MedianFilter(9))
+flat = big.quantize(colors=COLOURS, method=Image.Quantize.MEDIANCUT, kmeans=3, dither=Image.Dither.NONE)
+flat = flat.convert('RGB').filter(ImageFilter.ModeFilter(7))
+flat.save('public/ground/sentinel.png', optimize=True)
+json.dump({'scene': SCENE, 'credit': 'Contains modified Copernicus Sentinel data 2026', 'extent': EXTENT, 'mPerPx': M_PER_PX / UPSCALE}, open('public/ground/sentinel.json', 'w'))
+print(flat.size, 'from', SCENE)
