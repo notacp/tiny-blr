@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Tiny BLR</title>
+<style>
+	:root {
+		--paper: rgb(255 255 255 / 0.9); --ink: #1d2733; --soft: #66727f; --line: rgb(20 30 45 / 0.1);
+		--accent: #1f6feb; --good: #1f9d55; --bad: #d64545; --chip: #eef1f5;
+	}
+	body.night { --paper: rgb(20 27 42 / 0.88); --ink: #e9eef6; --soft: #9aa7b8; --line: rgb(255 255 255 / 0.12); --chip: rgb(255 255 255 / 0.1); --accent: #6aa5ff; }
+	* { box-sizing: border-box; }
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #d5dcc0; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+	#stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
+	#stage.dragging { cursor: grabbing; }
+	#stage.pointing { cursor: pointer; }
+	canvas { position: absolute; display: block; }
+	#base { transform-origin: 50% 50%; will-change: transform; }
+	#live, #models { inset: 0; width: 100%; height: 100%; }
+	#models { pointer-events: none; }
+	.card { position: fixed; background: var(--paper); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px rgb(15 25 40 / 0.12); }
+	#hud { top: 12px; left: 12px; width: 268px; padding: 12px 14px; }
+	h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; }
+	h1 span { font-size: 13px; font-weight: 500; color: var(--soft); font-variant-numeric: tabular-nums; }
+	.sub { color: var(--soft); margin: 1px 0 8px; }
+	.row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px solid var(--line); }
+	.row b { font-weight: 550; text-align: right; }
+	.row span { color: var(--soft); white-space: nowrap; }
+	.feeds { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; color: var(--soft); font-size: 12px; }
+	.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #b8c0ca; margin-right: 5px; }
+	.dot.ok { background: var(--good); } .dot.bad { background: var(--bad); }
+	.buttons { display: flex; gap: 6px; margin-top: 10px; }
+	button { font: inherit; color: var(--ink); background: var(--chip); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+	button:hover, button.on { border-color: var(--accent); color: var(--accent); }
+	#card { left: 12px; bottom: 34px; width: 268px; padding: 12px 14px; display: none; max-height: 52vh; overflow: auto; }
+	#card h2 { margin: 0; font-size: 18px; font-weight: 650; display: flex; justify-content: space-between; }
+	#card h2 a { color: var(--soft); text-decoration: none; cursor: pointer; font-weight: 400; }
+	#card h2 button { font-size: 12px; padding: 2px 8px; margin-right: 6px; vertical-align: 2px; font-weight: 500; }
+	.chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+	.chip { background: var(--chip); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+	.chip.phase { background: var(--accent); color: #fff; }
+	.steps { margin: 8px 0 0; padding: 0; list-style: none; }
+	.steps li { display: flex; justify-content: space-between; padding: 3px 0 3px 14px; position: relative; color: var(--soft); }
+	.steps li::before { content: ""; position: absolute; left: 2px; top: 9px; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--soft); }
+	.steps li.done { color: var(--ink); } .steps li.done::before { background: var(--good); border-color: var(--good); }
+	.steps li b { font-weight: 550; font-variant-numeric: tabular-nums; }
+	.note { color: var(--soft); font-size: 12px; margin-top: 8px; }
+	#board { top: 12px; right: 12px; width: 340px; max-height: calc(100vh - 60px); display: none; overflow: hidden; flex-direction: column; }
+	#board .tabs { display: flex; border-bottom: 1px solid var(--line); }
+	#board .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 10px; font-weight: 550; color: var(--soft); border-bottom: 2px solid transparent; }
+	#board .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+	#rows { overflow: auto; }
+	.flight { display: grid; grid-template-columns: 44px 62px 1fr auto; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); align-items: baseline; }
+	.flight.live { cursor: pointer; } .flight.live:hover { background: var(--chip); }
+	.flight .t { font-variant-numeric: tabular-nums; font-weight: 550; }
+	.flight .s { color: var(--soft); font-size: 12px; text-align: right; }
+	.flight .c { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.flight .n::after { content: "●"; color: transparent; margin-left: 4px; font-size: 9px; }
+	.flight.live .n::after { color: var(--good); }
+	#credit { position: fixed; left: 12px; bottom: 8px; font-size: 11px; color: var(--soft); background: var(--paper); padding: 2px 8px; border-radius: 6px; }
+	#credit a { color: inherit; }
+	#msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 15px; color: var(--ink); }
+	@media (max-width: 720px) { #hud, #card { width: calc(100vw - 24px); } #board { width: calc(100vw - 24px); top: auto; bottom: 34px; max-height: 50vh; } .hide-narrow { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="base"></canvas><canvas id="models"></canvas><canvas id="live"></canvas></div>
+
+<div id="hud" class="card">
+	<h1>Tiny BLR <span id="clock"></span></h1>
+	<div class="sub">Kempegowda International, Bengaluru. Live.</div>
+	<div class="row"><span>Weather</span><b id="wx">…</b></div>
+	<div class="row"><span>Runways</span><b id="rw">…</b></div>
+	<div class="row"><span>On the map</span><b id="count">…</b></div>
+	<div class="row hide-narrow"><span>Last hour</span><b id="hour">…</b></div>
+	<div class="row hide-narrow"><span>Typical taxi</span><b id="taxi">…</b></div>
+	<div class="feeds" id="feeds"></div>
+	<div class="buttons">
+		<button id="b-board">Flights</button>
+		<button id="b-labels">Labels</button>
+		<button id="b-flip" title="Look from the other side">Turn</button>
+		<button id="b-home" title="Show the whole airfield">Reset</button>
+	</div>
+</div>
+
+<div id="card" class="card"></div>
+
+<div id="board" class="card">
+	<div class="tabs"><button id="t-arr" class="on">Arrivals</button><button id="t-dep">Departures</button></div>
+	<div id="rows"></div>
+</div>
+
+<div id="credit">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Flights bengaluruairport.com · Weather aviationweather.gov</div>
+<div id="msg"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

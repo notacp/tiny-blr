@@ -1,0 +1,680 @@
+// The page: keeps the picture of the map, asks the server what is where, and draws the aircraft over it.
+import { makeView, sunPosition, shadowOf, nightness, TILT } from './view.js'
+import { prepare, drawBase, drawBuilding, drawNames } from './basemap.js'
+import { drawPlane, wheelbase } from './plane.js'
+import { makeMover } from './motion.js'
+import { at } from './shared/line.js'
+import { createModels, shapeOf } from './models.js'
+import { livery } from './shared/types.js'
+import { ORIGIN, FT } from './shared/geo.js'
+
+/**
+ * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
+ * has been drawn, so a position a few seconds old can still be fitted in smoothly ahead of what is on screen.
+ */
+const delay = () => data?.delay ?? 12
+const POLL_MS = 2500
+/** The map is drawn this much larger than the window on every side, as a share of it, so that a drag rarely leaves it. */
+const PAD = 0.3
+const params = new URLSearchParams(location.search)
+
+const $ = (id) => document.getElementById(id)
+const stage = $('stage')
+const base = $('base')
+const live = $('live')
+const bctx = base.getContext('2d')
+const ctx = live.getContext('2d')
+const view = makeView()
+
+let airport
+let dpr = 1
+let W = 0
+let H = 0
+let night = 0
+let shadow = { v: [0, 0], k: 0 }
+/** Tyre smoke where wheels have met the runway, and contrails behind aircraft flying high. */
+let puffs = []
+const trails = new Map()
+let follow = false
+/** The 3D layer, where WebGL is to be had (`?flat=1` draws the flat aircraft instead). */
+let models
+let sun = { el: 45, az: 120 }
+/** Server time minus this computer's, in ms. */
+let offset = 0
+const offsets = []
+let data
+/** id -> { ac: the server's latest word on it, mover } */
+const movers = new Map()
+let items = []
+let selected
+let hovered
+let labels = params.get('labels') === '1'
+let baseDrawn
+let baseDue = 0
+let viewChangedAt = 0
+let fly
+
+const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })
+const hm = (ms) => (ms ? time.format(ms) : '—')
+const serverNow = () => Date.now() + offset
+
+// The map picture
+
+function resize() {
+	dpr = Math.min(2, window.devicePixelRatio || 1)
+	W = view.W = window.innerWidth
+	H = view.H = window.innerHeight
+	live.width = W * dpr
+	live.height = H * dpr
+	models?.resize(W, H, dpr)
+	baseDrawn = undefined
+}
+
+function paintBase() {
+	const padX = Math.round(W * PAD)
+	const padY = Math.round(H * PAD)
+	const bw = W + 2 * padX
+	const bh = H + 2 * padY
+	if (base.width !== bw * dpr || base.height !== bh * dpr) {
+		base.width = bw * dpr
+		base.height = bh * dpr
+		Object.assign(base.style, { left: `${-padX}px`, top: `${-padY}px`, width: `${bw}px`, height: `${bh}px` })
+	}
+	drawBase(bctx, view.clone({ W: bw, H: bh }), airport, { k: dpr, night, shadow, bridges: !models, solids: !models })
+	baseDrawn = { cx: view.cx, cy: view.cy, scale: view.scale, up: view.up, padX, padY, night, shadow }
+	base.style.transform = ''
+}
+
+/** Moves and scales the kept picture to fit the view, and says whether it must be drawn again. */
+function placeBase(now) {
+	if (!baseDrawn || baseDrawn.up !== view.up) return paintBase()
+	const k = view.scale / baseDrawn.scale
+	const dx = (baseDrawn.cx - view.cx) * view.scale
+	const dy = -(baseDrawn.cy - view.cy) * view.scale * TILT
+	base.style.transform = dx || dy || k !== 1 ? `translate(${dx}px, ${dy}px) scale(${k})` : ''
+	const uncovered = Math.abs(dx) > (W / 2 + baseDrawn.padX) * k - W / 2 - 2 || Math.abs(dy) > (H / 2 + baseDrawn.padY) * k - H / 2 - 2
+	const moved = dx || dy || k !== 1
+	const settled = now - viewChangedAt > 140
+	if (moved && (settled || ((uncovered || k > 1.7) && now > baseDue))) {
+		paintBase()
+		baseDue = now + 220
+	} else if ((Math.abs(baseDrawn.night - night) > 0.03 || Math.hypot(baseDrawn.shadow.v[0] - shadow.v[0], baseDrawn.shadow.v[1] - shadow.v[1]) > 0.04) && settled) paintBase()
+}
+
+function home() {
+	const b = airport.box
+	const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+	const corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+	const rx = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
+	const ry = corners.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
+	const left = W > 720 ? 300 : 0
+	view.scale = Math.min((W - left - 40) / (Math.max(...rx) - Math.min(...rx)), (H - 80) / ((Math.max(...ry) - Math.min(...ry)) * TILT))
+	view.cx = c[0] * view.r[0] + c[1] * view.r[1] - left / 2 / view.scale
+	view.cy = c[0] * view.u[0] + c[1] * view.u[1]
+	touch()
+}
+const touch = () => (viewChangedAt = performance.now())
+
+function zoomAt(sx, sy, factor) {
+	const g = view.ground(sx, sy)
+	view.scale = Math.max(0.03, Math.min(7, view.scale * factor))
+	view.cx = g[0] * view.r[0] + g[1] * view.r[1] - (sx - W / 2) / view.scale
+	view.cy = g[0] * view.u[0] + g[1] * view.u[1] + (sy - H / 2) / (view.scale * TILT)
+	touch()
+}
+
+// What the server says
+
+async function poll() {
+	try {
+		const res = await fetch('/api/live', { cache: 'no-store' })
+		const d = await res.json()
+		if (!res.ok) throw new Error(d.error ?? res.status)
+		offsets.push(d.now - Date.now())
+		if (offsets.length > 7) offsets.shift()
+		offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
+		data = d
+		const seen = new Set()
+		for (const ac of d.aircraft) {
+			seen.add(ac.id)
+			const had = movers.get(ac.id)
+			if (had) had.ac = ac
+			else movers.set(ac.id, { ac, mover: makeMover() })
+		}
+		for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
+		$('msg').style.display = 'none'
+	} catch (e) {
+		console.error(e)
+		if (!data) show(`Waiting for the server… (${e.message})`)
+	}
+	if (!document.hidden) setTimeout(poll, POLL_MS)
+}
+document.addEventListener('visibilitychange', () => !document.hidden && poll())
+const show = (text) => Object.assign($('msg'), { textContent: text }).style.setProperty('display', 'flex')
+
+let board
+async function pollBoard() {
+	if ($('board').style.display === 'flex') {
+		try {
+			board = await (await fetch('/api/board', { cache: 'no-store' })).json()
+			renderBoard()
+		} catch {}
+	}
+	setTimeout(pollBoard, 20_000)
+}
+
+// Drawing
+
+/** Whether (x, y) lies inside a polygon. */
+function inside(poly, x, y) {
+	let hit = false
+	for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+		const [xi, yi] = poly[i]
+		const [xj, yj] = poly[j]
+		if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit
+	}
+	return hit
+}
+
+/** Which lights an aircraft has on, by what it is doing. */
+function lightsFor(phase, z, speed) {
+	const flying = z > 3 || ['take-off', 'climb', 'approach', 'final', 'overflight', 'landing', 'lined up'].includes(phase)
+	return {
+		nav: phase !== 'parked',
+		beacon: phase !== 'parked',
+		strobe: flying,
+		landing: z < 3000 && ['take-off', 'climb', 'approach', 'final', 'landing', 'lined up'].includes(phase),
+		taxi: ['taxi-in', 'taxi-out', 'holding'].includes(phase) && speed > 0.5,
+	}
+}
+
+const phaseAt = (ac, t) => {
+	let name
+	for (const [at, n] of ac.phases ?? []) if (at <= t) name = n
+	return name ?? (ac.role === 'over' ? 'overflight' : ac.ground ? 'on the ground' : 'in the air')
+}
+
+function frame(ts) {
+	const dt = Math.min(3, (ts - (frame.last ?? ts)) / 1000)
+	frame.last = ts
+	if (fly) {
+		const k = Math.min(1, (ts - fly.t0) / 700)
+		const e = 1 - (1 - k) ** 3
+		view.cx = fly.from[0] + (fly.to[0] - fly.from[0]) * e
+		view.cy = fly.from[1] + (fly.to[1] - fly.from[1]) * e
+		view.scale = fly.from[2] * (fly.to[2] / fly.from[2]) ** e
+		touch()
+		if (k === 1) fly = undefined
+	}
+	const t = serverNow() / 1000 - delay()
+
+	items = []
+	for (const entry of movers.values()) {
+		const { ac, mover } = entry
+		const m = mover.step(ac, t, dt, { wheelbase: wheelbase(ac.type, ac.cat) })
+		const phase = phaseAt(ac, m.tau)
+		const it = { id: ac.id, ac, x: m.pos[0], y: m.pos[1], z: m.pos[2], hdg: m.hdg, speed: m.speed, pitch: m.pitch, roll: m.roll, gear: m.gear, tau: m.tau, phase, towed: phase === 'pushback' && m.stated }
+		// The moment its wheels meet the runway, a puff of smoke from each main gear.
+		if (entry.z > 0.3 && it.z === 0 && it.speed > 35 && dt < 1) {
+			const back = wheelbase(ac.type, ac.cat)
+			const f = [Math.sin((it.hdg * Math.PI) / 180), Math.cos((it.hdg * Math.PI) / 180)]
+			for (const side of [-1, 1]) puffs.push({ x: it.x - f[0] * back - f[1] * side * 4, y: it.y - f[1] * back + f[0] * side * 4, born: ts })
+		}
+		entry.z = it.z
+		// High up, it leaves a contrail.
+		const trail = trails.get(ac.id) ?? []
+		if (it.z > 7500 && (!trail.length || ts - trail.at(-1)[3] > 400)) trail.push([it.x, it.y, it.z, ts])
+		while (trail.length && ts - trail[0][3] > 50_000) trail.shift()
+		trails.set(ac.id, trail)
+		items.push(it)
+	}
+	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
+	for (const p of data?.parked ?? []) if (!movers.has(p.reg)) items.push({ id: p.reg, parked: p, ac: { ...p, id: p.reg, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
+
+	// Following the selected aircraft, the view glides along with it.
+	const followed = follow && items.find((it) => it.id === selected)
+	if (followed && !drag && !pinch) {
+		const g = [followed.x * view.r[0] + followed.y * view.r[1], followed.x * view.u[0] + followed.y * view.u[1] + followed.z]
+		const e = 1 - Math.exp(-dt / 0.35)
+		view.cx += (g[0] - view.cx) * e
+		view.cy += (g[1] - view.cy) * e
+		touch()
+	} else if (follow && !followed) follow = false
+	placeBase(ts)
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+	ctx.clearRect(0, 0, W, H)
+	drawPuffs(ts)
+	drawTrails(ts)
+
+	const sel = items.find((it) => it.id === selected)
+	if (models) {
+		// The 3D layer draws them, hidden by the buildings in its depth buffer.
+		if (sel?.ac.path) drawRoute(sel)
+		const drawn = []
+		for (const it of items) {
+			const s = view.project(it.x, it.y, it.z)
+			if (s[0] < -300 || s[0] > W + 300 || s[1] < -300 || s[1] > H + 300) {
+				it.hit = undefined
+				continue
+			}
+			const sh = shapeOf(it.ac.type, it.ac.cat)
+			const k = Math.max(1, 15 / (sh.L * view.scale))
+			const c = view.project(it.x, it.y, it.z + sh.zc * k)
+			it.hit = { x: c[0], y: c[1], r: Math.max(10, Math.max(sh.L, sh.S) * view.scale * k * 0.5) }
+			drawn.push({
+				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
+				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
+				lit: lightsFor(it.phase, it.z, it.speed), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed, ghost: it.parked?.assumed,
+				serviced: it.phase === 'parked',
+			})
+		}
+		models.update(drawn, { view, night, sun, shadow })
+		drawNames(ctx, view, airport, night)
+		for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
+		requestAnimationFrame(frame)
+		return
+	}
+
+	// A building h metres tall hides the ground up to h metres behind it. Those that hide an aircraft are drawn
+	// again over it, so that it passes behind them.
+	const order = items.map((it) => ({ it, depth: view.depth(it.x, it.y) }))
+	if (view.scale > 0.3) {
+		const front = new Set()
+		for (const it of items) {
+			if (it.z > 40) continue
+			for (const b of airport.buildings) {
+				const pad = b.h + 30
+				if (b.h < 5 || it.x < b.box[0] - pad || it.x > b.box[2] + pad || it.y < b.box[1] - pad || it.y > b.box[3] + pad) continue
+				for (const d of [0.2, 0.5, 0.8, 1.1]) if (inside(b.poly, it.x - view.u[0] * b.h * d, it.y - view.u[1] * b.h * d)) {
+					front.add(b)
+					break
+				}
+			}
+		}
+		// Each takes the depth of its nearest corner, so that an aircraft standing in front of it is still drawn over it.
+		for (const b of front) order.push({ b, depth: Math.min(...b.poly.map((p) => view.depth(p[0], p[1]))) })
+	}
+	order.sort((p, q) => q.depth - p.depth)
+
+	if (sel?.ac.path) drawRoute(sel)
+	for (const o of order) {
+		if (o.b) {
+			drawBuilding(ctx, view, o.b, night)
+			continue
+		}
+		const it = o.it
+		const s = view.project(it.x, it.y, it.z)
+		if (s[0] < -200 || s[0] > W + 200 || s[1] < -200 || s[1] > H + 200) {
+			it.hit = undefined
+			continue
+		}
+		const f = it.ac.flight
+		it.hit = drawPlane(ctx, view, {
+			x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
+			paint: livery(it.ac.callsign, f?.code), night, blink: ts / 1000 + (Math.abs(it.x) % 7), shadow,
+			lit: lightsFor(it.phase, it.z, it.speed), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed,
+			ghost: it.parked?.assumed,
+		})
+	}
+	for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
+	requestAnimationFrame(frame)
+}
+
+/** Tyre smoke: puffs that swell, drift a little and fade over a few seconds. */
+function drawPuffs(ts) {
+	puffs = puffs.filter((q) => ts - q.born < 3200)
+	for (const q of puffs) {
+		const age = (ts - q.born) / 1000
+		for (let i = 0; i < 3; i++) {
+			const a = Math.max(0, age - i * 0.12)
+			const c = view.project(q.x + i * 1.5, q.y + a * 1.2, 1 + a * 1.4)
+			const r = (2 + a * 5 + i) * view.scale
+			ctx.fillStyle = `rgb(235 235 232 / ${0.42 * Math.max(0, 1 - a / 3)})`
+			ctx.beginPath()
+			ctx.arc(c[0], c[1], Math.max(1.5, r), 0, 7)
+			ctx.fill()
+		}
+	}
+}
+
+/** Contrails: thin white lines behind aircraft flying high, spreading and fading with age. */
+function drawTrails(ts) {
+	ctx.lineCap = 'round'
+	for (const trail of trails.values()) {
+		for (let i = 1; i < trail.length; i++) {
+			const a = trail[i - 1]
+			const b = trail[i]
+			const age = (ts - b[3]) / 50_000
+			const p = view.project(a[0], a[1], a[2])
+			const q = view.project(b[0], b[1], b[2])
+			ctx.strokeStyle = night > 0.5 ? `rgb(200 210 230 / ${0.25 * (1 - age)})` : `rgb(255 255 255 / ${0.7 * (1 - age)})`
+			ctx.lineWidth = Math.max(1, (2 + age * 30) * view.scale)
+			ctx.beginPath()
+			ctx.moveTo(p[0], p[1])
+			ctx.lineTo(q[0], q[1])
+			ctx.stroke()
+		}
+	}
+	ctx.lineCap = 'butt'
+}
+
+/** The selected aircraft's path: where it has been, faintly, and where it is expected to go. */
+function drawRoute(it) {
+	const path = it.ac.path
+	const line = (from, to, style, dash) => {
+		ctx.beginPath()
+		let started = false
+		// Sampled from the line itself, every second, so that it follows its curves.
+		for (let t = from; ; t = Math.min(to, t + 1)) {
+			const q = at(path, t, 1).p
+			const sp = view.project(q[0], q[1], q[2])
+			if (started) ctx.lineTo(sp[0], sp[1])
+			else ctx.moveTo(sp[0], sp[1])
+			started = true
+			if (t >= to) break
+		}
+		ctx.strokeStyle = style
+		ctx.lineWidth = 2.5
+		ctx.lineJoin = ctx.lineCap = 'round'
+		ctx.setLineDash(dash)
+		ctx.stroke()
+		ctx.setLineDash([])
+		return started
+	}
+	const end = path.at(-1)[0]
+	line(path[0][0], it.tau, night > 0.5 ? 'rgb(255 255 255 / 0.25)' : 'rgb(30 45 70 / 0.25)', [])
+	if (end > it.tau + 1) line(it.tau, end, night > 0.5 ? 'rgb(120 180 255 / 0.9)' : 'rgb(31 111 235 / 0.85)', [7, 6])
+}
+
+function label(it) {
+	const f = it.ac.flight
+	const text = f?.flight ?? it.ac.route?.flight ?? it.ac.callsign ?? it.ac.reg ?? it.id
+	ctx.font = '600 11px system-ui, sans-serif'
+	const w = ctx.measureText(text).width + 12
+	const x = it.hit.x - w / 2
+	const y = it.hit.y - it.hit.r - 22
+	const strong = it.id === selected
+	ctx.fillStyle = strong ? '#1f6feb' : night > 0.5 ? 'rgb(18 26 44 / 0.9)' : 'rgb(255 255 255 / 0.92)'
+	ctx.beginPath()
+	ctx.roundRect(x, y, w, 18, 9)
+	ctx.fill()
+	ctx.fillStyle = strong ? '#fff' : night > 0.5 ? '#e9eef6' : '#1d2733'
+	ctx.textAlign = 'center'
+	ctx.textBaseline = 'middle'
+	ctx.fillText(text, it.hit.x, y + 9.5)
+}
+
+// Panels
+
+const WX = { BR: 'mist', FG: 'fog', HZ: 'haze', RA: 'rain', DZ: 'drizzle', TS: 'thunderstorm', SH: 'showers', FU: 'smoke', DU: 'dust' }
+function weatherText(m) {
+	if (!m?.raw) return '…'
+	const wx = (m.wx ?? []).map((c) => Object.entries(WX).filter(([k]) => c.includes(k)).map(([, v]) => v).join(' ')).filter(Boolean)
+	const sky = wx.length ? wx.join(', ') : m.cloud?.some((c) => /BKN|OVC/.test(c)) ? 'cloudy' : m.cloud?.length ? 'some cloud' : 'clear'
+	const wind = !m.wind || m.wind.kt < 2 ? 'calm' : `${m.wind.dir === undefined ? 'variable' : String(m.wind.dir).padStart(3, '0') + '°'} ${m.wind.kt} kt`
+	return `${m.temp ?? '–'}° ${sky}, wind ${wind}`
+}
+
+function renderHud() {
+	$('clock').textContent = clock.format(serverNow()) + ' IST'
+	if (!data) return
+	$('wx').textContent = weatherText(data.metar)
+	$('wx').title = data.metar?.raw ?? ''
+	const r = data.runways
+	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
+	$('rw').textContent = fresh(r.arr) || fresh(r.dep) ? [fresh(r.arr) && `landing ${r.arr.id}`, fresh(r.dep) && `departing ${r.dep.id}`].filter(Boolean).join(', ') : `direction ${r.dir} (from wind)`
+	const moving = items.filter((it) => !it.parked && it.phase !== 'parked').length
+	$('count').textContent = `${moving} moving, ${items.length - moving} parked`
+	const s = data.stats
+	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out`
+	$('hour').title = s.watched ? 'Landings and take-offs this model has seen in the last hour' : 'From the airport feed'
+	const mins = (v) => (v === undefined ? '–' : Math.round(v))
+	$('taxi').textContent = s.taxiInMin !== undefined || s.taxiOutMin !== undefined ? `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min` : '—'
+	const names = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
+	$('feeds').innerHTML = Object.entries(names).map(([k, name]) => {
+		const f = data.feeds[k]
+		return `<span title="${esc(f?.error ?? (f ? `${f.n ?? ''} ok` : 'not asked yet'))}"><i class="dot ${f && !f.off ? (f.ok ? 'ok' : 'bad') : ''}"></i>${name}${f?.off ? ' off' : ''}</span>`
+	}).join('')
+	document.body.classList.toggle('night', night > 0.5)
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+function renderCard() {
+	const it = items.find((x) => x.id === selected)
+	const card = $('card')
+	if (!it) {
+		card.style.display = 'none'
+		return
+	}
+	const ac = it.ac
+	const f = ac.flight
+	const ms = f?.ms ?? {}
+	const steps = []
+	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${name}</span><b>${hm(t)}</b></li>`)
+	const seen = ac.seen ?? {}
+	const rt = ac.route
+	const arriving = f ? f.kind === 'arr' : ac.role === 'arr'
+	if (f?.kind === 'arr') {
+		step('Left ' + (f.place ?? 'origin'), ms.tfo)
+		step('Entered Indian airspace', ms.fir)
+		step('On final', ms.fnl)
+		step('Landed', ms.lan)
+		step('On block', ms.onb)
+	} else if (f?.kind === 'dep') {
+		step('Off block', ms.aobt)
+		step('Airborne', ms.atot)
+	} else if (ac.role === 'arr') {
+		step('Landed (seen)', seen.lan)
+		step('On stand (seen)', seen.onb)
+	} else if (ac.role === 'dep') {
+		step('Off stand (seen)', seen.aobt)
+		step('Airborne (seen)', seen.atot)
+	}
+	const mins = (a, b) => (a && b ? `${Math.round((b - a) / 60_000)} min` : undefined)
+	const taxi = f ? (f.kind === 'arr' ? mins(ms.lan, ms.onb) : mins(ms.aobt, ms.atot)) : arriving ? mins(seen.lan, seen.onb) : mins(seen.aobt, seen.atot)
+	const place = (pl) => pl && `${pl.city ?? pl.name} (${pl.code})`
+	const where = f ? (f.kind === 'arr' ? `from ${f.city ?? f.place}` : `to ${f.city ?? f.place}`) : rt ? (rt.to?.code === 'BLR' ? `from ${place(rt.from)}` : rt.from?.code === 'BLR' ? `to ${place(rt.to)}` : `${place(rt.from)} to ${place(rt.to)}`) : undefined
+	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
+	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${quiet} s: following its plan`
+	const rows = [
+		f && ['Scheduled', hm(f.sched) + (f.est && Math.abs(f.est - f.sched) > 60_000 ? `, now ${hm(f.est)}` : '')],
+		f && ['Status', f.status],
+		f && [f.kind === 'arr' ? 'Arrives at' : 'Leaves from', [f.terminal, f.gate && `gate ${f.gate}`, f.belt && `belt ${f.belt}`].filter(Boolean).join(', ')],
+		ac.stand && ['Stand', ac.stand],
+		ac.rw && ['Runway', ac.rw],
+		ac.via?.length && ['Taxi via', ac.via.join(' ')],
+		taxi && [arriving ? 'Taxi in took' : 'Taxi out took', taxi],
+		!it.parked && it.z > 3 && ['Height', `${Math.round(it.z / FT / 50) * 50} ft above the field`],
+		!it.parked && ['Speed', `${Math.round((quiet !== undefined && quiet < 20 ? ac.gs : it.speed) / 0.5144)} kt`],
+	].filter(Boolean)
+	card.innerHTML = `
+		<h2>${esc(f?.flight ?? rt?.flight ?? ac.callsign ?? ac.reg ?? ac.id)} <span>${it.parked ? '' : `<button id="follow" class="${follow ? 'on' : ''}" title="Keep this aircraft in the middle (F)">${follow ? 'Following' : 'Follow'}</button>`} <a id="close" title="Close">×</a></span></h2>
+		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name, where].filter(Boolean).join(' · ') || 'Flight not known')}</div>
+		<div class="chips"><span class="chip phase">${esc(it.phase)}</span>${[ac.type, ac.reg, ac.callsign].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>
+		${rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
+		${steps.length ? `<ul class="steps">${steps.join('')}</ul>` : ''}
+		<div class="note">${source}.</div>`
+	card.style.display = 'block'
+	$('close').onclick = () => select(undefined)
+	if ($('follow')) $('follow').onclick = () => {
+		follow = !follow
+		renderCard()
+	}
+}
+
+let boardKind = 'arr'
+/** Without the airport's feed, the board lists what is on the map: every arrival and departure being followed. */
+function liveBoard() {
+	const rows = items.filter((it) => !it.parked && it.ac.role === boardKind).map((it) => {
+		const rt = it.ac.route
+		const other = boardKind === 'arr' ? rt?.from : rt?.to
+		const s = it.ac.seen ?? {}
+		return { live: it.id, when: boardKind === 'arr' ? s.lan : s.atot, flight: rt?.flight ?? it.ac.callsign ?? it.ac.reg ?? it.id, city: other?.city ?? other?.code ?? it.ac.type ?? '', note: it.phase + (it.ac.stand ? ` · stand ${it.ac.stand}` : it.ac.rw ? ` · ${it.ac.rw}` : '') }
+	})
+	const order = ['approach', 'final', 'landing', 'taxi-in', 'parked', 'pushback', 'holding', 'taxi-out', 'lined up', 'take-off', 'climb']
+	rows.sort((a, b) => order.indexOf(a.note.split(' ')[0]) - order.indexOf(b.note.split(' ')[0]))
+	$('rows').innerHTML = rows.map((r) => `<div class="flight live" data-reg="${esc(r.live)}"><span class="t">${r.when ? hm(r.when) : ''}</span><span class="n">${esc(r.flight)}</span><span class="c">${esc(r.city)}</span><span class="s">${esc(r.note)}</span></div>`).join('') || '<div class="flight"><span></span><span></span><span class="c">None being followed right now.</span></div>'
+}
+
+function renderBoard() {
+	if (!board) return
+	if (!board.arrivals.length && !board.departures.length) return liveBoard()
+	const list = boardKind === 'arr' ? board.arrivals : board.departures
+	$('rows').innerHTML = list.map((f) => {
+		const liveNow = f.reg && items.some((it) => it.id === f.reg)
+		const done = boardKind === 'arr' ? (f.ms.onb ? `on block ${hm(f.ms.onb)}` : f.ms.lan ? `landed ${hm(f.ms.lan)}` : f.ms.fnl ? 'on final' : f.status) : f.ms.atot ? `airborne ${hm(f.ms.atot)}` : f.ms.aobt ? `pushed ${hm(f.ms.aobt)}` : f.status
+		return `<div class="flight ${liveNow ? 'live' : ''}" data-reg="${esc(f.reg ?? '')}"><span class="t">${hm(f.est ?? f.sched)}</span><span class="n">${esc(f.flight)}</span><span class="c">${esc(f.city ?? f.place)}${f.gate ? ` · ${esc(f.gate)}` : ''}</span><span class="s">${esc(done ?? '')}</span></div>`
+	}).join('') || '<div class="flight"><span></span><span></span><span class="c">Nothing from the airport feed yet.</span></div>'
+}
+$('rows').onclick = (e) => {
+	const row = e.target.closest('.flight.live')
+	const it = row && items.find((x) => x.id === row.dataset.reg)
+	if (it) {
+		select(it.id)
+		const g = [it.x * view.r[0] + it.y * view.r[1], it.x * view.u[0] + it.y * view.u[1] + it.z]
+		fly = { t0: performance.now(), from: [view.cx, view.cy, view.scale], to: [g[0], g[1], Math.max(view.scale, 1.2)] }
+	}
+}
+for (const kind of ['arr', 'dep']) $(`t-${kind}`).onclick = () => {
+	boardKind = kind
+	$('t-arr').classList.toggle('on', kind === 'arr')
+	$('t-dep').classList.toggle('on', kind === 'dep')
+	renderBoard()
+}
+$('b-board').onclick = () => {
+	const on = $('board').style.display !== 'flex'
+	$('board').style.display = on ? 'flex' : 'none'
+	$('b-board').classList.toggle('on', on)
+	if (on) fetch('/api/board').then((r) => r.json()).then((b) => ((board = b), renderBoard())).catch(() => {})
+}
+$('b-labels').onclick = () => $('b-labels').classList.toggle('on', (labels = !labels))
+$('b-flip').onclick = () => {
+	view.turn(view.up + 180)
+	touch()
+}
+$('b-home').onclick = home
+
+function select(id) {
+	if (id !== selected) follow = false
+	selected = id
+	renderCard()
+}
+
+// Input
+
+const pick = (x, y) => {
+	let best
+	let bd = Infinity
+	for (const it of items) {
+		if (!it.hit) continue
+		const d = Math.hypot(it.hit.x - x, it.hit.y - y)
+		if (d < it.hit.r + 6 && d < bd) {
+			bd = d
+			best = it
+		}
+	}
+	return best
+}
+const fingers = new Map()
+let drag
+let pinch
+stage.addEventListener('pointerdown', (e) => {
+	stage.setPointerCapture(e.pointerId)
+	fingers.set(e.pointerId, [e.clientX, e.clientY])
+	fly = undefined
+	if (follow) {
+		follow = false
+		renderCard()
+	}
+	if (fingers.size === 1) drag = { x: e.clientX, y: e.clientY, moved: 0 }
+	else if (fingers.size === 2) {
+		const [a, b] = [...fingers.values()]
+		pinch = Math.hypot(a[0] - b[0], a[1] - b[1])
+		drag = undefined
+	}
+})
+stage.addEventListener('pointermove', (e) => {
+	if (fingers.has(e.pointerId)) fingers.set(e.pointerId, [e.clientX, e.clientY])
+	if (fingers.size === 2 && pinch) {
+		const [a, b] = [...fingers.values()]
+		const d = Math.hypot(a[0] - b[0], a[1] - b[1])
+		zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch)
+		pinch = d
+	} else if (drag && fingers.size === 1) {
+		const dx = e.clientX - drag.x
+		const dy = e.clientY - drag.y
+		drag.moved += Math.abs(dx) + Math.abs(dy)
+		view.cx -= dx / view.scale
+		view.cy += dy / (view.scale * TILT)
+		drag.x = e.clientX
+		drag.y = e.clientY
+		stage.classList.add('dragging')
+		touch()
+	} else {
+		const it = pick(e.clientX, e.clientY)
+		hovered = it?.id
+		stage.classList.toggle('pointing', !!it)
+	}
+})
+const lift = (e) => {
+	fingers.delete(e.pointerId)
+	stage.classList.remove('dragging')
+	if (drag && drag.moved < 5 && e.type === 'pointerup') select(pick(e.clientX, e.clientY)?.id)
+	drag = undefined
+	pinch = undefined
+}
+stage.addEventListener('pointerup', lift)
+stage.addEventListener('pointercancel', lift)
+stage.addEventListener('wheel', (e) => {
+	e.preventDefault()
+	zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.0018)))
+}, { passive: false })
+stage.addEventListener('dblclick', (e) => zoomAt(e.clientX, e.clientY, 1.8))
+window.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape') select(undefined)
+	else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4)
+	else if (e.key === '-') zoomAt(W / 2, H / 2, 1 / 1.4)
+	else if (e.key === 'l') $('b-labels').click()
+	else if (e.key === 'r') $('b-flip').click()
+	else if (e.key === 'f' && selected) {
+		follow = !follow
+		renderCard()
+	}
+})
+window.addEventListener('resize', () => {
+	resize()
+	touch()
+})
+
+// Start
+
+const sky = () => {
+	const forced = params.get('night')
+	sun = forced !== null ? { el: 40 - 50 * Number(forced), az: 120 } : sunPosition(serverNow(), ORIGIN.lat, ORIGIN.lon)
+	night = forced !== null ? Number(forced) : nightness(sun.el)
+	shadow = shadowOf(sun)
+}
+
+try {
+	const res = await fetch('/api/airport')
+	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
+	airport = prepare(await res.json())
+	if (params.get('flat') !== '1') models = createModels($('models'), airport)
+	resize()
+	sky()
+	home()
+	poll()
+	pollBoard()
+	setInterval(() => {
+		sky()
+		renderHud()
+		renderCard()
+		if ($('board').style.display === 'flex') renderBoard()
+	}, 1000)
+	requestAnimationFrame(frame)
+	// For looking at the model from the console.
+	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, select, zoomAt, touch }
+} catch (e) {
+	show(`Tiny BLR could not start: ${e.message}`)
+}

@@ -1,0 +1,1258 @@
+// The model's picture of the airport: which aircraft there are, what each is doing, and the one continuous line
+// each is drawn along.
+//
+// Position reports are sparse on the ground here (often a minute or two apart), so an aircraft is never drawn
+// from reports alone. From its last report it follows a plan: a landing flares, rolls out and taxis to a stand, a
+// departure is pushed back, taxis to the runway in use and takes off.
+//
+// The page draws a fixed few seconds in the past (DELAY_MS). What it has already drawn is never changed. When a new
+// report shows the plan was wrong, the line is re-laid from where the aircraft is drawn to where it really is: along
+// the taxiways if it is on the ground, a little faster than it would taxi, or held back if it had run ahead. So what
+// is drawn never jumps, never slides over the grass and never runs backwards.
+import { makeGraph, RUNWAY } from './graph.mjs'
+import { aboveField } from './feeds.mjs'
+import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at } from './paths.mjs'
+import { dist, unit, bearing, angDiff, clamp } from '../public/shared/geo.js'
+import { flightNumber } from '../public/shared/types.js'
+
+/** The page draws this far behind real time, and the line is left alone up to this long after what is being drawn. */
+export const DELAY_MS = 12_000
+const FREEZE_MS = 3_500
+/** Taxi speed on a taxiway and along a runway, and the speed a landing has slowed to when it turns off, in m/s. */
+const TAXI_MS = 10
+const RUNWAY_MS = 15
+const EXIT_MS = 13
+/** The fastest an aircraft on the ground is hurried along to where it has just been heard, in m/s. */
+const CATCH_UP_MS = 16
+/** How much of each aircraft's past is kept and sent to the page, in ms. */
+const HISTORY_MS = 150_000
+/** A stand is taken to hold the aircraft standing within this of it, and to square it up within the lesser, in metres. */
+const STAND_NEAR = 45
+const STAND_SNAP = 30
+const MIN = 60_000
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1]
+const median = (a) => (a.length ? a.slice().sort((x, y) => x - y)[a.length >> 1] : undefined)
+
+export class World {
+	constructor(airport, learned = {}) {
+		this.airport = airport
+		this.g = makeGraph(airport.graph)
+		this.stands = airport.stands.filter((s) => s.node !== undefined)
+		this.ends = airport.runways.flatMap((r) => r.ends.map((e, i) => ({ ...e, runway: r.ref, width: r.width, far: r.ends[1 - i].pos, length: dist(e.pos, r.ends[1 - i].pos) })))
+		this.terminals = airport.buildings.filter((b) => b.kind === 'terminal' && b.name).map((b) => ({ name: b.name, at: [b.poly.reduce((s, p) => s + p[0], 0) / b.poly.length, b.poly.reduce((s, p) => s + p[1], 0) / b.poly.length] }))
+		/** hex -> track */
+		this.tracks = new Map()
+		/** registration -> an aircraft standing on a stand that is no longer heard */
+		this.parked = new Map()
+		this.flights = new Map()
+		this.byReg = new Map()
+		this.byNumber = new Map()
+		/** gate -> { stand: times seen }, learned from arrivals that were followed onto a stand. */
+		this.learned = learned
+		this.learnedDirty = false
+		this.rwUse = {}
+		this.metar = undefined
+		this.events = []
+		/** callsign -> where it flies (see feeds.route), or null when that is not known. */
+		this.routes = new Map()
+		/** Taxi times the model has watched for itself: { at, min }. */
+		this.seenTaxi = { in: [], out: [] }
+		this.cap = (p) => (this.onPavement(p) ? RUNWAY_MS : TAXI_MS)
+	}
+
+	setMetar(m) {
+		this.metar = m
+	}
+
+	setFlights(list) {
+		this.flights = new Map(list.map((f) => [f.id, f]))
+		this.byReg = new Map()
+		this.byNumber = new Map()
+		for (const f of list) {
+			if (f.reg) this.byReg.set(f.reg, [...(this.byReg.get(f.reg) ?? []), f])
+			if (f.flight) this.byNumber.set(f.flight, [...(this.byNumber.get(f.flight) ?? []), f])
+		}
+	}
+
+	// Geometry helpers
+
+	/** The runway ends whose pavement `p` is on, if any. */
+	onPavement(p) {
+		for (let i = 0; i < this.ends.length; i += 2) {
+			const e = this.ends[i]
+			const dir = unit(e.hdg)
+			const rel = [p[0] - e.pos[0], p[1] - e.pos[1]]
+			const along = dot(rel, dir)
+			if (Math.abs(rel[0] * dir[1] - rel[1] * dir[0]) < e.width / 2 + 14 && along > -60 && along < e.length + 60) return [e, this.ends[i + 1]]
+		}
+		return undefined
+	}
+
+	/** The runway end an aircraft at `p` going `dir` degrees is using, if it is on that runway's pavement. */
+	runwayAt(p, dir, now) {
+		const pair = this.onPavement(p)
+		if (!pair) return undefined
+		if (dir === undefined) return pair.find((e) => e.id.startsWith(this.activeDir(now ?? Date.now()))) ?? pair[0]
+		return Math.abs(angDiff(dir, pair[0].hdg)) < 90 ? pair[0] : pair[1]
+	}
+
+	/** The runway end an airborne aircraft is lined up to land on, if any. */
+	finalFor(f) {
+		let best
+		let bestAcross = Infinity
+		for (const e of this.ends) {
+			const dir = unit(e.hdg)
+			const rel = [f.x - e.pos[0], f.y - e.pos[1]]
+			const along = dot(rel, dir)
+			const across = Math.abs(rel[0] * dir[1] - rel[1] * dir[0])
+			if (along < -24_000 || along > 500 || across > 160 + 0.06 * Math.abs(along)) continue
+			if (f.trk !== undefined && Math.abs(angDiff(f.trk, e.hdg)) > 22) continue
+			if (f.z > 1500 || f.vs > 1.5) continue
+			if (across < bestAcross) {
+				bestAcross = across
+				best = e
+			}
+		}
+		return best
+	}
+
+	standNear(p, max = STAND_NEAR) {
+		let best
+		let bd = max
+		for (const s of this.stands) {
+			const d = dist(p, s.pos)
+			if (d < bd) {
+				bd = d
+				best = s
+			}
+		}
+		return best
+	}
+
+	/** The graph node to start a route from: the nearest, counting one behind the aircraft as 45 m further away. */
+	nodeFor(p, dir, max = 130) {
+		const nodes = this.g.nodes
+		let best = -1
+		let bd = max
+		for (let i = 0; i < nodes.length; i++) {
+			const rel = [nodes[i][0] - p[0], nodes[i][1] - p[1]]
+			let d = Math.hypot(rel[0], rel[1])
+			if (d >= bd) continue
+			if (dir && d > 6 && dot(rel, dir) < 0) d += 45
+			if (this.g.kindOf[i] === 2) d += 30
+			if (d < bd) {
+				bd = d
+				best = i
+			}
+		}
+		return best
+	}
+
+	/**
+	 * For routing an aircraft at `here` rolling along `dir` (a unit vector) at `speed`: which taxiway links it may take.
+	 * A rolling aircraft does not turn back on itself; it goes on to the next turning and comes round.
+	 */
+	onward(here, dir, speed) {
+		if (!dir || !(speed > 2.5)) return undefined
+		const nodes = this.g.nodes
+		const reach = 40 + speed * 12
+		return (u, w) => dist(nodes[u], here) > reach || dot([nodes[w][0] - nodes[u][0], nodes[w][1] - nodes[u][1]], dir) > -8
+	}
+
+	/**
+	 * A route for an aircraft at `here` going `dir` at `speed`, from node `from` to node `to`: one that carries on the
+	 * way it is going, unless that is far longer than the shortest. Then the shortest is given, marked `back`: the
+	 * aircraft would have to turn round to take it, which says it is probably not going there at all.
+	 */
+	routeOn(from, to, here, dir, speed, opts) {
+		const free = this.g.route(from, to, opts)
+		const allow = this.onward(here, dir, speed)
+		if (!allow || !free) return free
+		const on = this.g.route(from, to, { ...opts, allow })
+		if (on && on.len <= free.len * 1.5 + 250) return on
+		return { ...free, back: true }
+	}
+
+	/**
+	 * An aircraft at `p` going `dir` (a unit vector) at `v0` m/s, with nowhere known to go, rolls on a short way along
+	 * its taxiway and stops: timed points from `t0`.
+	 */
+	rollOn(p, dir, v0, t0) {
+		const far = (v0 * v0) / 1.2 + 25
+		let pts = [p, dir ? [p[0] + dir[0] * far, p[1] + dir[1] * far] : p]
+		const from = this.nodeFor(p, dir)
+		if (from >= 0 && dir) {
+			// Along the taxiway it is on: from link to link, each time the one most nearly straight ahead.
+			const nodes = this.g.nodes
+			const way = [p]
+			let u = from
+			let heading = dir
+			let gone = dist(p, nodes[u])
+			if (dot([nodes[u][0] - p[0], nodes[u][1] - p[1]], dir) > 0) way.push(nodes[u])
+			for (let k = 0; k < 40 && gone < far; k++) {
+				let best
+				let straightest = 0.5
+				for (const e of this.g.adj[u]) {
+					if (e.kind === 2 || e.len < 0.5) continue
+					const c = dot([(nodes[e.to][0] - nodes[u][0]) / e.len, (nodes[e.to][1] - nodes[u][1]) / e.len], heading)
+					if (c > straightest) {
+						straightest = c
+						best = e
+					}
+				}
+				if (!best) break
+				heading = [(nodes[best.to][0] - nodes[u][0]) / best.len, (nodes[best.to][1] - nodes[u][1]) / best.len]
+				gone += best.len
+				u = best.to
+				way.push(nodes[u])
+			}
+			if (way.length > 1) pts = way
+		}
+		// No further than it needs to come to rest.
+		const cut = [pts[0]]
+		let left = far
+		for (let i = 1; i < pts.length && left > 0; i++) {
+			const l = dist(pts[i - 1], pts[i])
+			cut.push(l <= left ? pts[i] : [pts[i - 1][0] + ((pts[i][0] - pts[i - 1][0]) * left) / l, pts[i - 1][1] + ((pts[i][1] - pts[i - 1][1]) * left) / l])
+			left -= l
+		}
+		return drive(cut, t0, { v0, v1: 0, cap: this.cap }).slice(1)
+	}
+
+	/** '09' or '27': the direction in use, from what was last seen to land or take off, else from the wind. */
+	activeDir(now) {
+		const seen = [this.rwUse.dep, this.rwUse.arr].filter((u) => u && now - u.at < 60 * MIN).sort((a, b) => b.at - a.at)[0]
+		if (seen) return seen.id.slice(0, 2)
+		const w = this.metar?.wind
+		if (w?.dir !== undefined && w.kt >= 4) return Math.abs(angDiff(w.dir, 90)) < 90 ? '09' : '27'
+		return '09'
+	}
+
+	/**
+	 * The runway end a departure at graph node `from` is routed to. Departures here usually all use one runway, the
+	 * one last seen used, or the northern one when none has been seen. But an aircraft that keeps closing on another
+	 * end as it taxis, and not on that one, is going to the other.
+	 */
+	depEnd(from, now, going, tr) {
+		const dir = this.activeDir(now)
+		const usual = this.rwUse.dep && now - this.rwUse.dep.at < 45 * MIN && this.rwUse.dep.id.startsWith(dir) ? this.rwUse.dep.id : dir === '09' ? '09L' : '27R'
+		let best
+		let least = Infinity
+		for (const e of this.ends) {
+			const r = going ? this.routeOn(from, e.node, ...going, { runwayCost: 6 }) : this.g.route(from, e.node, { runwayCost: 6 })
+			if (!r) continue
+			const cost = r.len * (e.id === usual ? 0.25 : e.id.startsWith(dir) ? 1 : 3) - 3 * (tr?.closed?.[`e:${e.id}`] ?? 0)
+			if (cost < least) {
+				least = cost
+				best = e
+			}
+		}
+		return best ?? this.ends[0]
+	}
+
+	/**
+	 * Notes how much nearer to each stand and each runway end the aircraft has come, by taxiway, since it was last
+	 * heard: where it is going is somewhere it keeps getting nearer to.
+	 */
+	closing(tr) {
+		const last = tr.fixes.at(-1)
+		if (!last.ground || tr.spread?.t === last.t) return
+		const p = [last.x, last.y]
+		const prev = tr.spread
+		if (prev && dist(prev.p, p) < 15) return
+		const from = this.nodeFor(p)
+		if (from < 0) return
+		tr.spread = { t: last.t, p, D: this.g.spread(from, { runwayCost: 3 }) }
+		if (!prev) return
+		const moved = dist(prev.p, p)
+		tr.closed ??= {}
+		const add = (key, node) => {
+			const d = prev.D[node] - tr.spread.D[node]
+			if (Number.isFinite(d)) tr.closed[key] = (tr.closed[key] ?? 0) + clamp(d, -1.2 * moved, 1.2 * moved)
+		}
+		for (const st of this.stands) add(`s:${st.ref}`, st.node)
+		for (const e of this.ends) add(`e:${e.id}`, e.node)
+	}
+
+	occupied(except) {
+		const out = new Set()
+		for (const p of this.parked.values()) out.add(p.stand)
+		for (const t of this.tracks.values()) {
+			if (t.hex === except?.hex) continue
+			if (t.stand) out.add(t.stand)
+			if (t.target) out.add(t.target)
+		}
+		return out
+	}
+
+	/**
+	 * The stand an arrival is expected to park on: the one its gate has led to before, else a free one by its terminal;
+	 * and always one it has kept getting nearer to, not one it has passed or turned away from.
+	 */
+	targetStand(tr, ok = () => true) {
+		const taken = this.occupied(tr)
+		const byRef = (ref) => this.stands.find((s) => s.ref === ref)
+		const closed = (s) => tr.closed?.[`s:${s.ref}`] ?? 0
+		const open = this.stands.filter((s) => !taken.has(s.ref) && !s.ref.startsWith('#'))
+		const most = open.reduce((m, s) => Math.max(m, closed(s)), -Infinity)
+		const likely = (s) => s && closed(s) >= most - 120
+		if (tr.target && !taken.has(tr.target) && likely(byRef(tr.target)) && ok(byRef(tr.target))) return byRef(tr.target)
+		const f = tr.flight
+		const seen = f?.gate && this.learned[f.gate]
+		if (seen) {
+			const ref = Object.entries(seen).sort((a, b) => b[1] - a[1]).map(([r]) => r).find((r) => !taken.has(r) && likely(byRef(r)) && ok(byRef(r)))
+			if (ref) return byRef((tr.target = ref))
+		}
+		const last = tr.fixes.at(-1)
+		// With no gate from the airport: international flights and the Air India group use Terminal 2, the rest Terminal 1.
+		const rt = this.routes.get(tr.callsign)
+		const guess = rt?.abroad || ['AIC', 'AXB', 'SDG'].includes((tr.callsign ?? '').slice(0, 3)) || !/^(IGO|AKJ|SEJ|LLR|FLG)/.test(tr.callsign ?? 'IGO') ? 'Terminal 2' : 'Terminal 1'
+		const want = f?.terminal?.replace(/^T/, 'Terminal ') ?? guess
+		const anchor = this.terminals.find((t) => t.name === want)?.at ?? this.terminals[0]?.at ?? [last.x, last.y]
+		const free = open.filter(likely).sort((a, b) => dist(a.pos, anchor) - dist(b.pos, anchor)).slice(0, 45).filter(ok).slice(0, 14)
+		if (!free.length) {
+			tr.target = undefined
+			return undefined
+		}
+		let h = 0
+		for (const c of tr.hex) h = (h * 31 + c.charCodeAt(0)) >>> 0
+		const pick = free[h % free.length]
+		tr.target = pick.ref
+		return pick
+	}
+
+	// Flights
+
+	/** Whether a track first seen on the ground has just arrived (its landing was missed) or is waiting to leave. */
+	groundRole(tr, now) {
+		// Its callsign says which leg it is on: one that ends here has just landed, one that starts here is leaving.
+		const rt = this.routes.get(tr.callsign)
+		if (rt?.to?.code === 'BLR') return 'arr'
+		if (rt?.from?.code === 'BLR') return 'dep'
+		// First heard rolling along a runway: a landing is slowing, and is slower than a take-off would be that far along.
+		const first = tr.fixes[0]
+		const last = tr.fixes.at(-1)
+		const end = first.gs > 15 ? this.runwayAt([first.x, first.y], first.dir, now) : undefined
+		if (end) {
+			if (tr.fixes.length > 1 && Math.abs(last.gs - first.gs) > 2) return (tr.rolled = last.gs < first.gs ? 'arr' : 'dep')
+			if (tr.rolled) return tr.rolled
+			const along = dot([first.x - end.pos[0], first.y - end.pos[1]], unit(end.hdg))
+			return first.gs < 0.9 * Math.sqrt(2 * 1.9 * Math.max(0, along)) - 8 ? 'arr' : 'dep'
+		}
+		// Else by which way it is going. Taxiways flow one way at a time: the way to the runway in use and the way to
+		// the stands rarely start in the same direction, and the aircraft is already going one of them.
+		if (last.dir !== undefined && last.gs > 2.5) {
+			const from = this.nodeFor([last.x, last.y], unit(last.dir))
+			const agrees = (to) => {
+				const r = from >= 0 && to !== undefined ? this.g.route(from, to, { runwayCost: 4 }) : undefined
+				if (!r || r.path.length < 3) return 0
+				const q = this.g.nodes[r.path[Math.min(4, r.path.length - 1)]]
+				const d = dist(q, [last.x, last.y]) || 1
+				return dot(unit(last.dir), [(q[0] - last.x) / d, (q[1] - last.y) / d])
+			}
+			const out = agrees(this.depEnd(from, now, undefined, tr)?.node)
+			const tr2 = { ...tr, flight: undefined }
+			const back = agrees(this.targetStand(tr2)?.node)
+			tr.target = tr2.target
+			if (out - back > 0.6) return (tr.flow = 'dep')
+			if (back - out > 0.6) return (tr.flow = 'arr')
+		}
+		if (tr.flow) return tr.flow
+		// Or by where it has got to: an arrival closes on the stands, a departure leaves them behind.
+		const toStands = (f) => this.stands.reduce((m, st) => Math.min(m, dist([f.x, f.y], st.pos)), Infinity)
+		const d0 = (tr.startedFromStands ??= toStands(first))
+		const d1 = toStands(last)
+		if (d1 < d0 - 80) return 'arr'
+		if (d1 > d0 + 80) return 'dep'
+		const arrived = (this.byReg.get(tr.reg) ?? []).some((f) => f.kind === 'arr' && f.ms.lan && now - f.ms.lan < 40 * MIN && (!f.ms.onb || now - f.ms.onb < 8 * MIN))
+		return arrived ? 'arr' : 'dep'
+	}
+
+	matchFlight(tr, now) {
+		const want = tr.role
+		if (want !== 'arr' && want !== 'dep') return undefined
+		const number = flightNumber(tr.callsign)
+		const cands = [...(this.byReg.get(tr.reg) ?? []), ...((number && this.byNumber.get(number)) || [])].filter((f) => f.kind === want)
+		let best
+		let bd = 4 * 60 * MIN
+		for (const f of cands) {
+			const ref = want === 'arr' ? (f.ms.onb ?? f.ms.lan ?? f.est ?? f.sched) : (f.ms.atot ?? f.ms.aobt ?? f.est ?? f.sched)
+			if (ref === undefined) continue
+			let d = Math.abs(ref - now)
+			// An arrival already on block is not the flight of an aircraft still in the air.
+			if (want === 'arr' && f.ms.onb && !tr.fixes.at(-1).ground) d += 2 * 60 * MIN
+			if (d < bd) {
+				bd = d
+				best = f
+			}
+		}
+		return best
+	}
+
+	// Reports
+
+	/** Takes one round of position reports from every network; where two heard the same aircraft, the fresher wins. */
+	ingest(reports, now) {
+		// Nothing was taken in for a while (the server rests when no page is open): what was being drawn is stale, and
+		// every aircraft starts afresh from where it is now heard.
+		const rested = this.tookIn && now - this.tookIn > 60_000
+		if (rested) for (const tr of this.tracks.values()) tr.line = undefined
+		this.tookIn = now
+		// Each aircraft is followed through one network for as long as that network keeps hearing it: two networks
+		// rarely agree to the second on when a position was heard, and swapping between them would shake the aircraft.
+		const fresh = new Map()
+		for (const r of reports) {
+			const had = fresh.get(r.hex)
+			if (!had) {
+				fresh.set(r.hex, r)
+				continue
+			}
+			const usual = this.tracks.get(r.hex)?.src
+			const pick = had.src === usual && had.t > r.t - 8000 ? had : r.src === usual && r.t > had.t - 8000 ? r : r.t > had.t ? r : had
+			fresh.set(r.hex, pick)
+		}
+		const qnh = this.metar?.qnh
+		for (const r of fresh.values()) {
+			// Surface vehicles and the airfield's fixed test transponders are not aircraft.
+			if (r.cat?.startsWith('C')) continue
+			let tr = this.tracks.get(r.hex)
+			if (!tr) {
+				tr = { hex: r.hex, fixes: [], plan: { pts: [], phases: [], info: {} }, v: 0, heard: 0, firstGround: r.ground, born: now, obs: {} }
+				this.tracks.set(r.hex, tr)
+				// Known from before the server was restarted: it is still doing what it was.
+				const memo = this.memo?.get(r.hex)
+				if (memo && now - memo.at < 20 * MIN) {
+				Object.assign(tr, memo.keep)
+				if (!Array.isArray(tr.line) || tr.line.some((q) => !Array.isArray(q) || q.length < 7)) tr.line = undefined
+			}
+				// Heard again after being left on a stand: it is still the arrival it was, with what was seen of it.
+				const pk = r.reg && this.parked.get(r.reg)
+				if (pk && r.ground) {
+					tr.obs = pk.obs ?? {}
+					tr.target = pk.stand
+					tr.callsign = pk.callsign
+					// It is drawn from where it stood, unless it is now heard somewhere it must have gone to unwatched. Left on a
+					// stand only by guesswork a short while ago, it is drawn leaving that stand for where it really is.
+					const near = pk.assumed && now - pk.since < 10 * MIN ? 1500 : 150
+					if (!rested && dist([r.x, r.y], [pk.x, pk.y]) < near) tr.line = [[now - DELAY_MS, pk.x, pk.y, 0, 0, 0, 0, pk.hdg]]
+					if (pk.role === 'arr' && now - pk.since < 40 * MIN) tr.landedAt = tr.obs.lan ?? pk.since
+				}
+			}
+			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg, type: r.type ?? tr.type, cat: r.cat ?? tr.cat, src: r.src })
+			this.addFix(tr, { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }, now)
+		}
+		for (const tr of [...this.tracks.values()]) if (!tr.synthetic) this.update(tr, now)
+		this.synthesise(now)
+		this.prune(now)
+	}
+
+	addFix(tr, f, now) {
+		const last = tr.fixes.at(-1)
+		if (last && f.t <= last.t) {
+			tr.heard = Math.max(tr.heard, f.t)
+			return
+		}
+		tr.heard = f.t
+		if (last && f.ground && last.ground) {
+			const d = dist([f.x, f.y], [last.x, last.y])
+			// Standing still. A surface position wanders by a few metres, which is not travel.
+			if (d < 2 || (f.gs < 0.6 && d < 9)) {
+				if (last.gs >= 1.2 && f.gs < 1.2) tr.dirty = true
+				last.gs = f.gs
+				return
+			}
+		}
+		// A speed and track can be stale: the networks pass on the last they heard, however old. They are doubted when
+		// they are not those of something flying, or are far from what its last two positions say.
+		let doubt = !f.ground && (f.gs === undefined || f.trk === undefined || (f.gs < 40 && tr.cat !== 'A7'))
+		if (!doubt && !f.ground && last && f.t - last.t > 2500 && f.t - last.t < 60_000) {
+			const d = dist([f.x, f.y], [last.x, last.y])
+			const pace = d / ((f.t - last.t) / 1000)
+			if (d > 250 && (Math.abs(angDiff(f.trk, bearing([last.x, last.y], [f.x, f.y]))) > 40 || f.gs < 0.5 * pace || f.gs > 2 * pace + 25)) doubt = true
+		}
+		if (doubt) {
+			// Heard without its speed and track (some are placed only by timing their signal at several receivers): they
+			// are read from how far it has come since last heard, evened out, as such positions wander.
+			f.soft = true
+			const dt = last ? (f.t - last.t) / 1000 : 0
+			if (last && last.ground && dt > 1.5 && dt < 60) {
+				// Just off the runway: it is going the way it has come, at flying speed.
+				f.trk = bearing([last.x, last.y], [f.x, f.y])
+				f.gs = Math.max(dist([f.x, f.y], [last.x, last.y]) / dt, 72)
+				if (!f.vs) f.vs = clamp(f.z / dt, 0, 15)
+			} else if (last && !last.ground && dt > 1.5 && dt < 90) {
+				const had = last.gs > 1 && last.trk !== undefined
+				const w = had ? unit(last.trk) : [0, 0]
+				const vel = [w[0] * last.gs, w[1] * last.gs]
+				const off = [f.x - (last.x + vel[0] * dt), f.y - (last.y + vel[1] * dt)]
+				if (!had || Math.hypot(off[0], off[1]) > 2500) {
+					// Nothing to go on but the two positions.
+					vel[0] = (f.x - last.x) / dt
+					vel[1] = (f.y - last.y) / dt
+				} else {
+					// It is taken part of the way from where it was expected to where it was heard, and its speed and track
+					// are corrected a little by the difference.
+					f.x -= off[0] * 0.55
+					f.y -= off[1] * 0.55
+					vel[0] += (off[0] * 0.25) / dt
+					vel[1] += (off[1] * 0.25) / dt
+				}
+				f.gs = clamp(Math.hypot(vel[0], vel[1]), 0, 300)
+				f.trk = f.gs > 1 ? bearing([0, 0], vel) : last.trk
+				if (!f.vs) f.vs = clamp((f.z - last.z) / dt, -25, 25)
+			} else {
+				f.gs = last && !last.ground ? last.gs : 0
+				f.trk = last && !last.ground ? last.trk : undefined
+			}
+		} else if (last && !last.soft && !f.ground && !last.ground) this.steady(f, last)
+		// Which way it is going. On the ground that is the track it reports while it is rolling (standing, it reports
+		// nothing of use), checked against the way it has come if it was heard a moment ago.
+		const rolling = f.ground && f.gs > 2.5 && f.trk !== undefined ? f.trk : undefined
+		f.dir = f.ground ? rolling : f.trk
+		if (!f.ground && last?.ground && f.trk === undefined) f.trk = last.dir
+		if (last) {
+			const d = dist([f.x, f.y], [last.x, last.y])
+			const dt = (f.t - last.t) / 1000
+			if (f.ground) {
+				const come = dt < 25 && d > 10 ? bearing([last.x, last.y], [f.x, f.y]) : undefined
+				if (come !== undefined && (rolling === undefined || Math.abs(angDiff(rolling, come)) > 70)) f.dir = come
+				else if (rolling === undefined && dt < 25) f.dir = last.dir ?? (last.ground ? undefined : last.trk)
+			}
+			// Too far to have flown or rolled there, or unheard in the air for so long that the way there is not known.
+			if (d > 400 + 1.6 * Math.max(last.gs, f.gs, 60) * dt || (dt > 75 && !f.ground && d > 300)) tr.line = undefined
+			if (f.ground && !last.ground) {
+				tr.landedAt = tr.obs.lan = f.t
+				const e = this.runwayAt([f.x, f.y], last.trk, now) ?? this.runwayAt([last.x, last.y], last.trk, now)
+				if (e) this.rwUse.arr = { id: e.id, at: f.t }
+				this.events.push({ at: f.t, kind: 'landed', id: tr.reg ?? tr.hex, rw: e?.id })
+			} else if (!f.ground && last.ground) {
+				tr.liftedAt = tr.obs.atot = f.t
+				if (tr.obs.aobt) this.seenTaxi.out.push({ at: f.t, min: (f.t - tr.obs.aobt) / MIN })
+				const e = this.runwayAt([last.x, last.y], f.trk, now) ?? this.runwayAt([f.x, f.y], f.trk, now)
+				if (e) this.rwUse.dep = { id: e.id, at: f.t }
+				this.events.push({ at: f.t, kind: 'took off', id: tr.reg ?? tr.hex, rw: e?.id })
+			}
+		}
+		tr.fixes.push(f)
+		if (tr.fixes.length > 60) tr.fixes.shift()
+		tr.dirty = true
+	}
+
+	/**
+	 * Steadies a position heard in the air. When a position was heard is known only to a second or so, which at
+	 * cruising speed is a few hundred metres along its way; its speed and track are known well. So along its track the
+	 * aircraft is put mostly where its speed says it has got to since last heard, and across it where it was heard.
+	 */
+	steady(f, last) {
+		const dt = (f.t - last.t) / 1000
+		if (dt <= 0 || dt > 30 || f.trk === undefined || last.trk === undefined) return
+		const u = unit(f.trk)
+		const w = unit(last.trk)
+		const vel = [(u[0] * f.gs + w[0] * last.gs) / 2, (u[1] * f.gs + w[1] * last.gs) / 2]
+		const off = [f.x - (last.x + vel[0] * dt), f.y - (last.y + vel[1] * dt)]
+		const along = dot(off, u)
+		// Further out than a timing error could put it: it is where it says it is.
+		if (Math.abs(along) > 2.5 * Math.max(f.gs, 40)) return
+		const less = along * 0.65
+		f.x -= u[0] * less
+		f.y -= u[1] * less
+	}
+
+	/** Works out what a track is doing and where it will go, after a round of reports. */
+	update(tr, now) {
+		const last = tr.fixes.at(-1)
+		const p = [last.x, last.y]
+		if (this.parked.has(tr.reg)) this.parked.delete(tr.reg)
+		const syn = tr.reg && this.tracks.get(`syn:${tr.reg}`)
+		if (syn) {
+			tr.line ??= syn.line
+			this.tracks.delete(syn.hex)
+		}
+
+		this.closing(tr)
+
+		// Role
+		const was = tr.role
+		if (!last.ground) {
+			tr.final = this.finalFor(last) ?? (tr.final && now - last.t < 90_000 && last.vs < 2 ? tr.final : undefined)
+			const near = Math.hypot(last.x, last.y) < 28_000
+			if (tr.liftedAt || (tr.firstGround && last.vs > 0)) tr.role = 'dep'
+			else if (tr.final || (last.vs < -1 && last.z < 3500)) tr.role = 'arr'
+			else if (last.vs > 1.5 && last.z < 4500 && near && (!tr.role || tr.role === 'over')) tr.role = 'dep'
+			else tr.role ??= 'over'
+			const rt = this.routes.get(tr.callsign)
+			if (tr.role === 'over' && rt && near) tr.role = rt.to?.code === 'BLR' && last.vs < 1 ? 'arr' : rt.from?.code === 'BLR' && last.vs > -1 ? 'dep' : 'over'
+			tr.stand = undefined
+		} else if (tr.landedAt || !tr.firstGround) tr.role = 'arr'
+		else tr.role = this.groundRole(tr, now)
+		if (was !== tr.role) tr.dirty = true
+
+		const flight = this.matchFlight(tr, now)
+		if (flight?.id !== tr.flight?.id || flight?.ms.atot !== tr.flight?.ms.atot) tr.dirty = true
+		tr.flight = flight
+
+		// Standing on a stand
+		if (last.ground) {
+			const still = last.gs < 0.8 && tr.heard - last.t > 15_000
+			const s = still || last.gs < 0.4 ? this.standNear(p) : undefined
+			if (s?.ref !== tr.stand) tr.dirty = true
+			// What the model sees for itself: on its stand, and off it again.
+			if (s && !tr.stand && tr.role === 'arr' && !tr.obs.onb) {
+				tr.obs.onb = last.t
+				if (tr.obs.lan) this.seenTaxi.in.push({ at: last.t, min: (last.t - tr.obs.lan) / MIN })
+			}
+			if (!s && tr.stand && last.gs > 0.8) {
+				// Leaving a stand. An arrival that had parked starts its next flight here.
+				if (tr.obs.onb || tr.role === 'arr') {
+					tr.landedAt = undefined
+					tr.firstGround = true
+					tr.fixes = [last]
+					tr.startedFromStands = undefined
+					tr.target = undefined
+					tr.closed = tr.spread = undefined
+					tr.taught = false
+					tr.obs = {}
+					tr.role = 'dep'
+				}
+				tr.obs.aobt = last.t
+			}
+			tr.stand = s?.ref
+			if (s && flight?.kind === 'arr' && flight.gate && !tr.taught) {
+				tr.taught = true
+				const seen = (this.learned[flight.gate] ??= {})
+				seen[s.ref] = (seen[s.ref] ?? 0) + 1
+				this.learnedDirty = true
+			}
+		}
+
+		// On the ground the plan is looked at again now and then even with nothing new heard, as how long an aircraft
+		// has been quiet changes what it is taken to be doing. In the air only something new changes it.
+		if (tr.dirty || (last.ground && now - (tr.plannedAt ?? 0) > 30_000)) {
+			tr.plan = this.plan(tr, now)
+			tr.plannedAt = now
+			tr.dirty = false
+			tr.v++
+			this.splice(tr, now)
+		}
+	}
+
+	/**
+	 * What the aircraft is taken to do from its last report on: { start: where the report puts it, pts: timed points
+	 * after that, phases: [time, name] for each stage, info: { stand, rw, via } }.
+	 */
+	plan(tr, now) {
+		const last = tr.fixes.at(-1)
+		const p = [last.x, last.y]
+		const pts = []
+		const phases = []
+		const info = {}
+		const out = { start: [last.t, last.x, last.y, last.z], pts, phases, info }
+		if (!last.ground) {
+			const end = tr.final
+			if (end && tr.role === 'arr') {
+				const dir = unit(end.hdg)
+				const down = [end.pos[0] + dir[0] * 400, end.pos[1] + dir[1] * 400]
+				const v = clamp(last.gs, 58, 90)
+				const far = dist(p, down)
+				const at = last.t + (far / v) * 1000
+				phases.push([last.t, last.z < 900 ? 'final' : 'approach'])
+				// The flare: over its last eight seconds the descent rounds off, and the wheels meet the runway softly.
+				for (const s of [8, 5.5, 3.5, 2, 1, 0.4]) {
+					const k = (v * s) / far
+					if (k >= 1 || at - s * 1000 < last.t + 400) continue
+					pts.push([at - s * 1000, down[0] + (p[0] - down[0]) * k, down[1] + (p[1] - down[1]) * k, last.z * k * (s / 8) ** 0.6])
+				}
+				pts.push([at, down[0], down[1], 0])
+				info.rw = end.id
+				this.arrive(tr, down, dir, v * 0.93, at, out)
+			} else {
+				phases.push([last.t, tr.role === 'dep' ? 'climb' : tr.role === 'arr' ? 'approach' : 'overflight'])
+				const dir = unit(last.trk ?? 0)
+				for (const s of [15, 30, 45]) pts.push([last.t + s * 1000, p[0] + dir[0] * last.gs * s, p[1] + dir[1] * last.gs * s, Math.max(0, last.z + last.vs * s)])
+			}
+			return out
+		}
+		if (tr.stand) {
+			// Squared up on its stand, nose wheel on the mark.
+			const s = this.stands.find((x) => x.ref === tr.stand)
+			if (dist(p, s.pos) < STAND_SNAP) out.start = [last.t, s.pos[0], s.pos[1], 0, s.hdg]
+			phases.push([last.t, 'parked'])
+			info.stand = tr.stand
+			return out
+		}
+		const end = this.runwayAt(p, last.dir, now)
+		// Standing still and still heard: it stays where it is. Gone quiet, it is taken to move off again shortly.
+		const quiet = now - tr.heard > 20_000
+		if (last.gs < 1.2 && !quiet) {
+			phases.push([last.t, tr.role === 'arr' ? 'taxi-in' : 'holding'])
+			return out
+		}
+		const t0 = last.gs < 1.2 ? tr.heard + 10_000 : last.t
+		if (t0 > last.t) pts.push([t0, last.x, last.y, 0])
+		if (tr.role === 'arr') {
+			if (end && last.gs > 18) {
+				info.rw = end.id
+				this.arrive(tr, p, unit(end.hdg), last.gs, last.t, out)
+			} else this.taxiIn(tr, p, t0, out)
+		} else if (end && last.gs > 20) {
+			const [run, lift] = takeoff(p, unit(end.hdg), last.t, last.gs)
+			phases.push([last.t, 'take-off'], [lift, 'climb'])
+			pts.push(...run)
+			info.rw = end.id
+		} else this.taxiOut(tr, p, t0, out, now)
+		return out
+	}
+
+	/** A landing from `p` at speed `v0` along `dir`: the roll-out, then the taxi to its stand. */
+	arrive(tr, p, dir, v0, t0, out) {
+		out.phases.push([t0, 'landing'])
+		const run = slowing(p, dir, v0, EXIT_MS, 1.5, t0)
+		out.pts.push(...run)
+		const at = run.at(-1) ?? [t0, p[0], p[1], 0]
+		const stand = this.targetStand(tr)
+		const from = this.g.nearest([at[1], at[2]], 150, (i) => this.g.onRunway[i] === 1)
+		if (!stand || from < 0) return
+		const nodes = this.g.nodes
+		// It leaves the runway ahead of where it has slowed, never by turning back along it.
+		const r = this.g.route(from, stand.node, { runwayCost: 1.5, allow: (a, b, kind) => kind !== RUNWAY || dot([nodes[b][0] - nodes[a][0], nodes[b][1] - nodes[a][1]], dir) > -1 })
+		if (!r) return
+		this.park(drive([[at[1], at[2]], ...this.g.points(r.path)], at[0], { v0: Math.min(v0, EXIT_MS), cap: this.cap, creep: 55 }).slice(1), stand, r, at[0], out)
+	}
+
+	taxiIn(tr, p, t0, out) {
+		const last = tr.fixes.at(-1)
+		const dir = last.dir === undefined ? undefined : unit(last.dir)
+		const from = this.nodeFor(p, dir)
+		// To a stand it can reach the way it is going. If there is none, where it is going is not known.
+		const ways = new Map()
+		const reach = (s) => {
+			if (!ways.has(s.ref)) ways.set(s.ref, this.routeOn(from, s.node, p, dir, last.gs, { runwayCost: 3 }))
+			const r = ways.get(s.ref)
+			return r && !r.back
+		}
+		const stand = from >= 0 ? this.targetStand(tr, reach) : undefined
+		const r = stand && ways.get(stand.ref)
+		if (!r) {
+			out.phases.push([t0, 'taxi-in'])
+			if (last.gs > 1.2) out.pts.push(...this.rollOn(p, dir, last.gs, t0))
+			return
+		}
+		this.park(drive(this.taxiFrom(p, dir, r.path), t0, { v0: last.gs, cap: this.cap, creep: 55 }).slice(1), stand, r, t0, out)
+	}
+
+	park(taxi, stand, r, t0, out) {
+		out.phases.push([t0, 'taxi-in'])
+		if (taxi.length) {
+			taxi.at(-1)[4] = stand.hdg
+			out.pts.push(...taxi)
+			out.phases.push([taxi.at(-1)[0], 'parked'])
+		}
+		out.info.stand = stand.ref
+		out.info.via = r.via.filter((v) => !v.includes('/'))
+	}
+
+	taxiOut(tr, p, t0, out, now) {
+		const last = tr.fixes.at(-1)
+		const dir = last.dir === undefined ? undefined : unit(last.dir)
+		const from = this.nodeFor(p, dir)
+		const end = from >= 0 ? this.depEnd(from, now, [p, dir, last.gs], tr) : undefined
+		const r = end ? this.routeOn(from, end.node, p, dir, last.gs, { runwayCost: 6 }) : undefined
+		const near = this.standNear(p, 110)
+		// Already on the runway it is to leave from, near its start: it lines up where it is.
+		const on = end && this.onPavement(p)?.find((e) => e.id === end.id)
+		if (on) {
+			const along = dot([p[0] - on.pos[0], p[1] - on.pos[1]], unit(on.hdg))
+			if (along > -40 && along < 900) {
+				out.phases.push([t0, 'taxi-out'])
+				const spot = [on.pos[0] + unit(on.hdg)[0] * Math.max(along, 0), on.pos[1] + unit(on.hdg)[1] * Math.max(along, 0)]
+				const lineUp = this.turnFirst([p, spot, [spot[0] + unit(on.hdg)[0] * 30, spot[1] + unit(on.hdg)[1] * 30]], dir ?? unit(on.hdg))
+				const taxi = drive(lineUp, t0, { v0: last.gs, v1: 0, cap: () => 5 }).slice(1)
+				out.pts.push(...taxi)
+				this.depart({ ...on, pos: lineUp.at(-1) }, taxi.at(-1)?.[0] ?? t0, tr.flight?.ms.atot, out)
+				return
+			}
+		}
+		out.phases.push([t0, near ? 'pushback' : 'taxi-out'])
+		if (!r) return
+		if (r.back) {
+			// It is going the other way from every runway end it might be making for: it is left to roll to a stop.
+			if (last.gs > 1.2) out.pts.push(...this.rollOn(p, dir, last.gs, t0))
+			return
+		}
+		const taxi = drive(this.taxiFrom(p, dir, r.path), t0, { v0: last.gs, cap: this.cap }).slice(1)
+		out.pts.push(...taxi)
+		if (near) out.phases.push([t0 + 60_000, 'taxi-out'])
+		this.depart(end, taxi.at(-1)?.[0] ?? t0, tr.flight?.ms.atot, out)
+		out.info.via = r.via.filter((v) => !v.includes('/'))
+	}
+
+	/** Lines up at `end` at `ready`, holds, and takes off: at the airport's own take-off time where it is known. */
+	depart(end, ready, atot, out) {
+		const go = Math.max(ready + 20_000, (atot ?? ready + 60_000) - 40_000)
+		const [run, lift] = takeoff(end.pos, unit(end.hdg), go)
+		out.pts.push([go, end.pos[0], end.pos[1], 0], ...run)
+		out.phases.push([ready, 'lined up'], [go, 'take-off'], [lift, 'climb'])
+		out.info.rw = end.id
+	}
+
+	/**
+	 * A pushback off `stand` starting at `t0`, then the taxi out. The aircraft is pushed straight back along its
+	 * lead-in line and its tail swung up the taxiway, so that it ends facing the way it will taxi. It waits there
+	 * while its engines are started and the tug is taken away.
+	 */
+	pushOut(stand, from, hdg, t0, atot, now) {
+		const lead = this.g.adj[stand.node][0].to
+		const back = this.g.nodes[lead]
+		const end = this.depEnd(lead, now)
+		const r = this.g.route(lead, end.node, { runwayCost: 6 })
+		const next = r && r.path.length > 1 ? this.g.nodes[r.path[1]] : undefined
+		const facing = next ? bearing(back, next) : hdg + 90
+		const way = unit(facing)
+		const turn = angDiff(facing, hdg)
+		const mid = [from[0] + (back[0] - from[0]) * 0.72, from[1] + (back[1] - from[1]) * 0.72]
+		const stop = [back[0] - way[0] * 16, back[1] - way[1] * 16]
+		const out = { start: [t0, from[0], from[1], 0, hdg], pts: [], phases: [[t0, 'pushback']], info: { stand: stand.ref } }
+		let t = t0 + 8000 // the tug takes up the weight
+		out.pts.push([t, from[0], from[1], 0, hdg])
+		const legs = [[mid, hdg], [[(mid[0] + back[0]) / 2 - way[0] * 3, (mid[1] + back[1]) / 2 - way[1] * 3], hdg + turn * 0.3], [[back[0] - way[0] * 8, back[1] - way[1] * 8], hdg + turn * 0.75], [stop, hdg + turn]]
+		let was = from
+		for (const [q, h] of legs) {
+			t += (dist(was, q) / 1.5) * 1000
+			out.pts.push([t, q[0], q[1], 0, h])
+			was = q
+		}
+		const started = t + 95_000
+		out.pts.push([started, stop[0], stop[1], 0, hdg + turn])
+		if (r) {
+			const taxi = drive([stop, ...this.g.points(r.path)], started, { cap: this.cap }).slice(1)
+			out.pts.push(...taxi)
+			out.phases.push([started, 'taxi-out'])
+			out.info.via = r.via.filter((v) => !v.includes('/'))
+			this.depart(end, taxi.at(-1)?.[0] ?? started, atot, out)
+		}
+		return out
+	}
+
+	/**
+	 * A pushback off `stand` from `from` (facing `hdg`) starting at `t0`, ending facing the way to `towards`: timed
+	 * points with the heading stated at each, and where it ends up: { pts, end: { p, dir, v, t } }.
+	 */
+	backOut(stand, from, hdg, t0, towards) {
+		const lead = this.g.adj[stand.node][0]?.to
+		const back = lead === undefined ? [from[0] - unit(hdg)[0] * 40, from[1] - unit(hdg)[1] * 40] : this.g.nodes[lead]
+		const facing = Math.abs(angDiff(bearing(back, towards), hdg)) > 120 ? bearing(back, towards) : hdg + 90 * Math.sign(angDiff(bearing(back, towards), hdg) || 1)
+		const turn = angDiff(facing, hdg)
+		const way = unit(facing)
+		const stop = [back[0] - way[0] * 14, back[1] - way[1] * 14]
+		const mid = [from[0] + (back[0] - from[0]) * 0.72, from[1] + (back[1] - from[1]) * 0.72]
+		const pts = [[t0 + 6000, from[0], from[1], 0, hdg]]
+		let t = t0 + 6000
+		let was = from
+		for (const [q, h] of [[mid, hdg], [[back[0] - way[0] * 6, back[1] - way[1] * 6], hdg + turn * 0.7], [stop, hdg + turn]]) {
+			t += (dist(was, q) / 1.5) * 1000
+			pts.push([t, q[0], q[1], 0, h])
+			was = q
+		}
+		// The tug is taken off and the engines are already running: it is soon on its way.
+		t += 25_000
+		pts.push([t, stop[0], stop[1], 0, hdg + turn])
+		return { pts, end: { p: stop, dir: unit(hdg + turn), v: 0, t } }
+	}
+
+	/**
+	 * A parked aircraft that the airport says has pushed back, but that no receiver hears yet, is moved by its
+	 * milestones alone: pushed off the stand at its off-block time, then taxied out as any departure.
+	 */
+	synthesise(now) {
+		for (const pk of this.parked.values()) {
+			const f = (this.byReg.get(pk.reg) ?? []).filter((x) => x.kind === 'dep' && x.ms.aobt && x.ms.aobt <= now && now - x.ms.aobt < 50 * MIN && (!x.ms.atot || now - x.ms.atot < 2 * MIN)).sort((a, b) => b.ms.aobt - a.ms.aobt)[0]
+			const key = `syn:${pk.reg}`
+			const had = this.tracks.get(key)
+			if (!f) continue
+			if (had && had.flight.ms.atot === f.ms.atot) continue
+			const stand = this.stands.find((s) => s.ref === pk.stand)
+			if (!stand) continue
+			const plan = this.pushOut(stand, [pk.x, pk.y], pk.hdg ?? stand.hdg, f.ms.aobt, f.ms.atot, now)
+			const tr = had ?? { hex: key, synthetic: true, reg: pk.reg, callsign: pk.callsign, type: pk.type, cat: pk.cat, role: 'dep', fixes: [{ t: f.ms.aobt, x: pk.x, y: pk.y, z: 0, gs: 0, ground: true }], obs: {}, v: 0, born: now }
+			Object.assign(tr, { flight: f, plan, heard: now, v: tr.v + 1 })
+			this.tracks.set(key, tr)
+			this.splice(tr, now)
+		}
+		for (const tr of this.tracks.values()) if (tr.synthetic) tr.heard = now
+	}
+
+	// The line an aircraft is drawn along
+
+	/**
+	 * The way along the taxiways from `here`, going `dir`, to `target`: { pts, len }. Straight across when the two
+	 * are close, or when the taxiways would take it a long way round.
+	 */
+	connector(here, dir, target, speed = 0) {
+		const straight = dist(here, target)
+		const direct = { pts: this.turnFirst([here, target], dir), len: straight }
+		if (straight < 30) return direct
+		const a = this.nodeFor(here, dir)
+		const b = this.g.nearest(target, 90)
+		const r = a >= 0 && b >= 0 && a !== b ? this.g.route(a, b, { runwayCost: 1.5, allow: this.onward(here, dir, speed) }) : undefined
+		if (!r || r.len > 3 * straight + 250) return { pts: direct.pts, len: length(direct.pts) }
+		const mid = this.g.points(r.path)
+		// Neither end should double back to pick up a node it has already passed.
+		while (mid.length > 1 && dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0) mid.shift()
+		while (mid.length > 1 && dot([target[0] - mid.at(-1)[0], target[1] - mid.at(-1)[1]], [mid.at(-1)[0] - mid.at(-2)[0], mid.at(-1)[1] - mid.at(-2)[1]]) < 0) mid.pop()
+		const pts = this.turnFirst(fillet(thin([here, ...mid, target]), 30), dir)
+		return { pts, len: length(pts) }
+	}
+
+	/** The way from `p`, facing `dir`, along route nodes `nodes`: without nodes it has already passed, turning first if need be. */
+	taxiFrom(p, dir, nodes) {
+		const mid = this.g.points(nodes)
+		while (mid.length > 1 && dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - p[0], mid[0][1] - p[1]]) < 0) mid.shift()
+		return this.turnFirst([p, ...mid], dir)
+	}
+
+	/**
+	 * `pts` starting with a turn if its first leg goes back the way the aircraft at `pts[0]` is facing (`dir`): it rolls
+	 * on a little and comes round on a tight circle, as an aircraft turns about on its own, never backing up.
+	 */
+	turnFirst(pts, dir) {
+		if (!dir || pts.length < 2) return pts
+		const p = pts[0]
+		const k = pts.findIndex((q) => dist(q, p) > 8)
+		if (k < 0) return pts
+		const leg = [(pts[k][0] - p[0]) / dist(pts[k], p), (pts[k][1] - p[1]) / dist(pts[k], p)]
+		if (dot(leg, dir) > -0.2) return pts
+		// Round towards the side the way on lies.
+		const side = Math.sign(dir[0] * leg[1] - dir[1] * leg[0]) || 1
+		const R = 22
+		const ahead = [p[0] + dir[0] * 6, p[1] + dir[1] * 6]
+		const centre = [ahead[0] - side * dir[1] * R, ahead[1] + side * dir[0] * R]
+		const start = Math.atan2(ahead[1] - centre[1], ahead[0] - centre[0])
+		const arc = [p, ahead]
+		const want = Math.atan2(leg[1], leg[0])
+		for (let a = 0.25; a < Math.PI * 1.5; a += 0.25) {
+			const ang = start + side * a
+			arc.push([centre[0] + R * Math.cos(ang), centre[1] + R * Math.sin(ang)])
+			// Facing the way on: from here it carries on.
+			const facing = ang + side * Math.PI / 2
+			if (Math.cos(facing - want) > 0.97) break
+		}
+		const rest = pts.slice(k).filter((q) => dot([q[0] - arc.at(-1)[0], q[1] - arc.at(-1)[1]], leg) > -5 || q === pts.at(-1))
+		return [...arc, ...rest]
+	}
+
+	/**
+	 * Re-lays the line an aircraft is drawn along after its plan has changed. Everything up to a few seconds past what
+	 * the page is drawing stays as it is. From there the aircraft is brought onto what is now believed: straight to it
+	 * in the air; on the ground along the taxiways, or, if it has run ahead of the truth on the truth's own road,
+	 * slowed until the truth has caught it up.
+	 */
+	splice(tr, now) {
+		const last = tr.fixes.at(-1)
+		const plan = [tr.plan.start, ...tr.plan.pts.filter((q) => q[0] > tr.plan.start[0])]
+		let F = now - DELAY_MS + FREEZE_MS
+		if (!tr.line?.length) {
+			// Nothing is drawn of an aircraft in the air until it is known which way it is going.
+			if (!last.ground && !(last.gs > 1)) return
+			// First sight of it. In the air it is given a little past, so that it is flying when it comes into view.
+			const dir = unit(last.trk ?? 0)
+			tr.line = lay(last.ground ? plan : [[last.t - 25_000, last.x - dir[0] * last.gs * 25, last.y - dir[1] * last.gs * 25, Math.max(0, last.z - last.vs * 25)], ...plan])
+			return
+		}
+		// A pushback under way is never cut short: the line is left alone until the tug lets go.
+		if (at(tr.line, F).h !== undefined)
+			for (const q of tr.line) {
+				if (q[0] <= F) continue
+				if (q[7] === undefined || q[0] > F + 180_000) break
+				F = q[0]
+			}
+		const truth = lay(plan)
+		const T = (t) => at(truth, t)
+		const pin = (q, t) => (q.h === undefined ? [t, ...q.p, ...q.vel] : [t, ...q.p, ...q.vel, q.h])
+		// The line is cut at F, with the place and velocity it has there, and everything before is left as it is.
+		const here = at(tr.line, F)
+		const kept = tr.line.filter((q) => q[0] < F - 1 && q[0] > now - HISTORY_MS)
+		kept.push(pin(here, F))
+		const begins = truth[0][0]
+		const hp = [here.p[0], here.p[1]]
+		// Standing, it still faces the way it last moved, or the way the line says it was put.
+		if (!here.dir) {
+			if (here.h !== undefined) here.dir = unit(here.h)
+			else
+				for (let t = F - 500; t > F - 120_000 && t > tr.line[0][0]; t -= 1000) {
+					const q = at(tr.line, t)
+					if (q.h !== undefined && q.v < 0.3) {
+						here.dir = unit(q.h)
+						break
+					}
+					// Pushed back, it faces away from the way it went.
+					if (q.dir) {
+						here.dir = q.h !== undefined ? unit(q.h) : q.dir
+						break
+					}
+				}
+		}
+		let J
+		let bridge = []
+		if (!last.ground || here.p[2] > 1) {
+			// In the air one smooth curve takes it onto the truth, over long enough that it need not turn back or race.
+			for (const wait of [0, 4, 8, 14, 22]) {
+				J = Math.max(begins, F + 4000) + wait * 1000
+				const to = T(J).p
+				const need = [(to[0] - hp[0]) / ((J - F) / 1000), (to[1] - hp[1]) / ((J - F) / 1000)]
+				const pace = Math.hypot(need[0], need[1])
+				if (here.v < 20 || (dot(need, here.dir) > 0.35 * pace && pace < 1.6 * here.v && pace > 0.5 * here.v)) break
+				// Nowhere near where it was thought to be: no flight would take it there, and it is simply drawn where it is.
+				if (wait === 22 && pace > 2 * Math.max(here.v, T(J).v, 60)) {
+					tr.line = undefined
+					return this.splice(tr, now)
+				}
+			}
+		} else if (dist(T(Math.max(begins, F)).p, hp) < 15 && begins <= F + 2000) {
+			// A few metres out: the truth is eased across to where it is drawn over the next half minute, instead of the
+			// aircraft shuffling over to the truth.
+			const off = [hp[0] - T(F).p[0], hp[1] - T(F).p[1]]
+			// Already where it should be: the line simply carries on as the truth does.
+			if (Math.hypot(off[0], off[1]) < 0.3 && Math.hypot(here.vel[0] - T(F).vel[0], here.vel[1] - T(F).vel[1]) < 0.3) {
+				tr.line = [...kept, ...truth.filter((q) => q[0] > F + 1)]
+				return
+			}
+			const W = 30_000
+			const pts = []
+			for (let t = F + 1000; t < F + W; t += 1500) {
+				const q = T(t)
+				const k = (t - F) / W
+				const w = 1 - k * k * (3 - 2 * k)
+				pts.push(q.h === undefined ? [t, q.p[0] + off[0] * w, q.p[1] + off[1] * w, q.p[2]] : [t, q.p[0] + off[0] * w, q.p[1] + off[1] * w, q.p[2], q.h])
+			}
+			const blended = lay([[F, ...here.p], ...pts, [F + W, ...T(F + W).p]], here.vel, T(F + W).vel).slice(1, -1)
+			tr.line = [...kept, ...blended, pin(T(F + W), F + W), ...truth.filter((q) => q[0] > F + W + 1)]
+			return
+		} else {
+			// Has it run ahead? Then the truth, on its way, comes by where the aircraft is drawn, going the same way.
+			let ahead
+			const from = Math.max(begins, F)
+			for (let t = from; t <= Math.min(from + 240_000, truth.at(-1)[0] + 2000); t += 2000) {
+				const q = T(t)
+				if (dist(q.p, hp) < 20 && (!q.dir || !here.dir || dot(q.dir, here.dir) > 0.3)) {
+					ahead = t
+					break
+				}
+			}
+			if (ahead !== undefined && ahead - F < 2500) J = Math.max(ahead, F + 800)
+			else if (ahead !== undefined) {
+				// The moment it passes closest, to within a quarter of a second.
+				let closest = Infinity
+				for (let t = Math.max(from, ahead - 2000); t <= ahead + 2000; t += 250) {
+					const d = dist(T(t).p, hp)
+					if (d < closest) {
+						closest = d
+						ahead = t
+					}
+				}
+				// It rolls on slowly over the ground the truth has still to cover, and they meet a little further on.
+				const meet = ahead + Math.min(ahead - F, 60_000)
+				const road = [hp]
+				const onward = T(ahead + 500).dir ?? here.dir
+				for (let k = 1; k <= 12; k++) {
+					const q = T(ahead + ((meet - ahead) * k) / 12).p
+					// Only what lies ahead of it: it does not step back to pick up the road.
+					if (!onward || dot([q[0] - hp[0], q[1] - hp[1]], onward) > 1 || road.length > 1) road.push(q)
+				}
+				const len = length(road)
+				if (len < 3) J = F + clamp((dist(hp, T(ahead).p) / 3) * 1000, 1500, 8000)
+				else {
+					bridge = ease(road, F, meet, here.v, T(meet).v).slice(0, -1)
+					J = meet
+				}
+			} else {
+				// Else it goes to join the truth, at the first moment it can be there without hurrying unduly.
+				const hurry = (q) => (this.onPavement(q) ? 24 : CATCH_UP_MS)
+				// Drawn standing on a stand, nose in: it is pushed back off it first.
+				let from = { p: hp, dir: here.dir, v: here.v, t: F }
+				let prelude = []
+				const st = here.v < 0.5 ? this.standNear(hp, 12) : undefined
+				if (st && dist(T(Math.max(begins, F + 2000)).p, st.pos) > 40) {
+					const back = this.backOut(st, hp, here.h ?? st.hdg, F, T(Math.max(begins, F + 2000)).p)
+					prelude = back.pts
+					from = back.end
+				}
+				for (const wait of [0, 3, 6, 10, 15, 25, 40, 60, 90, 130, 180]) {
+					J = Math.max(begins, from.t + 2000) + wait * 1000
+					const target = T(J)
+					const way = this.connector(from.p, from.dir, [target.p[0], target.p[1]], from.v)
+					const F0 = from.t
+					// Driven as a taxi is, slowing for its bends.
+					const run = (pace) => [...prelude, ...drive(way.pts, F0, { v0: from.v, v1: target.v, cap: (q) => hurry(q) * pace, radius: 30 }).slice(prelude.length ? 1 : 0)]
+					let best = run(1)
+					let takes = best.at(-1)[0] - F
+					if (takes > J - F && wait !== 180) continue
+					// If that would get it there early, it takes its time instead.
+					let lo = 0.1
+					let hi = 1
+					for (let k = 0; k < 9 && takes < (J - F) * 0.97; k++) {
+						const mid = (lo + hi) / 2
+						const r = run(mid)
+						if (r.at(-1)[0] - F > J - F) lo = mid
+						else {
+							hi = mid
+							best = r
+							takes = r.at(-1)[0] - F
+						}
+					}
+					if (takes > J - F) J = F + takes
+					// A pushback keeps its own timing; what follows it is stretched to arrive on time.
+					const F1 = prelude.length ? from.t : F
+					const stretch = (J - F1) / Math.max(best.at(-1)[0] - F1, 1)
+					bridge = best.slice(prelude.length ? 0 : 1, -1).map((q) => (q[0] <= F1 ? q : [F1 + (q[0] - F1) * stretch, q[1], q[2], 0]))
+					break
+				}
+			}
+		}
+		const to = T(J)
+		const join = pin(to, J)
+		const across = lay([[F, ...here.p], ...bridge, [J, ...to.p]], here.vel, to.vel).slice(1, -1)
+		tr.line = [...kept, ...across, join, ...truth.filter((q) => q[0] > J + 1)]
+	}
+
+	prune(now) {
+		for (const tr of this.tracks.values()) {
+			const last = tr.fixes.at(-1)
+			const quiet = now - tr.heard
+			const lineEnd = tr.line?.at(-1)?.[0] ?? 0
+			const planned = tr.plan.pts.length > 0
+			let drop = false
+			if (tr.synthetic) {
+				if (now > lineEnd + DELAY_MS) {
+					drop = true
+					this.parked.delete(tr.reg)
+				}
+			} else if (tr.stand) {
+				if (quiet > 150_000) {
+					const s = this.stands.find((x) => x.ref === tr.stand)
+					const snap = dist([last.x, last.y], s.pos) < STAND_SNAP
+					drop = this.settle(tr, tr.stand, snap ? s.pos : [last.x, last.y], snap ? s.hdg : (last.dir ?? s.hdg), false, now)
+				}
+			} else if (tr.plan.info.stand && tr.role === 'arr') {
+				// A landing followed to its stand by plan alone is left standing there.
+				if (quiet > 75_000 && now > lineEnd + DELAY_MS) {
+					const s = this.stands.find((x) => x.ref === tr.plan.info.stand)
+					drop = this.settle(tr, s.ref, s.pos, s.hdg, true, now)
+				}
+			} else if (last.ground) drop = quiet > 90_000 && now > lineEnd + DELAY_MS && (planned || quiet > 6 * MIN)
+			else drop = quiet > 70_000 && now > lineEnd + DELAY_MS
+			if (drop) this.tracks.delete(tr.hex)
+		}
+		for (const [reg, pk] of this.parked) {
+			const gone = (this.byReg.get(reg) ?? []).some((f) => f.kind === 'dep' && f.ms.atot && f.ms.atot > pk.since && now - f.ms.atot > 3 * MIN)
+			if (gone || now - pk.since > 16 * 60 * MIN) this.parked.delete(reg)
+		}
+		while (this.events.length > 400) this.events.shift()
+	}
+
+	settle(tr, stand, pos, hdg, assumed, now) {
+		if (tr.reg) this.parked.set(tr.reg, { reg: tr.reg, callsign: tr.callsign, type: tr.type, cat: tr.cat, role: tr.role, obs: tr.obs, stand, x: pos[0], y: pos[1], hdg: hdg ?? 0, since: now, assumed, flight: tr.flight?.id })
+		return true
+	}
+
+	/** What is worth keeping across a restart: who is parked where, and what each aircraft being followed was doing. */
+	dump(now) {
+		return {
+			at: now,
+			parked: [...this.parked.values()],
+			tracks: [...this.tracks.values()].filter((t) => !t.synthetic).map((t) => [t.hex, { at: t.heard, keep: { role: t.role, landedAt: t.landedAt, liftedAt: t.liftedAt, firstGround: t.firstGround, obs: t.obs, target: t.target, line: t.line } }]),
+			rwUse: this.rwUse,
+			seenTaxi: this.seenTaxi,
+			events: this.events,
+		}
+	}
+
+	restore(d, now) {
+		if (!d || now - d.at > 6 * 60 * MIN) return
+		for (const p of d.parked ?? []) this.parked.set(p.reg, p)
+		this.memo = new Map(d.tracks ?? [])
+		this.seenTaxi = d.seenTaxi ?? this.seenTaxi
+		this.events = d.events ?? []
+		if (now - d.at < 30 * MIN) this.rwUse = d.rwUse ?? {}
+	}
+
+	// What the page is sent
+
+	snapshot(now) {
+		const r1 = (v) => Math.round(v * 10) / 10
+		const r2 = (v) => Math.round(v * 100) / 100
+		const point = (q) => {
+			const out = [r2(q[0] / 1000), r2(q[1]), r2(q[2]), r1(q[3]), r2(q[4]), r2(q[5]), r2(q[6])]
+			if (q[7] !== undefined && q[7] !== null) out.push(r1(((q[7] % 360) + 360) % 360))
+			return out
+		}
+		const flight = (f) => f && { id: f.id, kind: f.kind, flight: f.flight, airline: f.airline, code: f.code, place: f.place, city: f.city, terminal: f.terminal, gate: f.gate, belt: f.belt, sched: f.sched, est: f.est, status: f.status, ms: f.ms }
+		const aircraft = []
+		for (const tr of this.tracks.values()) {
+			if (!tr.line?.length) continue
+			const last = tr.fixes.at(-1)
+			aircraft.push({
+				id: tr.reg ?? tr.hex,
+				hex: tr.synthetic ? undefined : tr.hex,
+				callsign: tr.callsign,
+				reg: tr.reg,
+				type: tr.type,
+				cat: tr.cat,
+				role: tr.role,
+				ground: last.ground,
+				altFt: last.altFt,
+				gs: r1(last.gs),
+				heard: tr.synthetic ? undefined : tr.heard,
+				src: tr.synthetic ? 'airport milestones' : tr.src,
+				v: tr.v,
+				path: tr.line.map(point),
+				phases: tr.plan.phases.map(([t, name], i) => [i ? r1(t / 1000) : 0, name]).sort((a, b) => a[0] - b[0]),
+				stand: tr.stand ?? tr.plan.info.stand,
+				rw: tr.plan.info.rw,
+				via: tr.plan.info.via,
+				flight: flight(tr.flight),
+				route: this.routes.get(tr.callsign) ?? undefined,
+				seen: tr.obs,
+			})
+		}
+		const parked = [...this.parked.values()].map((p) => ({ ...p, x: r1(p.x), y: r1(p.y), flight: flight(this.flights.get(p.flight)) }))
+		return { now, delay: DELAY_MS / 1000, aircraft, parked, runways: { dir: this.activeDir(now), arr: this.rwUse.arr, dep: this.rwUse.dep }, metar: this.metar, stats: this.stats(now), events: this.events.slice(-12) }
+	}
+
+	stats(now) {
+		const day = 24 * 60 * MIN
+		const fl = [...this.flights.values()]
+		const hour = (t) => t && now - t < 60 * MIN && t <= now
+		if (!fl.length) {
+			// Without the airport's feed, what the model has watched for itself.
+			for (const k of ['in', 'out']) this.seenTaxi[k] = this.seenTaxi[k].filter((x) => now - x.at < day)
+			return {
+				watched: true,
+				taxiInMin: median(this.seenTaxi.in.map((x) => x.min)),
+				taxiOutMin: median(this.seenTaxi.out.map((x) => x.min)),
+				landedHour: this.events.filter((e) => e.kind === 'landed' && hour(e.at)).length,
+				departedHour: this.events.filter((e) => e.kind === 'took off' && hour(e.at)).length,
+				flights: 0,
+			}
+		}
+		const taxiIn = fl.filter((f) => f.ms.onb && f.ms.lan && now - f.ms.onb < day).map((f) => (f.ms.onb - f.ms.lan) / MIN)
+		const taxiOut = fl.filter((f) => f.ms.atot && f.ms.aobt && now - f.ms.atot < day).map((f) => (f.ms.atot - f.ms.aobt) / MIN)
+		return {
+			landed: taxiIn.length,
+			departed: taxiOut.length,
+			taxiInMin: median(taxiIn),
+			taxiOutMin: median(taxiOut),
+			landedHour: fl.filter((f) => hour(f.ms.lan)).length,
+			departedHour: fl.filter((f) => hour(f.ms.atot)).length,
+			flights: fl.length,
+		}
+	}
+
+	/** Arrivals and departures around now, for the board. */
+	board(now) {
+		const row = (f) => ({ id: f.id, flight: f.flight, airline: f.airline, code: f.code, place: f.place, city: f.city, terminal: f.terminal, gate: f.gate, belt: f.belt, sched: f.sched, est: f.est, status: f.status, reg: f.reg, ms: f.ms })
+		const when = (f) => (f.kind === 'arr' ? (f.ms.lan ?? f.est ?? f.sched) : (f.ms.atot ?? f.est ?? f.sched))
+		const near = (kind) => [...this.flights.values()].filter((f) => f.kind === kind && when(f) > now - 25 * MIN && when(f) < now + 100 * MIN).sort((a, b) => when(a) - when(b)).slice(0, 40).map(row)
+		return { now, arrivals: near('arr'), departures: near('dep') }
+	}
+}

@@ -1,0 +1,183 @@
+// Tiny BLR's server: asks the upstream sources, keeps the model of the airport, and serves it with the page.
+// Nothing is asked of any source while no page is open.
+import http from 'node:http'
+import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED } from './src/config.mjs'
+import { convert, MAP_VERSION } from './src/osm.mjs'
+import { World } from './src/world.mjs'
+import * as feeds from './src/feeds.mjs'
+
+await mkdir(DATA, { recursive: true })
+const file = (name) => path.join(DATA, name)
+const log = (...parts) => {
+	const line = `${new Date().toISOString()} ${parts.join(' ')}`
+	console.log(line)
+	appendFile(file('server.log'), line + '\n').catch(() => {})
+}
+const readJson = async (name) => {
+	try {
+		return JSON.parse(await readFile(file(name), 'utf8'))
+	} catch {
+		return undefined
+	}
+}
+
+/** The airport's map, built from OpenStreetMap the first time and kept for a month. */
+async function loadAirport() {
+	const kept = await readJson('airport.json')
+	if (kept && kept.version === MAP_VERSION && Date.now() - kept.generated < 30 * 24 * 3600_000 && !process.env.REFRESH_MAP) return kept
+	try {
+		log('map: asking OpenStreetMap for the airfield')
+		const res = await fetch(SOURCES.osm, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(60_000) })
+		if (!res.ok) throw new Error(`OpenStreetMap answered ${res.status}`)
+		const airport = convert(await res.json())
+		await writeFile(file('airport.json'), JSON.stringify(airport))
+		log(`map: ${airport.taxiways.length} taxiways, ${airport.stands.length} stands, ${airport.buildings.length} buildings`)
+		return airport
+	} catch (e) {
+		log('map: failed,', e.message)
+		return kept
+	}
+}
+
+const airport = await loadAirport()
+const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}) : undefined
+world?.restore(await readJson('state.json'), Date.now())
+const status = {}
+const mark = (name, ok, detail) => {
+	const was = status[name]?.ok
+	status[name] = { ok, at: Date.now(), ...detail }
+	if (was !== ok) log(`${name}: ${ok ? 'ok' : 'failing'}${detail?.error ? ' - ' + detail.error : ''}${detail?.n !== undefined ? ` (${detail.n})` : ''}`)
+}
+
+let lastAsked = Date.now()
+const wanted = () => Date.now() - lastAsked < IDLE_MS
+const busy = new Set()
+/** Runs `job` unless its last run is still going or no page is open. */
+const guarded = (name, job) => async () => {
+	if (busy.has(name) || !world || !wanted()) return
+	busy.add(name)
+	try {
+		await job()
+	} catch (e) {
+		log(`${name}: ${e.stack ?? e}`)
+	} finally {
+		busy.delete(name)
+	}
+}
+
+let recorded = 0
+const positions = guarded('positions', async () => {
+	const names = ['adsbLol', 'adsbFi']
+	const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
+	const reports = []
+	results.forEach((r, i) => {
+		if (r.status === 'fulfilled') {
+			reports.push(...r.value)
+			mark(names[i], true, { n: r.value.length })
+		} else mark(names[i], false, { error: r.reason.message })
+	})
+	const now = Date.now()
+	world.ingest(reports, now)
+	// A rolling record of what was heard, to replay when working on the model (about the last hour).
+	if (recorded < 9_000_000) {
+		const line = JSON.stringify({ now, reports }) + '\n'
+		recorded += line.length
+		appendFile(file('positions.ndjson'), line).catch(() => {})
+	}
+	if (world.learnedDirty) {
+		world.learnedDirty = false
+		writeFile(file('learned.json'), JSON.stringify(world.learned)).catch(() => {})
+	}
+})
+
+/** Looks up where each newly heard callsign flies, one at a time and never twice. */
+const routes = (await readJson('routes2.json')) ?? {}
+if (world) for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
+const lookups = guarded('routes', async () => {
+	const next = [...world.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && !(c in routes))
+	if (!next) return
+	try {
+		routes[next] = await feeds.route(next)
+		world.routes.set(next, routes[next])
+		mark('routes', true, { n: Object.keys(routes).length })
+		writeFile(file('routes2.json'), JSON.stringify(routes)).catch(() => {})
+	} catch (e) {
+		mark('routes', false, { error: e.message })
+	}
+})
+
+const schedule = guarded('flights', async () => {
+	if (!AIRPORT_FEED) return (status.flights = { ok: false, off: true, at: Date.now(), error: 'Off: the airport serves this feed only to its own website. See the README.' })
+	const now = Date.now()
+	const hourIST = new Date(now + 5.5 * 3600_000).getUTCHours()
+	const days = [feeds.feedDay(now)]
+	if (hourIST < 4) days.push(feeds.feedDay(now - 24 * 3600_000))
+	if (hourIST >= 21) days.push(feeds.feedDay(now + 24 * 3600_000))
+	try {
+		const lists = await Promise.all(days.flatMap((d) => [feeds.flights(d, 'arr'), feeds.flights(d, 'dep')]))
+		const all = lists.flat()
+		world.setFlights(all)
+		mark('flights', true, { n: all.length })
+		writeFile(file('flights.json'), JSON.stringify(all)).catch(() => {})
+	} catch (e) {
+		mark('flights', false, { error: e.message })
+	}
+})
+
+const weather = guarded('weather', async () => {
+	try {
+		world.setMetar(await feeds.metar())
+		mark('weather', true, {})
+	} catch (e) {
+		mark('weather', false, { error: e.message })
+	}
+})
+
+if (world) {
+	// Keep what was recorded across restarts, up to a few megabytes.
+	recorded = (await stat(file('positions.ndjson')).catch(() => ({ size: 0 }))).size
+	if (recorded > 8_000_000) {
+		await writeFile(file('positions.ndjson'), '').catch(() => {})
+		recorded = 0
+	}
+	await Promise.all([schedule(), weather()])
+	await positions()
+	setInterval(positions, EVERY.adsb)
+	setInterval(lookups, 1500)
+	setInterval(schedule, EVERY.flights)
+	setInterval(weather, EVERY.metar)
+	setInterval(() => writeFile(file('state.json'), JSON.stringify(world.dump(Date.now()))).catch(() => {}), 15_000)
+	setInterval(() => wanted() && writeFile(file('debug-live.json'), JSON.stringify({ status, ...world.snapshot(Date.now()) })).catch(() => {}), 20_000)
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' }
+const send = (res, code, body, type = 'application/json') => {
+	res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' })
+	res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
+}
+
+http
+	.createServer(async (req, res) => {
+		const url = new URL(req.url, 'http://x')
+		try {
+			if (url.pathname === '/api/live') {
+				const idle = !wanted()
+				lastAsked = Date.now()
+				if (idle) for (const job of [positions, schedule, weather]) job()
+				return send(res, world ? 200 : 503, world ? { feeds: status, ...world.snapshot(Date.now()) } : { error: 'The airport map could not be loaded. See data/server.log.' })
+			}
+			if (url.pathname === '/api/airport') return send(res, airport ? 200 : 503, airport ?? { error: 'no map' })
+			if (url.pathname === '/api/board') return send(res, world ? 200 : 503, world ? world.board(Date.now()) : {})
+			if (url.pathname === '/api/health') return send(res, 200, { feeds: status, tracks: world?.tracks.size, parked: world?.parked.size, flights: world?.flights.size })
+			const rel = path.normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname))
+			const full = path.join(PUBLIC, rel)
+			if (!full.startsWith(PUBLIC) || !(await stat(full).catch(() => undefined))?.isFile()) return send(res, 404, 'Not found', 'text/plain')
+			send(res, 200, await readFile(full), TYPES[path.extname(full)] ?? 'application/octet-stream')
+		} catch (e) {
+			log('request failed:', e.stack ?? e)
+			send(res, 500, { error: String(e.message ?? e) })
+		}
+	})
+	.listen(PORT, () => log(`Tiny BLR is at http://localhost:${PORT}`))

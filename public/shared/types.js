@@ -1,0 +1,78 @@
+// Aircraft sizes and airline colours, shared by the server (for stand spacing) and the page (for drawing).
+
+/** [wingspan, length] in metres by ICAO type. */
+export const DIMS = {
+	A19N: [35.8, 33.8], A319: [35.8, 33.8], A20N: [35.8, 37.6], A320: [35.8, 37.6], A21N: [35.8, 44.5], A321: [35.8, 44.5],
+	B737: [35.8, 33.6], B738: [35.8, 39.5], B739: [35.8, 42.1], B38M: [35.9, 39.5], B39M: [35.9, 42.2], B752: [38.1, 47.3],
+	B763: [47.6, 54.9], B772: [60.9, 63.7], B77L: [64.8, 63.7], B77W: [64.8, 73.9], B788: [60.1, 56.7], B789: [60.1, 62.8],
+	B78X: [60.1, 68.3], B744: [64.4, 70.7], B748: [68.4, 76.3], A306: [44.8, 54.1], A332: [60.3, 58.8], A333: [60.3, 63.7],
+	A339: [64, 63.7], A343: [60.3, 63.7], A359: [64.75, 66.8], A35K: [64.75, 73.8], A388: [79.8, 72.7],
+	AT72: [27.05, 27.17], AT75: [27.05, 27.17], AT76: [27.05, 27.17], DH8D: [28.4, 32.8],
+	E190: [28.7, 36.2], E195: [28.7, 38.7], E290: [33.7, 36.2], E295: [35.1, 41.5], E75L: [28.7, 31.7],
+	CRJ7: [23.2, 32.5], CRJ9: [24.9, 36.4], BCS1: [35.1, 35], BCS3: [35.1, 38.7],
+	C208: [15.9, 11.5], B350: [17.7, 14.2], PC12: [16.3, 14.4], E35L: [21.2, 26.3], GLF6: [30.4, 30.4], GL7T: [31.7, 33.9],
+	CL60: [19.6, 20.9], C56X: [17, 16], C68A: [22, 19], F2TH: [19.3, 20.2], F900: [19.3, 20.2], IL76: [50.5, 46.6],
+}
+/** The same by ADS-B emitter category, for types not listed. */
+export const CATEGORY_DIMS = { A1: [11, 9], A2: [20, 20], A3: [35.8, 38], A4: [38, 47], A5: [62, 65], A7: [12, 13] }
+export const QUADS = new Set(['A388', 'B744', 'B748', 'A343', 'IL76'])
+export const PROPS = new Set(['AT72', 'AT75', 'AT76', 'DH8D', 'C208', 'B350', 'PC12'])
+/** Types with upturned wingtips: sharklets, blended and split winglets, and the A350's curved tips. */
+export const WINGLETS = new Set(['A19N', 'A20N', 'A21N', 'B738', 'B739', 'B38M', 'B39M', 'B752', 'B763', 'A359', 'A35K', 'A332', 'A333', 'A339', 'A343', 'E290', 'E295', 'CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A'])
+
+export const dims = (type, category) => DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
+
+/** Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly). */
+export const AIRLINES = {
+	IGO: { iata: '6E', name: 'IndiGo', tail: '#1b2a8a', belly: '#1b2a8a', engine: '#24358f' },
+	AIC: { iata: 'AI', name: 'Air India', tail: '#c8102e', body: '#fbf8f1' },
+	AXB: { iata: 'IX', name: 'Air India Express', tail: '#f26b21', belly: '#12a5a0' },
+	AKJ: { iata: 'QP', name: 'Akasa Air', tail: '#ff6a13', belly: '#5b2a86', engine: '#ff6a13' },
+	SEJ: { iata: 'SG', name: 'SpiceJet', tail: '#d7212e', belly: '#f7b500' },
+	LLR: { iata: '9I', name: 'Alliance Air', tail: '#e2231a' },
+	SDG: { iata: 'S5', name: 'Star Air', tail: '#c0392b' },
+	FLG: { iata: 'IC', name: 'Fly91', tail: '#0d5fa8' },
+	BDA: { iata: 'BZ', name: 'Blue Dart', tail: '#0b3a8f', body: '#e8eef8' },
+	UAE: { iata: 'EK', name: 'Emirates', tail: '#d71921' },
+	QTR: { iata: 'QR', name: 'Qatar Airways', tail: '#5c0632', body: '#ecebe8' },
+	ETD: { iata: 'EY', name: 'Etihad', tail: '#bd8b13', body: '#f3ead8' },
+	SIA: { iata: 'SQ', name: 'Singapore Airlines', tail: '#1d2f6f' },
+	THA: { iata: 'TG', name: 'Thai Airways', tail: '#5b2d8c' },
+	DLH: { iata: 'LH', name: 'Lufthansa', tail: '#0b1f4f' },
+	BAW: { iata: 'BA', name: 'British Airways', tail: '#0b2b6b', belly: '#0b2b6b' },
+	CPA: { iata: 'CX', name: 'Cathay Pacific', tail: '#0e6b62' },
+	KLM: { iata: 'KL', name: 'KLM', tail: '#00a1de', body: '#bfe6f7' },
+	AFR: { iata: 'AF', name: 'Air France', tail: '#0a2a66' },
+	MAS: { iata: 'MH', name: 'Malaysia Airlines', tail: '#0b2e6f' },
+	SVA: { iata: 'SV', name: 'Saudia', tail: '#0d6b3c', body: '#f1ead9' },
+	GFA: { iata: 'GF', name: 'Gulf Air', tail: '#b08d57' },
+	OMA: { iata: 'WY', name: 'Oman Air', tail: '#12a0a6' },
+	KAC: { iata: 'KU', name: 'Kuwait Airways', tail: '#0b63b6' },
+	ALK: { iata: 'UL', name: 'SriLankan', tail: '#b4122b' },
+	ABY: { iata: 'G9', name: 'Air Arabia', tail: '#d7262d' },
+	FDB: { iata: 'FZ', name: 'flydubai', tail: '#f58220', belly: '#0b63b6' },
+	TGW: { iata: 'TR', name: 'Scoot', tail: '#ffd400', body: '#fff7c2' },
+	MXD: { iata: 'OD', name: 'Batik Air Malaysia', tail: '#c8102e' },
+	VJC: { iata: 'VJ', name: 'VietJet', tail: '#e31e25', belly: '#ffd400' },
+	AIQ: { iata: 'FD', name: 'Thai AirAsia', tail: '#e31e25', body: '#e31e25' },
+	JAL: { iata: 'JL', name: 'Japan Airlines', tail: '#c8102e' },
+	ETH: { iata: 'ET', name: 'Ethiopian', tail: '#0f8a3c' },
+	QFA: { iata: 'QF', name: 'Qantas', tail: '#e0001b' },
+	VIR: { iata: 'VS', name: 'Virgin Atlantic', tail: '#c8102e' },
+	THY: { iata: 'TK', name: 'Turkish Airlines', tail: '#c8102e' },
+	FDX: { iata: 'FX', name: 'FedEx', tail: '#4d148c' },
+}
+const BY_IATA = Object.fromEntries(Object.entries(AIRLINES).map(([icao, a]) => [a.iata, { icao, ...a }]))
+const PLAIN = { tail: '#6f7f95', body: '#ffffff' }
+
+/** Paint for an aircraft, from its callsign (IGO478) or its flight number's airline code (6E). */
+export function livery(callsign, iata) {
+	const a = AIRLINES[(callsign ?? '').slice(0, 3)] ?? BY_IATA[iata] ?? PLAIN
+	return { tail: a.tail, body: a.body ?? '#ffffff', belly: a.belly ?? '#d9dde3', engine: a.engine ?? '#c9d0d9', name: a.name }
+}
+/** IGO478 -> 6E478, or undefined when the airline is not known or the callsign is not a plain number. */
+export function flightNumber(callsign) {
+	const m = /^([A-Z]{3})0*(\d{1,4})$/.exec(callsign ?? '')
+	const a = m && AIRLINES[m[1]]
+	return a ? a.iata + m[2] : undefined
+}

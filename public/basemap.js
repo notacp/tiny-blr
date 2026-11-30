@@ -1,0 +1,445 @@
+// Draws everything that does not move: ground, pavement, paint, buildings and, at night, the airfield's lights.
+// It is drawn once for a view and kept; app.js moves and scales that picture while the view is dragged.
+import { TILT } from './view.js'
+
+const C = {
+	land: '#d5dcc0',
+	farm: '#dbe0c2',
+	green: '#bfd2a0',
+	wood: '#9fbf8c',
+	urban: '#dedbd0',
+	water: '#a9cbdc',
+	airfield: '#c3d3a4',
+	road: '#f3f0e8',
+	roadEdge: '#c9c5b8',
+	rail: '#8d8a84',
+	apron: '#d3d1cb',
+	taxiway: '#c6c4be',
+	shoulder: '#b4b2ac',
+	runway: '#565b63',
+	runwayEdge: '#474b52',
+	white: '#f4f4ef',
+	yellow: '#eebd2b',
+	ink: '#2a3442',
+}
+const BUILDING = {
+	terminal: ['#e6ebf0', '#aeb8c4'],
+	'Terminal 2': ['#dccca3', '#ad9667'],
+	tower: ['#f1f2f4', '#b9c0ca'],
+	hangar: ['#d6dbe0', '#a4acb6'],
+	roof: ['#e3e6e8', '#b9bec4'],
+	building: ['#ebe5d9', '#bdb4a2'],
+}
+const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
+
+const box = (pts) => {
+	let b = [Infinity, Infinity, -Infinity, -Infinity]
+	for (const p of pts) b = [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])]
+	return b
+}
+const hits = (a, b, pad = 0) => a[0] - pad < b[2] && a[2] + pad > b[0] && a[1] - pad < b[3] && a[3] + pad > b[1]
+
+/** Works out once what drawing needs of the airport: boxes to cull by, and each stand's lead-in. */
+export function prepare(airport) {
+	const withBox = (list, key) => list.forEach((f) => (f.box = box(f[key] ?? f)))
+	withBox(airport.cover, 'poly')
+	withBox(airport.aprons, 'poly')
+	withBox(airport.buildings, 'poly')
+	withBox(airport.taxiways, 'line')
+	withBox(airport.roads, 'line')
+	for (const b of airport.buildings) b.mid = [(b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2]
+	const lead = new Map()
+	for (const [a, b, kind] of airport.graph.edges) if (kind === 2) lead.set(b, a)
+	for (const s of airport.stands) if (s.node !== undefined) s.from = airport.graph.nodes[lead.get(s.node)]
+	airport.box = box(airport.airfield[0] ?? airport.runways.flatMap((r) => r.line))
+	return airport
+}
+
+/** A colour taken `k` of the way to the night's dark blue. */
+const dim = (hex, k) => `rgb(${[1, 3, 5].map((i, j) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - k) + [14, 22, 48][j] * k)).join(' ')})`
+
+const trace = (ctx, pts, close) => {
+	ctx.moveTo(pts[0][0], pts[0][1])
+	for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
+	if (close) ctx.closePath()
+}
+
+/** One building as a solid: its walls from the far side to the near, then its roof. */
+export function drawBuilding(ctx, v, b, night = 0) {
+	const [roof, wall] = (BUILDING[b.name] ?? BUILDING[b.kind] ?? BUILDING.building).map((c) => dim(c, night * 0.6))
+	const base = b.poly.map((p) => v.project(p[0], p[1], 0))
+	const lift = b.h * v.scale * TILT
+	if (lift > 1.2) {
+		const walls = []
+		for (let i = 1; i < base.length; i++) walls.push([base[i - 1], base[i], b.poly[i - 1], b.poly[i]])
+		walls.sort((p, q) => v.depth(q[2][0] + q[3][0], q[2][1] + q[3][1]) - v.depth(p[2][0] + p[3][0], p[2][1] + p[3][1]))
+		for (const [p, q] of walls) {
+			const across = Math.abs(q[0] - p[0]) / (Math.hypot(q[0] - p[0], q[1] - p[1]) || 1)
+			ctx.fillStyle = wall
+			ctx.beginPath()
+			ctx.moveTo(p[0], p[1])
+			ctx.lineTo(q[0], q[1])
+			ctx.lineTo(q[0], q[1] - lift)
+			ctx.lineTo(p[0], p[1] - lift)
+			ctx.closePath()
+			ctx.fill()
+			// Walls seen edge-on are in shade.
+			ctx.fillStyle = `rgb(20 30 45 / ${0.22 * (1 - across)})`
+			ctx.fill()
+		}
+	}
+	ctx.beginPath()
+	base.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1] - lift) : ctx.moveTo(p[0], p[1] - lift)))
+	ctx.closePath()
+	ctx.fillStyle = roof
+	ctx.fill()
+	if (v.scale > 0.35) {
+		ctx.strokeStyle = 'rgb(40 50 65 / 0.35)'
+		ctx.lineWidth = 0.7
+		ctx.stroke()
+	}
+	if (night > 0.3 && b.kind === 'terminal') {
+		ctx.fillStyle = `rgb(255 214 140 / ${0.2 * night})`
+		ctx.fill()
+	}
+}
+
+/** Text lying on the ground at (x, y), reading along compass bearing `along`, `size` metres tall. */
+function painted(ctx, v, text, x, y, along, size, colour) {
+	// Keep it the right way up for whoever is looking.
+	if (Math.cos(((along - v.up - 90) * Math.PI) / 180) < 0) along += 180
+	const m = v.matrix(v.k ?? 1)
+	const a = (along * Math.PI) / 180
+	ctx.save()
+	ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5])
+	// Local axes: text runs along `along`, with its top to the left of that.
+	ctx.transform(Math.sin(a), Math.cos(a), Math.cos(a), -Math.sin(a), x, y)
+	ctx.font = `700 ${size}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`
+	ctx.textAlign = 'center'
+	ctx.textBaseline = 'middle'
+	ctx.fillStyle = colour
+	ctx.fillText(text, 0, 0)
+	ctx.restore()
+}
+
+/**
+ * Draws the map for view `v` into `ctx`, whose pixels are `k` times CSS pixels. `night` is 0 by day to 1.
+ */
+export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = true, solids = true } = {}) {
+	v.k = k
+	const s = v.scale
+	const seen = v.bounds(40)
+	const m = v.matrix(k)
+	const px = (n) => n / s // n CSS pixels, in metres
+	ctx.setTransform(1, 0, 0, 1, 0, 0)
+	ctx.fillStyle = C.land
+	ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+	ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5])
+	ctx.lineJoin = 'round'
+	ctx.lineCap = 'round'
+
+	const fillAll = (list, colour, test = () => true) => {
+		ctx.fillStyle = colour
+		ctx.beginPath()
+		for (const f of list) if (test(f) && hits(f.box, seen)) trace(ctx, f.poly, true)
+		ctx.fill()
+	}
+	const strokeAll = (list, colour, width, test = () => true) => {
+		ctx.strokeStyle = colour
+		ctx.lineWidth = width
+		ctx.beginPath()
+		for (const f of list) if (test(f) && hits(f.box, seen, width)) trace(ctx, f.line)
+		ctx.stroke()
+	}
+
+	for (const kind of ['urban', 'farm']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+	ctx.fillStyle = C.airfield
+	ctx.beginPath()
+	for (const poly of airport.airfield) trace(ctx, poly, true)
+	ctx.fill()
+	for (const kind of ['green', 'wood', 'water']) fillAll(airport.cover, C[kind], (f) => f.kind === kind)
+
+	// Roads and the railway.
+	if (s > 0.05) {
+		for (const cls of ['service', 'residential', 'unclassified', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']) {
+			if (s < 0.12 && (cls === 'service' || cls === 'residential')) continue
+			const w = Math.max(ROAD_WIDTH[cls], px(cls === 'service' ? 0.8 : 1.4))
+			if (s > 0.25) strokeAll(airport.roads, C.roadEdge, w + px(1.2), (f) => f.cls === cls)
+			strokeAll(airport.roads, C.road, w, (f) => f.cls === cls)
+		}
+		ctx.strokeStyle = C.rail
+		ctx.lineWidth = Math.max(3, px(1.2))
+		ctx.setLineDash([12, 8])
+		ctx.beginPath()
+		for (const l of airport.rail) trace(ctx, l)
+		ctx.stroke()
+		ctx.setLineDash([])
+	}
+
+	// Pavement: aprons, a pad round every stand, and the taxiways with their shoulders.
+	fillAll(airport.aprons, C.apron)
+	ctx.strokeStyle = C.apron
+	ctx.lineWidth = 78
+	ctx.beginPath()
+	for (const st of airport.stands) if (st.from) {
+		const back = [st.pos[0] + (st.pos[0] - st.from[0]) * 0.25, st.pos[1] + (st.pos[1] - st.from[1]) * 0.25]
+		ctx.moveTo(st.from[0], st.from[1])
+		ctx.lineTo(back[0], back[1])
+	}
+	ctx.stroke()
+	for (const [extra, colour] of s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
+		ctx.strokeStyle = colour
+		for (const t of airport.taxiways) if (hits(t.box, seen, 40)) {
+			ctx.lineWidth = t.width + extra
+			ctx.beginPath()
+			trace(ctx, t.line)
+			ctx.stroke()
+		}
+	}
+	for (const sw of airport.stopways) {
+		ctx.fillStyle = ctx.strokeStyle = '#6b6f76'
+		ctx.lineWidth = 45
+		ctx.lineCap = 'butt'
+		ctx.beginPath()
+		trace(ctx, sw.poly ?? sw.line, !!sw.poly)
+		sw.poly ? ctx.fill() : ctx.stroke()
+		ctx.lineCap = 'round'
+	}
+
+	// Runways and their paint.
+	ctx.lineCap = 'butt'
+	for (const r of airport.runways) {
+		ctx.strokeStyle = C.runwayEdge
+		ctx.lineWidth = r.width + 15
+		ctx.beginPath()
+		trace(ctx, r.line)
+		ctx.stroke()
+		ctx.strokeStyle = C.runway
+		ctx.lineWidth = r.width
+		ctx.stroke()
+		if (s < 0.06) continue
+		const [a, b] = [r.ends[0].pos, r.ends[1].pos]
+		const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+		const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+		const n = [-d[1], d[0]]
+		const at = (along, across) => [a[0] + d[0] * along + n[0] * across, a[1] + d[1] * along + n[1] * across]
+		ctx.strokeStyle = C.white
+		// Edge lines and the dashed centreline.
+		ctx.lineWidth = Math.max(0.9, px(0.6))
+		ctx.beginPath()
+		for (const side of [-1, 1]) {
+			ctx.moveTo(...at(0, (side * r.width) / 2 - side * 1.5))
+			ctx.lineTo(...at(len, (side * r.width) / 2 - side * 1.5))
+		}
+		ctx.stroke()
+		ctx.setLineDash([30, 20])
+		ctx.beginPath()
+		ctx.moveTo(...at(160, 0))
+		ctx.lineTo(...at(len - 160, 0))
+		ctx.stroke()
+		ctx.setLineDash([])
+		if (s > 0.12) {
+			for (const [end, sign, from] of [[r.ends[0], 1, 0], [r.ends[1], -1, len]]) {
+				// Threshold bars, the aiming point, and the runway's name.
+				ctx.lineWidth = 1.8
+				ctx.beginPath()
+				const bars = Math.max(4, Math.round(r.width / 7.5))
+				for (let i = 0; i < bars; i++) {
+					const across = -r.width / 2 + 4 + ((r.width - 8) * (i + 0.5)) / bars
+					if (Math.abs(across) < 2.5) continue
+					ctx.moveTo(...at(from + sign * 8, across))
+					ctx.lineTo(...at(from + sign * 38, across))
+				}
+				ctx.stroke()
+				ctx.lineWidth = 8
+				ctx.beginPath()
+				for (const side of [-1, 1]) {
+					ctx.moveTo(...at(from + sign * 400, side * 9))
+					ctx.lineTo(...at(from + sign * 450, side * 9))
+				}
+				ctx.stroke()
+				const c = at(from + sign * 70, 0)
+				const number = /^\d+/.exec(end.id)?.[0] ?? ''
+				const letter = end.id.slice(number.length)
+				painted(ctx, v, number, ...at(from + sign * (letter ? 84 : 66), 0), end.hdg + 90, 18, C.white)
+				if (letter) painted(ctx, v, letter, c[0] - d[0] * sign * 16, c[1] - d[1] * sign * 16, end.hdg + 90, 14, C.white)
+			}
+		}
+	}
+	ctx.lineCap = 'round'
+
+	// Taxi lines, stand lines and holding positions.
+	if (s > 0.16) {
+		strokeAll(airport.taxiways, C.yellow, Math.max(0.5, px(0.7)))
+		ctx.beginPath()
+		for (const st of airport.stands) if (st.from) {
+			ctx.moveTo(st.from[0], st.from[1])
+			ctx.lineTo(st.pos[0], st.pos[1])
+		}
+		ctx.stroke()
+		if (s > 0.6) {
+			ctx.strokeStyle = C.yellow
+			ctx.lineWidth = 1.2
+			ctx.beginPath()
+			for (const h of airport.holds) {
+				ctx.moveTo(h.pos[0] - 9, h.pos[1])
+				ctx.arc(h.pos[0], h.pos[1], 9, Math.PI, -Math.PI)
+			}
+			ctx.stroke()
+		}
+	}
+	if (s > 0.9) for (const st of airport.stands) if (st.from && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen)) painted(ctx, v, st.ref, st.pos[0] + (st.pos[0] - st.from[0]) * 0.08, st.pos[1] + (st.pos[1] - st.from[1]) * 0.08, st.hdg + 90, 5, C.yellow)
+
+	// Lights, under the buildings so that a terminal hides those behind it.
+	ctx.setTransform(k, 0, 0, k, 0, 0)
+	if (night > 0.05) {
+		ctx.fillStyle = `rgb(10 17 40 / ${0.72 * night})`
+		ctx.fillRect(0, 0, ctx.canvas.width / k, ctx.canvas.height / k)
+		const lamp = (x, y, colour, size, glow = 2.6) => {
+			const q = v.project(x, y, 0)
+			ctx.fillStyle = colour
+			ctx.globalAlpha = 0.16 * night
+			ctx.beginPath()
+			ctx.arc(q[0], q[1], size * glow, 0, 7)
+			ctx.fill()
+			ctx.globalAlpha = night
+			ctx.beginPath()
+			ctx.arc(q[0], q[1], size, 0, 7)
+			ctx.fill()
+		}
+		const size = Math.max(0.8, Math.min(2.2, s * 5))
+		for (const r of airport.runways) {
+			const [a, b] = [r.ends[0].pos, r.ends[1].pos]
+			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+			const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+			const n = [-d[1], d[0]]
+			const step = s > 0.3 ? 60 : 120
+			for (let along = 0; along <= len; along += step) for (const side of [-1, 1]) lamp(a[0] + d[0] * along + (n[0] * side * r.width) / 2, a[1] + d[1] * along + (n[1] * side * r.width) / 2, '#fff6dc', size)
+			for (let across = -r.width / 2; across <= r.width / 2; across += r.width / 8) {
+				lamp(a[0] + n[0] * across, a[1] + n[1] * across, '#5df090', size)
+				lamp(b[0] + n[0] * across, b[1] + n[1] * across, '#5df090', size)
+			}
+			// Approach lights running out from each end.
+			for (let out = 60; out <= 720; out += 60) {
+				lamp(a[0] - d[0] * out, a[1] - d[1] * out, '#fff6dc', size)
+				lamp(b[0] + d[0] * out, b[1] + d[1] * out, '#fff6dc', size)
+			}
+		}
+		if (s > 0.25) {
+			const nodes = airport.graph.nodes
+			for (const [a, , kind] of airport.graph.edges) if (kind === 0 && hits([nodes[a][0], nodes[a][1], nodes[a][0], nodes[a][1]], seen)) lamp(nodes[a][0], nodes[a][1], '#6bf0a0', size * 0.6, 2)
+		}
+		// Floodlit aprons.
+		for (const st of airport.stands) {
+			const q = v.project(st.pos[0], st.pos[1], 0)
+			const rad = 46 * s
+			if (rad < 3) continue
+			const g = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], rad)
+			g.addColorStop(0, `rgb(255 236 190 / ${0.22 * night})`)
+			g.addColorStop(1, 'rgb(255 236 190 / 0)')
+			ctx.globalAlpha = 1
+			ctx.fillStyle = g
+			ctx.beginPath()
+			ctx.ellipse(q[0], q[1], rad, rad * TILT, 0, 0, 7)
+			ctx.fill()
+		}
+		ctx.globalAlpha = 1
+	}
+
+	// Jet bridges and buildings, from the far side of the view to the near.
+	if (s > 0.2 && bridges) {
+		ctx.strokeStyle = night > 0.5 ? '#7d8796' : '#c9ced6'
+		ctx.lineWidth = Math.max(1.2, 4 * s)
+		ctx.beginPath()
+		for (const jb of airport.jetBridges) jb.forEach((p, i) => {
+			const q = v.project(p[0], p[1], 4.5)
+			if (i) ctx.lineTo(q[0], q[1])
+			else ctx.moveTo(q[0], q[1])
+		})
+		ctx.stroke()
+	}
+	const shown = airport.buildings.filter((b) => hits(b.box, seen, b.h + 20) && (s > 0.1 || b.h > 12 || b.kind === 'terminal'))
+	shown.sort((p, q) => v.depth(q.mid[0], q.mid[1]) - v.depth(p.mid[0], p.mid[1]))
+	// Their shadows on the ground, cast away from the sun: each wall swept along the shadow, and the roof's outline.
+	if (shadow?.k > 0.02 && s > 0.06) {
+		ctx.fillStyle = `rgb(24 32 46 / ${0.2 * shadow.k})`
+		ctx.beginPath()
+		for (const b of shown) {
+			const off = [shadow.v[0] * b.h, shadow.v[1] * b.h]
+			const poly = b.poly
+			for (let i = 0; i < poly.length; i++) {
+				const a = poly[i]
+				const c = poly[(i + 1) % poly.length]
+				const q = [v.project(a[0], a[1]), v.project(c[0], c[1]), v.project(c[0] + off[0], c[1] + off[1]), v.project(a[0] + off[0], a[1] + off[1])]
+				// Wound the same way every time, so that overlapping pieces fill as one.
+				const area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])
+				const order = area >= 0 ? q : q.slice().reverse()
+				ctx.moveTo(order[0][0], order[0][1])
+				for (const r of order.slice(1)) ctx.lineTo(r[0], r[1])
+				ctx.closePath()
+			}
+			const top = poly.map((a) => v.project(a[0] + off[0], a[1] + off[1]))
+			const area = top.reduce((sum, a, i) => sum + a[0] * top[(i + 1) % top.length][1] - top[(i + 1) % top.length][0] * a[1], 0)
+			const ring = area >= 0 ? top : top.slice().reverse()
+			ctx.moveTo(ring[0][0], ring[0][1])
+			for (const r of ring.slice(1)) ctx.lineTo(r[0], r[1])
+			ctx.closePath()
+		}
+		ctx.fill('nonzero')
+	}
+	// (With the 3D layer the buildings are models there, and only their shadows and names are painted here.)
+	if (solids) for (const b of shown) drawBuilding(ctx, v, b, night)
+
+	// Names: taxiways as their signs show them, terminals, and runway ends from far out.
+	ctx.textAlign = 'center'
+	ctx.textBaseline = 'middle'
+	if (s > 0.3) {
+		ctx.font = '700 10px system-ui, sans-serif'
+		const placed = []
+		for (const t of airport.taxiways) {
+			if (!t.ref || !hits(t.box, seen)) continue
+			const mid = t.line[t.line.length >> 1]
+			const q = v.project(mid[0], mid[1], 0)
+			if (placed.some((o) => o[2] === t.ref && Math.hypot(o[0] - q[0], o[1] - q[1]) < 260)) continue
+			placed.push([q[0], q[1], t.ref])
+			const w = ctx.measureText(t.ref).width + 8
+			ctx.fillStyle = '#20252c'
+			ctx.fillRect(q[0] - w / 2, q[1] - 7, w, 14)
+			ctx.fillStyle = C.yellow
+			ctx.fillText(t.ref, q[0], q[1] + 0.5)
+		}
+	}
+	if (solids) drawNames(ctx, v, airport, night, seen)
+	if (s <= 0.12) {
+		ctx.font = '700 11px system-ui, sans-serif'
+		for (const r of airport.runways) for (const e of r.ends) {
+			const d = [Math.sin((e.hdg * Math.PI) / 180), Math.cos((e.hdg * Math.PI) / 180)]
+			const q = v.project(e.pos[0] - d[0] * 260, e.pos[1] - d[1] * 260, 0)
+			ctx.lineWidth = 3
+			ctx.strokeStyle = night > 0.5 ? 'rgb(10 16 32 / 0.8)' : 'rgb(255 255 255 / 0.85)'
+			ctx.fillStyle = night > 0.5 ? '#e8edf5' : C.ink
+			ctx.strokeText(e.id, q[0], q[1])
+			ctx.fillText(e.id, q[0], q[1])
+		}
+	}
+	ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+
+/** The names of the terminals and the tower, over their roofs. */
+export function drawNames(ctx, v, airport, night = 0, seen = v.bounds(40)) {
+	const s = v.scale
+	ctx.textAlign = 'center'
+	ctx.textBaseline = 'middle'
+	for (const b of airport.buildings) {
+		if (!b.name || (b.kind !== 'terminal' && b.kind !== 'tower') || !hits(b.box, seen)) continue
+		if (s < 0.12 && !/^Terminal \d/.test(b.name)) continue
+		const q = v.project(b.mid[0], b.mid[1], b.h)
+		ctx.font = `600 ${/^Terminal \d/.test(b.name) ? 12 : 10}px system-ui, sans-serif`
+		ctx.lineWidth = 3
+		ctx.strokeStyle = night > 0.5 ? 'rgb(10 16 32 / 0.8)' : 'rgb(255 255 255 / 0.85)'
+		ctx.fillStyle = night > 0.5 ? '#e8edf5' : C.ink
+		const label = b.name.replace('Bangalore Air Traffic Control Tower', 'Tower').replace(/ Terminal$/, '')
+		ctx.strokeText(label, q[0], q[1])
+		ctx.fillText(label, q[0], q[1])
+	}
+}

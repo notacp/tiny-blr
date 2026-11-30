@@ -1,0 +1,821 @@
+// Builds aircraft, tugs and jet bridges as three-dimensional models, from a type's span and length.
+//
+// Everything is made here in code: no model files and no pictures. The shapes follow airliner proportions, with
+// the differences that show at map scale kept per type: rear or wing-mounted engines, two or four of them,
+// turboprops on a high wing with a T-tail, winglets, the length of the nose and tail.
+//
+// Model frame (three.js): x forward, y up, z to the right, in metres, origin on the fuselage axis halfway along it
+// at ground level. Parts are written in the body frame used elsewhere in this project (x forward, y to the left,
+// z up) and turned into the model frame by `B`.
+import * as THREE from './vendor/three.min.js'
+import { dims, DIMS, QUADS, PROPS, WINGLETS } from './shared/types.js'
+
+const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900'])
+const WIDEBODY = (S) => S > 44
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+/** A body-frame point (x forward, y left, z up) in the model frame. */
+const B = (x, y, z) => [x, z, -y]
+
+const COLOURS = { wing: '#d6dbe2', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
+
+// Geometry
+
+/**
+ * A part made of rings of points joined in order, like a loft: `rings` is a list of rings, each a list of body-frame
+ * points with the same count. `closed` joins each ring's last point to its first. `uv(i, j)` gives texture
+ * coordinates. The ends are capped when `caps`.
+ */
+function loft(rings, { closed = true, caps = true, uv } = {}) {
+	const n = rings[0].length
+	const pos = []
+	const uvs = []
+	const idx = []
+	const cols = closed ? n + 1 : n
+	rings.forEach((ring, i) => {
+		for (let j = 0; j < cols; j++) {
+			const p = ring[j % n]
+			pos.push(...B(...p))
+			uvs.push(...(uv ? uv(i, j / n) : [0, 0]))
+		}
+	})
+	for (let i = 0; i < rings.length - 1; i++)
+		for (let j = 0; j < cols - 1; j++) {
+			const a = i * cols + j
+			const b = a + 1
+			const c = a + cols
+			const d = c + 1
+			idx.push(a, c, b, b, c, d)
+		}
+	if (caps)
+		for (const [i, flip] of [[0, true], [rings.length - 1, false]]) {
+			const ring = rings[i]
+			const centre = ring.reduce((s, p) => [s[0] + p[0] / n, s[1] + p[1] / n, s[2] + p[2] / n], [0, 0, 0])
+			const c = pos.length / 3
+			pos.push(...B(...centre))
+			uvs.push(...(uv ? uv(i, 0.5) : [0, 0]))
+			for (let j = 0; j < n; j++) {
+				const a = i * cols + j
+				const b = i * cols + ((j + 1) % n)
+				if (flip) idx.push(c, a, b)
+				else idx.push(c, b, a)
+			}
+		}
+	const g = new THREE.BufferGeometry()
+	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+	g.setIndex(idx)
+	return outward(g)
+}
+
+/**
+ * `g` with its faces wound so that they face outwards (away from its middle), whichever way its rings were listed,
+ * and its normals worked out from them.
+ */
+function outward(g) {
+	g.computeVertexNormals()
+	const p = g.getAttribute('position')
+	const n = g.getAttribute('normal')
+	const c = [0, 0, 0]
+	for (let i = 0; i < p.count; i++) for (let k = 0; k < 3; k++) c[k] += p.getComponent(i, k) / p.count
+	let facing = 0
+	for (let i = 0; i < p.count; i++) facing += (p.getX(i) - c[0]) * n.getX(i) + (p.getY(i) - c[1]) * n.getY(i) + (p.getZ(i) - c[2]) * n.getZ(i)
+	if (facing < 0) {
+		const index = g.getIndex().array
+		for (let i = 0; i < index.length; i += 3) [index[i + 1], index[i + 2]] = [index[i + 2], index[i + 1]]
+		g.getIndex().needsUpdate = true
+		g.computeVertexNormals()
+	}
+	return g
+}
+
+/** `geometry` mirrored left to right (body y → −y), its faces turned so they still face out. */
+function mirrored(geometry) {
+	const g = geometry.clone()
+	g.scale(1, 1, -1)
+	const index = g.getIndex().array
+	for (let i = 0; i < index.length; i += 3) [index[i + 1], index[i + 2]] = [index[i + 2], index[i + 1]]
+	g.getIndex().needsUpdate = true
+	return outward(g)
+}
+
+/** One geometry from several, each painted one colour (as a vertex colour), keeping uv where there is one. */
+function merge(parts) {
+	const pos = []
+	const nor = []
+	const col = []
+	const uvs = []
+	const idx = []
+	const c = new THREE.Color()
+	for (const [g, colour] of parts) {
+		c.setStyle(colour)
+		const base = pos.length / 3
+		const p = g.getAttribute('position')
+		const n = g.getAttribute('normal')
+		const u = g.getAttribute('uv')
+		for (let i = 0; i < p.count; i++) {
+			pos.push(p.getX(i), p.getY(i), p.getZ(i))
+			nor.push(n.getX(i), n.getY(i), n.getZ(i))
+			col.push(c.r, c.g, c.b)
+			uvs.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0)
+		}
+		const index = g.getIndex()
+		if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i))
+		else for (let i = 0; i < p.count; i++) idx.push(base + i)
+	}
+	const g = new THREE.BufferGeometry()
+	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+	g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+	g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+	g.setIndex(idx)
+	g.computeBoundingSphere()
+	return g
+}
+
+/** A ring of `n` points around an axis along body x, at `x`, centred on (y, z), `ry` wide and `rz` tall. */
+const ring = (x, y, z, ry, rz, n) => Array.from({ length: n }, (_, j) => {
+	const a = (j / n) * Math.PI * 2
+	return [x, y + ry * Math.sin(a), z + rz * Math.cos(a)]
+})
+
+/** A solid of revolution about an axis along body x through (y, z): `profile` is [[x, radius], …] from front to back. */
+const lathe = (profile, y, z, n = 16) => loft(profile.map(([x, r]) => ring(x, y, z, Math.max(r, 0.001), Math.max(r, 0.001), n)))
+
+/** A box between two body-frame points `a` and `b`, `w` wide and `h` tall, its long axis from a to b. */
+function beam(a, b, w, h) {
+	const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+	const len = Math.hypot(...d)
+	const g = new THREE.BoxGeometry(len, h, w)
+	const m = new THREE.Matrix4()
+	const from = new THREE.Vector3(1, 0, 0)
+	const to = new THREE.Vector3(...B(...d)).normalize()
+	m.makeRotationFromQuaternion(new THREE.Quaternion().setFromUnitVectors(from, to))
+	m.setPosition(new THREE.Vector3(...B((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2)))
+	g.applyMatrix4(m)
+	return g
+}
+
+/** A wheel: a short cylinder across the aircraft at body (x, y, z) of radius r and width w. */
+function wheel(x, y, z, r, w) {
+	const g = new THREE.CylinderGeometry(r, r, w, 14)
+	g.rotateX(Math.PI / 2)
+	g.applyMatrix4(new THREE.Matrix4().makeTranslation(...B(x, y, z)))
+	return g
+}
+
+/**
+ * A wing-like surface: sections at the root and tip, each a lens of four points. `root` and `tip` are
+ * { x: leading edge, y: across, z: height, c: chord }, `t` the thickness as a share of chord.
+ */
+function surface(root, tip, t = 0.11) {
+	const section = ({ x, y, z, c }) => [[x, y, z], [x - 0.3 * c, y, z + t * c * 0.55], [x - c, y, z + 0.004 * c], [x - 0.3 * c, y, z - t * c * 0.35]]
+	return loft([section(root), section(tip)])
+}
+
+/** The fin: an upright surface from `root` (at the fuselage) to `tip`, each { x: leading edge, z, c }, `t` thick. */
+function fin(root, tip, t = 0.1) {
+	const section = ({ x, z, c }) => [[x, 0, z], [x - 0.3 * c, t * c * 0.5, z], [x - c, 0, z], [x - 0.3 * c, -t * c * 0.5, z]]
+	return loft([section(root), section(tip)])
+}
+
+// Liveries
+
+const liveryCache = new Map()
+/**
+ * The fuselage's paint, as a texture wrapped round it: u runs from tail to nose, v round from the top (0) by the left
+ * side (¼), the belly (½) and the right side (¾). Colours and the airline's name only; no airline's logo is drawn.
+ */
+function liveryTexture(paint, L, R) {
+	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${Math.round(L)}|${R.toFixed(1)}`
+	if (liveryCache.has(key)) return liveryCache.get(key)
+	const W = 2048
+	const H = 512
+	const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H })
+	const g = cv.getContext('2d')
+	const ux = (x) => ((x + L / 2) / L) * W // body x in metres to canvas x
+	const pxPerM = W / L
+	const vy = (v) => v * H
+	g.fillStyle = paint.body
+	g.fillRect(0, 0, W, H)
+	// The belly, and a fine line where it meets the side.
+	if (paint.belly && paint.belly.toLowerCase() !== paint.body.toLowerCase()) {
+		g.fillStyle = paint.belly
+		g.fillRect(0, vy(0.34), W, vy(0.32))
+		g.fillStyle = paint.tail
+		g.fillRect(0, vy(0.335), W, vy(0.008))
+		g.fillRect(0, vy(0.657), W, vy(0.008))
+	}
+	// The fin's colour sweeping forward along the top of the tail.
+	g.fillStyle = paint.tail
+	g.beginPath()
+	g.moveTo(0, 0)
+	g.lineTo(ux(-L / 2 + 0.2 * L), 0)
+	g.lineTo(0, vy(0.2))
+	g.closePath()
+	g.fill()
+	g.beginPath()
+	g.moveTo(0, H)
+	g.lineTo(ux(-L / 2 + 0.2 * L), H)
+	g.lineTo(0, vy(0.8))
+	g.closePath()
+	g.fill()
+	// Cabin windows and doors along each side.
+	const wv = (side) => (side < 0 ? 0.215 : 0.785)
+	const winH = vy(0.026)
+	const winW = Math.max(2, 0.26 * pxPerM)
+	g.fillStyle = '#273240'
+	for (const side of [-1, 1]) {
+		const y = vy(wv(side)) - winH / 2
+		for (let x = -L / 2 + 0.17 * L; x < L / 2 - 0.13 * L; x += 0.53) g.fillRect(ux(x), y, winW, winH)
+	}
+	g.strokeStyle = 'rgba(40,50,64,0.55)'
+	g.lineWidth = Math.max(1, 0.06 * pxPerM)
+	for (const side of [-1, 1])
+		for (const x of [L / 2 - 0.15 * L, -L / 2 + 0.16 * L, -0.02 * L]) {
+			const w = (x === -0.02 * L ? 0.5 : 0.85) * pxPerM
+			const y0 = vy(wv(side) + (side < 0 ? -0.035 : -0.07))
+			g.strokeRect(ux(x), y0, w, vy(0.105))
+		}
+	// Flight deck windows near the nose.
+	g.fillStyle = '#1f2833'
+	for (const side of [-1, 1]) {
+		const x = L / 2 - 1.15 * R
+		const y = vy(side < 0 ? 0.13 : 0.83)
+		g.beginPath()
+		g.moveTo(ux(x - 0.9), y)
+		g.lineTo(ux(x + 0.5), y)
+		g.lineTo(ux(x + 0.75), y + vy(0.04))
+		g.lineTo(ux(x - 0.9), y + vy(0.04))
+		g.closePath()
+		g.fill()
+	}
+	// The airline's name above the windows, reading from front to back on both sides.
+	if (paint.name) {
+		const text = paint.name
+		const size = vy(0.085)
+		g.font = `700 ${size}px "Helvetica Neue", Arial, sans-serif`
+		g.textBaseline = 'middle'
+		g.textAlign = 'center'
+		g.fillStyle = paint.text ?? paint.tail
+		const cx = ux(0.08 * L)
+		const width = Math.min(0.42 * W, g.measureText(text).width)
+		for (const side of [-1, 1]) {
+			g.save()
+			g.translate(cx, vy(side < 0 ? 0.15 : 0.85))
+			// On the left side the nose is to the viewer's left and the texture is seen mirrored; on the right, upside down.
+			if (side < 0) g.scale(-1, 1)
+			else g.scale(1, -1)
+			g.fillText(text, 0, 0, width)
+			g.restore()
+		}
+	}
+	const tex = new THREE.CanvasTexture(cv)
+	tex.colorSpace = THREE.SRGBColorSpace
+	tex.flipY = false
+	tex.anisotropy = 4
+	tex.generateMipmaps = true
+	liveryCache.set(key, tex)
+	return tex
+}
+
+// Aircraft
+
+/**
+ * The proportions of a type, in metres: span S, length L, fuselage radius R and centre height zc, where its wheels
+ * are, and which kind of aircraft it is.
+ */
+export function shapeOf(type, cat) {
+	const [S, L] = dims(type, cat)
+	const prop = PROPS.has(type)
+	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !DIMS[type])
+	const wide = WIDEBODY(S)
+	const R = clamp(L * (wide ? 0.05 : 0.052), 0.75, 3.2)
+	const zc = R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
+	const noseX = L / 2 - (prop ? 0.1 : 0.12) * L
+	const mainX = noseX - (prop ? 0.4 : wide ? 0.38 : 0.34) * L
+	return { S, L, R, zc, prop, rear, wide, quad: QUADS.has(type), winglet: WINGLETS.has(type), noseX, mainX }
+}
+
+/**
+ * Builds the model of one aircraft. Returns { body, gear, props, discs, lights } where body, gear and the
+ * propellers are geometries in the model frame, and lights the lamps in body-frame metres.
+ */
+export function buildAircraft(type, cat, paint) {
+	const s = shapeOf(type, cat)
+	const { S, L, R, zc, prop, rear, wide } = s
+	const h = L / 2
+	const sw = S / 2
+
+	// Fuselage: an ogive nose that droops a little, a straight cabin, and a tail cone swept up underneath.
+	const nl = (prop ? 1.9 : wide ? 2.3 : 2.1) * R
+	const tl = (prop ? 3.4 : 3.1) * R
+	const st = []
+	for (let i = 0; i <= 10; i++) {
+		const t = i / 10
+		st.push({ x: h - nl * (1 - Math.cos((t * Math.PI) / 2)), r: R * Math.sin((t * Math.PI) / 2) ** 0.62, dz: -0.22 * R * (1 - t) ** 1.5 })
+	}
+	st[0].x = h
+	for (const f of [0.35, 0.7]) st.push({ x: h - nl - (L - nl - tl) * f, r: R, dz: 0 })
+	for (let i = 0; i <= 10; i++) {
+		const t = i / 10
+		const r = R * (1 - 0.84 * t ** 1.35)
+		st.push({ x: -h + tl * (1 - t), r, dz: (R - r) * 0.92 })
+	}
+	const N = 28
+	const fus = loft(st.map(({ x, r, dz }) => ring(x, 0, zc + dz, Math.max(r, 0.02), Math.max(r * 1.04, 0.02), N)), {
+		uv: (i, v) => [(st[i].x + h) / L, v],
+	})
+
+	// Wings: low on a jet, high on a turboprop, swept and tapered, with a little dihedral.
+	const sweep = prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
+	const cr = (prop ? 0.105 : wide ? 0.2 : 0.21) * L
+	const ct = (prop ? 0.055 : wide ? 0.045 : 0.05) * L
+	const xr = prop ? 0.06 * L : rear ? 0.0 : 0.13 * L
+	const wz = prop ? zc + R * 0.92 : zc - R * 0.62
+	const dihedral = prop ? 0.01 : 0.085
+	const wingTip = { x: xr - sweep * (sw - R), y: sw, z: wz + dihedral * (sw - R), c: ct }
+	const wingL = surface({ x: xr, y: R * 0.6, z: wz, c: cr }, wingTip, prop ? 0.14 : 0.12)
+	const parts = [[wingL, COLOURS.wing], [mirrored(wingL), COLOURS.wing]]
+
+	// Winglets
+	if (s.winglet) {
+		const tip = wingTip
+		const up = 0.075 * S
+		const wl = loft([
+			[[tip.x - 0.1 * ct, tip.y, tip.z], [tip.x - 0.55 * ct, tip.y + 0.04, tip.z], [tip.x - ct, tip.y, tip.z], [tip.x - 0.55 * ct, tip.y - 0.04, tip.z]],
+			[[tip.x - 0.7 * ct, tip.y + 0.08 * up, tip.z + up], [tip.x - 0.85 * ct, tip.y + 0.08 * up + 0.03, tip.z + up], [tip.x - 1.05 * ct, tip.y + 0.08 * up, tip.z + up], [tip.x - 0.85 * ct, tip.y + 0.08 * up - 0.03, tip.z + up]],
+		])
+		parts.push([wl, paint.tail], [mirrored(wl), paint.tail])
+	}
+
+	// Tailplane and fin. A turboprop's and a rear-engined jet's tailplane sits on top of the fin.
+	const ttail = prop || rear
+	const finRoot = { x: -h + (prop ? 0.24 : 0.22) * L, z: zc + R * 0.7, c: (prop ? 0.17 : 0.19) * L }
+	const finH = (prop ? 0.21 : wide ? 0.15 : 0.165) * L
+	const finTip = { x: finRoot.x - (prop ? 0.55 : 0.85) * finH, z: finRoot.z + finH, c: (prop ? 0.1 : 0.075) * L }
+	parts.push([fin(finRoot, finTip, 0.11), paint.tail])
+	const hs = (prop ? 0.31 : rear ? 0.33 : wide ? 0.34 : 0.36) * S * 0.5
+	const tpRoot = ttail ? { x: finTip.x + 0.01 * L, y: 0.2, z: finTip.z - 0.2, c: finTip.c * 1.1 } : { x: -h + 0.19 * L, y: R * 0.35, z: zc + R * 0.15, c: 0.105 * L }
+	const tpTip = { x: tpRoot.x - (prop ? 0.1 : 0.6) * hs, y: hs, z: tpRoot.z + (ttail ? 0 : 0.06 * hs), c: tpRoot.c * 0.42 }
+	const tp = surface(tpRoot, tpTip, 0.1)
+	parts.push([tp, COLOURS.wing], [mirrored(tp), COLOURS.wing])
+
+	// Engines
+	const lights = []
+	const props = []
+	const er = prop ? 0.03 * L : wide ? 0.034 * L : 0.029 * L
+	const el = prop ? 0.2 * L : 0.115 * L
+	const nacelle = (x0, y, z, len, r) => {
+		// x0 is the intake lip; the nacelle runs back from it.
+		const g = lathe([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [x0 - 0.12 * len, r], [x0 - 0.45 * len, r * 0.97], [x0 - 0.85 * len, r * 0.72], [x0 - len, r * 0.5]], y, z, 18)
+		parts.push([g, paint.engine ?? '#c9d0d9'])
+		if (!prop) {
+			// The fan behind its intake, and the cone of its spinner.
+			const disc = loft([ring(x0 - 0.06, y, z, r * 0.84, r * 0.84, 18), ring(x0 - 0.08, y, z, 0.01, 0.01, 18)], { caps: false })
+			parts.push([disc, COLOURS.fan])
+			parts.push([lathe([[x0 + 0.1, 0.02], [x0 - 0.1, r * 0.25], [x0 - 0.2, r * 0.27]], y, z, 10), COLOURS.spinner])
+			parts.push([lathe([[x0 - len + 0.05, r * 0.45], [x0 - len - 0.25 * r, r * 0.3], [x0 - len - 0.6 * r, 0.05]], y, z, 12), COLOURS.metal])
+		}
+		return g
+	}
+	if (rear) {
+		for (const side of [1, -1]) {
+			const y = side * (R + er * 1.1)
+			nacelle(-h + 0.36 * L, y, zc + R * 0.25, el, er)
+			parts.push([beam([-h + 0.3 * L, side * R * 0.6, zc + R * 0.25], [-h + 0.3 * L, y, zc + R * 0.25], 0.5, er * 0.5), paint.engine ?? '#c9d0d9'])
+		}
+	} else {
+		const fracs = s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]
+		for (const f of fracs)
+			for (const side of [1, -1]) {
+				const y = side * (R + f * (sw - R))
+				const lex = xr - sweep * (y * side - R)
+				const zw = wz + dihedral * (y * side - R)
+				if (prop) {
+					const x0 = lex + 0.07 * L
+					nacelle(x0, y, zw - er * 0.2, el, er)
+					// The propeller: spinner and blades, and the disc its blades sweep when turning.
+					parts.push([lathe([[x0 + 0.06 * L, 0.02], [x0 + 0.03 * L, er * 0.5], [x0, er * 0.6]], y, zw - er * 0.2, 12), COLOURS.spinner])
+					props.push({ x: x0 + 0.03 * L, y, z: zw - er * 0.2, r: 0.072 * L })
+				} else {
+					const x0 = lex + (wide ? 0.08 : 0.07) * L
+					const z = zw - er * 1.25
+					nacelle(x0, y, z, el, er)
+					parts.push([beam([x0 - 0.35 * el, y, z + er * 0.7], [lex - 0.25 * cr, y, zw + 0.05], er * 0.35, er * 0.6), COLOURS.wing])
+				}
+			}
+	}
+
+	// Lamps: navigation lights on the wingtips and tail, beacons above and below, landing lights in the wing roots.
+	lights.push(
+		{ kind: 'navL', at: [wingTip.x - 0.5 * ct, sw + 0.1, wingTip.z] },
+		{ kind: 'navR', at: [wingTip.x - 0.5 * ct, -sw - 0.1, wingTip.z] },
+		{ kind: 'tail', at: [-h - 0.1, 0, zc + R * 0.4] },
+		{ kind: 'beacon', at: [-0.02 * L, 0, zc + R * 1.05] },
+		{ kind: 'beaconLow', at: [0.05 * L, 0, zc - R * 1.05] },
+		{ kind: 'strobeL', at: [wingTip.x - 0.6 * ct, sw + 0.15, wingTip.z] },
+		{ kind: 'strobeR', at: [wingTip.x - 0.6 * ct, -sw - 0.15, wingTip.z] },
+		{ kind: 'landing', at: [xr - 0.1 * cr, R * 1.6, wz - 0.2] },
+		{ kind: 'landing', at: [xr - 0.1 * cr, -R * 1.6, wz - 0.2] },
+		{ kind: 'taxi', at: [s.noseX + 0.4, 0, zc - R * 0.9] },
+	)
+
+	// Landing gear, kept apart so that it can be raised: struts, and the wheels on them.
+	const tyre = clamp(L * 0.017, 0.35, 0.68)
+	const gearParts = []
+	const belly = zc - R * 0.75
+	gearParts.push([beam([s.noseX, 0, belly], [s.noseX, 0, tyre], 0.22, 0.22), COLOURS.metal])
+	for (const side of [1, -1]) gearParts.push([wheel(s.noseX, side * tyre * 0.55, tyre, tyre * 0.82, tyre * 0.7), COLOURS.tyre])
+	const track = (prop ? 0.085 : wide ? 0.09 : 0.105) * S
+	for (const side of [1, -1]) {
+		const y = side * track
+		const top = prop ? zc - R * 0.6 : wz - 0.2
+		gearParts.push([beam([s.mainX, y, top], [s.mainX, y, tyre], 0.3, 0.3), COLOURS.metal])
+		const axles = wide ? [0.8, -0.8] : [0]
+		for (const dx of axles)
+			for (const dy of [0.5, -0.5]) gearParts.push([wheel(s.mainX + dx * tyre * 1.4, y + dy * tyre * 1.25, tyre, tyre, tyre * 0.75), COLOURS.tyre])
+		if (prop) gearParts.push([lathe([[s.mainX + 1.6, 0.1], [s.mainX + 1.0, 0.6], [s.mainX - 1.2, 0.6], [s.mainX - 2, 0.1]], side * (R * 0.85), zc - R * 0.6, 10), COLOURS.wing])
+	}
+
+	return { shape: s, fuselage: fus, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R), props, lights }
+}
+
+/** Blades of a propeller of radius r, and the disc they sweep, as geometries centred on its hub, facing forward. */
+export function propeller(r) {
+	const blades = []
+	for (let i = 0; i < 6; i++) {
+		const a = (i / 6) * Math.PI * 2
+		blades.push([beam([0, 0, 0], [0, Math.sin(a) * r, Math.cos(a) * r], 0.18, r * 0.1), COLOURS.dark])
+	}
+	const disc = new THREE.CircleGeometry(r, 28)
+	disc.rotateY(Math.PI / 2)
+	return { blades: merge(blades), disc }
+}
+
+/** A pushback tug: a low body and a cab, ahead of the nose wheel. In the model frame, its rear at the origin. */
+export function buildTug() {
+	const parts = [
+		[beam([0.3, 0, 0.75], [6.2, 0, 0.75], 2.6, 1.0), '#f0c020'],
+		[beam([4.6, 0.6, 1.25], [5.9, 0.6, 1.25], 1.0, 1.0), '#2b3038'],
+		[beam([0.4, 0, 1.35], [1.4, 0, 1.35], 2.4, 0.25), '#e0b018'],
+	]
+	for (const x of [1.0, 5.4]) for (const y of [1.2, -1.2]) parts.push([wheel(x, y, 0.45, 0.45, 0.35), COLOURS.tyre])
+	parts.push([beam([-2.4, 0, 0.55], [0.3, 0, 0.55], 0.14, 0.14), '#c23b2e'])
+	return merge(parts)
+}
+
+/**
+ * The jet bridges, as one model in map metres: each a tube on legs from the terminal along its line, raised to the
+ * height of a cabin door, with the round room it turns on at the terminal end.
+ */
+export function buildBridges(lines) {
+	const parts = []
+	for (const line of lines) {
+		if (line.length < 2) continue
+		const floor = 3.6
+		const w = 3.0
+		const hgt = 2.8
+		for (let i = 1; i < line.length; i++) {
+			const a = line[i - 1]
+			const b = line[i]
+			if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.5) continue
+			parts.push([beam([a[0], a[1], floor + hgt / 2], [b[0], b[1], floor + hgt / 2], w, hgt), '#c3c9d1'])
+			parts.push([beam([a[0], a[1], floor + hgt + 0.1], [b[0], b[1], floor + hgt + 0.1], w * 0.9, 0.2), '#e4e8ed'])
+		}
+		const end = line.at(-1)
+		const prev = line.at(-2)
+		const back = [end[0] - (end[0] - prev[0]) * 0.25, end[1] - (end[1] - prev[1]) * 0.25]
+		parts.push([beam([back[0], back[1], 0], [back[0], back[1], floor], 0.5, 0.5), '#6f7782'])
+		for (const side of [-1, 1]) {
+			const d = Math.hypot(end[0] - prev[0], end[1] - prev[1]) || 1
+			const n = [-(end[1] - prev[1]) / d, (end[0] - prev[0]) / d]
+			parts.push([wheel(back[0] + n[0] * side, back[1] + n[1] * side, 0.4, 0.4, 0.3), COLOURS.tyre])
+		}
+		const first = line[0]
+		const rot = new THREE.CylinderGeometry(2.2, 2.2, hgt + 0.4, 16)
+		rot.applyMatrix4(new THREE.Matrix4().makeTranslation(...B(first[0], first[1], floor + hgt / 2)))
+		parts.push([rot, '#b7bec7'])
+		parts.push([beam([first[0], first[1], 0], [first[0], first[1], floor], 0.9, 0.9), '#6f7782'])
+	}
+	// Map metres (x east, y north, z up) go into the model frame just as body axes do (B), north becoming −z.
+	return merge(parts)
+}
+
+/** Every building as a solid, in map metres, for hiding what stands behind it. */
+export function buildBlocks(buildings) {
+	const parts = []
+	for (const b of buildings) {
+		if (!(b.h >= 2.5) || b.poly.length < 3) continue
+		const shape = new THREE.Shape(b.poly.map(([x, y]) => new THREE.Vector2(x, y)))
+		const g = new THREE.ExtrudeGeometry(shape, { depth: b.h, bevelEnabled: false })
+		g.rotateX(-Math.PI / 2)
+		parts.push([g, '#000000'])
+	}
+	return merge(parts)
+}
+
+// The airfield's furniture
+
+/** A random number generator that gives the same numbers for the same seed, so the props stay put. */
+function seeded(seed) {
+	let a = seed >>> 0 || 1
+	return () => {
+		a = (a + 0x6d2b79f5) >>> 0
+		let t = a
+		t = Math.imul(t ^ (t >>> 15), t | 1)
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+}
+
+const inside = (poly, x, y) => {
+	let hit = false
+	for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+		const [xi, yi] = poly[i]
+		const [xj, yj] = poly[j]
+		if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit
+	}
+	return hit
+}
+const area = (poly) => Math.abs(poly.reduce((s, p, i) => s + p[0] * poly[(i + 1) % poly.length][1] - poly[(i + 1) % poly.length][0] * p[1], 0)) / 2
+/** The direction of a polygon's longest side, as a unit vector. */
+const grain = (poly) => {
+	let best = [1, 0]
+	let most = 0
+	for (let i = 0; i < poly.length; i++) {
+		const a = poly[i]
+		const b = poly[(i + 1) % poly.length]
+		const l = Math.hypot(b[0] - a[0], b[1] - a[1])
+		if (l > most) {
+			most = l
+			best = [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
+		}
+	}
+	return best
+}
+
+const WALLS = { terminal: '#b7c3d0', 'Terminal 2': '#c9b48a', tower: '#cfd5dc', hangar: '#c0c7cf', roof: '#c7ccd2', building: '#d9d0bf' }
+const ROOFS = { terminal: '#e8ecf0', 'Terminal 2': '#ddd0b0', tower: '#f0f2f4', hangar: '#dde1e6', roof: '#e4e7ea', building: '#ece6da' }
+
+/**
+ * Every building as a solid with its roof furniture, in map metres: plant boxes, vents and skylights on the larger
+ * flat roofs, and rows of solar panels on the largest. Laid out at random, but the same each time.
+ */
+export function buildBuildings(buildings) {
+	const parts = []
+	buildings.forEach((b, n) => {
+		if (!(b.h >= 2.5) || b.poly.length < 3) return
+		const ring = b.poly.at(-1)[0] === b.poly[0][0] && b.poly.at(-1)[1] === b.poly[0][1] ? b.poly.slice(0, -1) : b.poly
+		const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
+		const canopy = b.kind === 'roof'
+		const g = new THREE.ExtrudeGeometry(shape, { depth: canopy ? 1.2 : b.h, bevelEnabled: false })
+		g.rotateX(-Math.PI / 2)
+		if (canopy) g.translate(0, b.h - 1.2, 0)
+		// Walls and roof take different colours: the roof faces point up.
+		const key = b.name && WALLS[b.name] ? b.name : b.kind
+		const wall = new THREE.Color().setStyle(WALLS[key] ?? WALLS.building)
+		const roof = new THREE.Color().setStyle(ROOFS[key] ?? ROOFS.building)
+		const nrm = g.getAttribute('normal')
+		const col = []
+		for (let i = 0; i < nrm.count; i++) {
+			const c = nrm.getY(i) > 0.5 ? roof : wall
+			col.push(c.r, c.g, c.b)
+		}
+		g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+		parts.push([g, null])
+		if (canopy) return
+		// Roof furniture
+		const a = area(ring)
+		if (a < 250) return
+		const rnd = seeded(n * 7919 + 13)
+		const xs = ring.map((p) => p[0])
+		const ys = ring.map((p) => p[1])
+		const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+		const along = grain(ring)
+		const place = () => {
+			for (let k = 0; k < 12; k++) {
+				const x = box[0] + rnd() * (box[2] - box[0])
+				const y = box[1] + rnd() * (box[3] - box[1])
+				if (inside(ring, x, y) && inside(ring, x + 3, y) && inside(ring, x - 3, y) && inside(ring, x, y + 3) && inside(ring, x, y - 3)) return [x, y]
+			}
+			return undefined
+		}
+		const units = Math.min(40, Math.round(a / 500) + 1)
+		for (let k = 0; k < units; k++) {
+			const p = place()
+			if (!p) continue
+			const w = 1.6 + rnd() * 2.4
+			const l = 2 + rnd() * 3
+			const hgt = 0.9 + rnd() * 1.2
+			parts.push([beam([p[0] - along[0] * l / 2, p[1] - along[1] * l / 2, b.h + hgt / 2], [p[0] + along[0] * l / 2, p[1] + along[1] * l / 2, b.h + hgt / 2], w, hgt), rnd() < 0.7 ? '#c3c8ce' : '#aab1ba'])
+			if (rnd() < 0.5) {
+				// A fan on top of the plant box.
+				const fan = new THREE.CylinderGeometry(0.45, 0.45, 0.25, 10)
+				fan.applyMatrix4(new THREE.Matrix4().makeTranslation(...B(p[0], p[1], b.h + hgt + 0.12)))
+				parts.push([fan, '#5c636d'])
+			}
+		}
+		// Skylights: long glazed strips along the roof.
+		if (a > 2500 && b.kind !== 'tower') {
+			const strips = Math.min(6, Math.round(a / 4000) + 1)
+			for (let k = 0; k < strips; k++) {
+				const p = place()
+				if (!p) continue
+				const l = 10 + rnd() * 25
+				const e = [p[0] + along[0] * l, p[1] + along[1] * l]
+				if (!inside(ring, e[0], e[1])) continue
+				parts.push([beam([p[0], p[1], b.h + 0.25], [e[0], e[1], b.h + 0.25], 2.2, 0.5), '#7f97ad'])
+			}
+		}
+		// Solar panels in rows on the largest roofs.
+		if (a > 6000 && b.kind !== 'terminal') {
+			const across = [-along[1], along[0]]
+			const p0 = place()
+			if (p0) {
+				const rows = 4 + Math.floor(rnd() * 6)
+				for (let r = 0; r < rows; r++) {
+					const s0 = [p0[0] + across[0] * r * 3.2, p0[1] + across[1] * r * 3.2]
+					const len = 12 + rnd() * 20
+					const s1 = [s0[0] + along[0] * len, s0[1] + along[1] * len]
+					if (!inside(ring, s0[0], s0[1]) || !inside(ring, s1[0], s1[1])) continue
+					parts.push([beam([s0[0], s0[1], b.h + 0.5], [s1[0], s1[1], b.h + 0.5], 2.0, 0.12), '#2c3e5c'])
+				}
+			}
+		}
+	})
+	return mergeColoured(parts)
+}
+
+/** Like merge, but a part given no colour keeps the colours it carries. */
+function mergeColoured(parts) {
+	const plain = parts.filter(([, c]) => c)
+	const own = parts.filter(([, c]) => !c)
+	const m = merge(plain.length ? plain : [[new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3)).setAttribute('normal', new THREE.Float32BufferAttribute([], 3)), '#000000']])
+	if (!own.length) return m
+	// Lay the self-coloured parts in after the others.
+	const pos = [...m.getAttribute('position').array]
+	const nor = [...m.getAttribute('normal').array]
+	const col = [...m.getAttribute('color').array]
+	const uvs = [...m.getAttribute('uv').array]
+	const idx = [...m.getIndex().array]
+	for (const [g] of own) {
+		const base = pos.length / 3
+		const p = g.getAttribute('position')
+		const n = g.getAttribute('normal')
+		const c = g.getAttribute('color')
+		for (let i = 0; i < p.count; i++) {
+			pos.push(p.getX(i), p.getY(i), p.getZ(i))
+			nor.push(n.getX(i), n.getY(i), n.getZ(i))
+			col.push(c.getX(i), c.getY(i), c.getZ(i))
+			uvs.push(0, 0)
+		}
+		const index = g.getIndex()
+		if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i))
+		else for (let i = 0; i < p.count; i++) idx.push(base + i)
+	}
+	const g = new THREE.BufferGeometry()
+	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+	g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+	g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+	g.setIndex(idx)
+	g.computeBoundingSphere()
+	return g
+}
+
+/** Floodlight masts round the aprons: a tall pole every so often along each apron's edge, with its lamp head. */
+export function buildMasts(aprons) {
+	const parts = []
+	const heads = []
+	for (const ap of aprons) {
+		if (ap.disused) continue
+		const ring = ap.poly
+		let carry = 60
+		for (let i = 1; i < ring.length; i++) {
+			const a = ring[i - 1]
+			const b = ring[i]
+			const l = Math.hypot(b[0] - a[0], b[1] - a[1])
+			let d = carry
+			while (d < l) {
+				const p = [a[0] + ((b[0] - a[0]) * d) / l, a[1] + ((b[1] - a[1]) * d) / l]
+				parts.push([beam([p[0], p[1], 0], [p[0], p[1], 24], 0.5, 0.5), '#8a929c'])
+				parts.push([beam([p[0] - 1.6, p[1], 24.4], [p[0] + 1.6, p[1], 24.4], 1.2, 0.9), '#5f6670'])
+				heads.push([p[0], p[1], 24])
+				d += 170
+			}
+			carry = d - l
+		}
+	}
+	return { geometry: merge(parts.length ? parts : [[beam([0, 0, -50], [0, 0, -49], 0.1, 0.1), '#000000']]), heads }
+}
+
+const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
+/**
+ * Parked cars filling the car parks in rows, as instance matrices and colours for one car shape: 4.4 m long, along
+ * the car park's grain, with a lane between every two rows.
+ */
+export function carsFor(parking) {
+	const out = []
+	parking.forEach((lot, n) => {
+		const ring = lot.poly
+		if (area(ring) < 300) return
+		const rnd = seeded(n * 104729 + 7)
+		const along = grain(ring)
+		const across = [-along[1], along[0]]
+		const c = ring.reduce((s, p) => [s[0] + p[0] / ring.length, s[1] + p[1] / ring.length], [0, 0])
+		const reach = Math.max(...ring.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1])))
+		const full = 0.55 + rnd() * 0.35
+		for (let v = -reach; v <= reach; v += 0) {
+			// Two rows nose to nose, then a lane.
+			for (const row of [0, 1]) {
+				const rv = v + row * 5
+				for (let u = -reach; u <= reach; u += 2.6) {
+					const x = c[0] + along[0] * u + across[0] * rv
+					const y = c[1] + along[1] * u + across[1] * rv
+					if (!inside(ring, x, y) || !inside(ring, x + across[0] * 2.4, y + across[1] * 2.4) || !inside(ring, x - across[0] * 2.4, y - across[1] * 2.4)) continue
+					if (rnd() > full) continue
+					out.push({ x, y, angle: Math.atan2(across[1], across[0]) + (row ? Math.PI : 0) + (rnd() - 0.5) * 0.06, colour: CAR_COLOURS[Math.floor(rnd() * CAR_COLOURS.length)] })
+				}
+			}
+			v += 17
+		}
+	})
+	return out
+}
+
+/** One car: a body and a cabin, nose along +x, sat on the ground. */
+export function carShape() {
+	return merge([
+		[beam([-2.2, 0, 0.55], [2.2, 0, 0.55], 1.8, 0.75), '#ffffff'],
+		[beam([-1.2, 0, 1.15], [1.0, 0, 1.15], 1.6, 0.55), '#ffffff'],
+	])
+}
+
+/**
+ * The vehicles that crowd round an aircraft on its stand, in the frame of its nose wheel (model axes: x forward, z
+ * right): a belt loader at the forward hold, a tug with baggage carts, a fuel truck under the wing, a catering truck at
+ * a rear door and a power unit at the nose. Which of them are there depends on `seed`.
+ */
+export function buildService(shape, seed) {
+	const { L, R, zc, S, noseX, wide } = shape
+	const rnd = seeded(seed)
+	const rel = (x) => x - noseX // body x to the nose wheel's frame
+	const right = (d) => -(R + d) // body y of a point d metres out from the right side
+	const parts = []
+	const box = (x0, x1, y, z, w, h, colour) => parts.push([beam([rel(x0), y, z], [rel(x1), y, z], w, h), colour])
+	const wheels = (x0, x1, y, w) => {
+		for (const x of [x0 + 0.5, x1 - 0.5]) for (const s of [1, -1]) parts.push([wheel(rel(x), y + s * w * 0.45, 0.35, 0.35, 0.25), COLOURS.tyre])
+	}
+	const door = zc - R * 0.55
+	// Belt loader up to the forward hold, on the right side.
+	if (rnd() < 0.85) {
+		const x = L / 2 - 0.27 * L
+		const y = right(5.5)
+		box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
+		wheels(x - 3.2, x + 2.4, y, 2)
+		parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
+	}
+	// A tug and its baggage carts trailing back from it.
+	if (rnd() < 0.8) {
+		const x = L / 2 - 0.36 * L
+		const y = right(13)
+		box(x, x + 2.6, y, 0.75, 1.6, 0.9, '#f0c020')
+		wheels(x, x + 2.6, y, 1.6)
+		for (let k = 0; k < 2 + Math.floor(rnd() * 3); k++) {
+			const cx = x - 1.2 - k * 3.6
+			box(cx - 2.8, cx, y, 0.85, 1.5, 0.9, k % 2 ? '#6d7f94' : '#7d8fa4')
+			wheels(cx - 2.8, cx, y, 1.5)
+		}
+	}
+	// A fuel truck under the right wing.
+	if (rnd() < 0.6) {
+		const x = 0.05 * L
+		const y = -(S * 0.2 + 3)
+		box(x - 4.5, x + 1.5, y, 1.4, 2.4, 2.2, '#e8e6e0')
+		box(x + 1.5, x + 3.6, y, 1.2, 2.4, 1.9, '#d23b2a')
+		wheels(x - 4.5, x + 3.6, y, 2.4)
+	}
+	// A catering truck raised to a rear door.
+	if (rnd() < 0.5) {
+		const x = -L / 2 + 0.17 * L
+		const y = right(3.4)
+		box(x - 3, x + 3, y, 0.8, 2.4, 0.8, '#d7dade')
+		box(x - 2.8, x + 2.4, y, door - 0.2, 2.4, 2.5, '#f4f4f2')
+		wheels(x - 3, x + 3, y, 2.4)
+	}
+	// A ground power unit by the nose.
+	if (rnd() < 0.7) {
+		const x = L / 2 - 0.08 * L
+		const y = right(3)
+		box(x - 1.2, x + 1.2, y, 0.7, 1.3, 1.1, '#3d6e9e')
+		wheels(x - 1.2, x + 1.2, y, 1.3)
+	}
+	// A widebody's second loader at the rear hold.
+	if (wide && rnd() < 0.7) {
+		const x = -L / 2 + 0.3 * L
+		const y = right(5.5)
+		box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
+		parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
+	}
+	return parts.length ? merge(parts) : undefined
+}
