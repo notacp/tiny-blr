@@ -1,0 +1,112 @@
+// Restyles the baked tiles as a painted illustration with an image model on fal.ai (HANDOFF §5 Phase 3, §9.1), into
+// public/tiles-styled/, which the page prefers to the plain bake. Tiles go four at a time (a 2×2 block, one picture
+// twice a tile across), so that seams fall only between blocks. Each result is checked against its input for drift
+// (buildings moved: the live aircraft would then pass through them) and kept only if it holds still. The prompt, model
+// and seed of every block are kept beside it, so that any block can be made again.
+//
+// usage: bake first (bake.mjs), keep its server running, then
+//   node tools/bake/restyle.mjs [--limit blocks] [--only bi_bj,...] [--port 8899]
+// Needs FAL_KEY in .env. Costs money per block: see MODEL's price on fal.ai. Blocks already styled are skipped.
+import { chromium } from 'playwright'
+import { readFile, writeFile, access, mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { pyramid, save } from './pyramid.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const from = path.join(root, 'public/tiles')
+const out = path.join(root, 'public/tiles-styled')
+const args = process.argv.slice(2)
+const opt = (name, fallback) => {
+	const i = args.indexOf(`--${name}`)
+	return i >= 0 ? args[i + 1] : fallback
+}
+
+/** The image model on fal.ai: Google's image editor (Gemini image, "Nano Banana"). */
+const MODEL = 'google/nano-banana-2.1/edit'
+const PROMPT = [
+	'Repaint this image as a richly detailed hand-painted illustration of a miniature model airport seen from above at',
+	'an angle, like a fine isometric diorama illustration. Give every surface painted detail: weathered concrete with',
+	'stains and slab joints, asphalt with tyre marks and worn paint, textured grass with tufts, building walls with',
+	'windows, mullions and panel lines, roofs with vents, units and edges, cars with shine. Soft shading, warm daylight,',
+	'crisp markings. It is one piece of a larger map, so treat it as a crop: keep the composition, scale and framing',
+	'exactly the same, and keep every building, wall, roof edge, road, taxiway, line, marking, car and shadow where it is,',
+	'at the same size and shape. Do not move, remove or resize anything, and do not add new objects, text, people,',
+	'vehicles or aircraft. No border, no vignette.',
+].join(' ')
+/** How well a result's edges must match its input's (drift() in app.js), and how far the best match may stray (px of 256). */
+const DRIFT_MIN = 0.3
+const DRIFT_SLACK = 0.03
+
+const env = Object.fromEntries(
+	(await readFile(path.join(root, '.env'), 'utf8').catch(() => ''))
+		.split('\n')
+		.filter((l) => /^\s*[A-Z_]+\s*=/.test(l))
+		.map((l) => [l.split('=')[0].trim(), l.slice(l.indexOf('=') + 1).trim()]),
+)
+const key = process.env.FAL_KEY ?? env.FAL_KEY
+if (!key) throw new Error('FAL_KEY is not set (.env or the environment)')
+
+const exists = (f) => access(f).then(() => true, () => false)
+const manifest = JSON.parse(await readFile(path.join(from, 'manifest.json'), 'utf8'))
+const have = new Set(manifest.tiles[0])
+const blocks = [...new Set(manifest.tiles[0].map((t) => t.split('_').map((v) => Math.floor(Number(v) / 2)).join('_')))]
+const only = opt('only')?.split(',')
+const todo = blocks.filter((b) => !only || only.includes(b)).slice(0, Number(opt('limit', Infinity)))
+
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
+const page = await browser.newPage({ viewport: { width: 1024, height: 1024 } })
+await page.goto(`http://localhost:${opt('port', '8899')}/?bake=1`)
+await page.waitForFunction(() => window.tiny?.block, null, { timeout: 30_000 })
+
+/** The tiles of block (bi, bj), in joinTiles' order. */
+const kidsOf = (b) => {
+	const [i, j] = b.split('_').map(Number)
+	return [[2 * i, 2 * j], [2 * i + 1, 2 * j], [2 * i, 2 * j + 1], [2 * i + 1, 2 * j + 1]].map(([a, c]) => `${a}_${c}`)
+}
+const asURL = async (file) => `data:image/webp;base64,${(await readFile(file)).toString('base64')}`
+
+let spent = 0
+for (const b of todo) {
+	const kids = kidsOf(b)
+	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, '0', `${k}.webp`))))).every(Boolean)) continue
+	const input = await page.evaluate((urls) => window.tiny.block(urls), await Promise.all(kids.map((k) => (have.has(k) ? asURL(path.join(from, '0', `${k}.webp`)) : null))))
+	// A seed from the block's name, so the same block comes out the same.
+	const seed = [...b].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 17)
+	const t0 = Date.now()
+	const res = await fetch(`https://fal.run/${MODEL}`, {
+		method: 'POST',
+		headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
+		body: JSON.stringify({ prompt: PROMPT, image_urls: [input], resolution: '2K', output_format: 'png', seed, num_images: 1 }),
+	})
+	if (!res.ok) {
+		console.log(`block ${b}: fal answered ${res.status}: ${(await res.text()).slice(0, 300)}`)
+		break
+	}
+	spent++
+	const result = await res.json()
+	const img = await fetch(result.images[0].url)
+	const styled = `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`
+	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, styled])
+	const ok = d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
+	const meta = { block: b, model: MODEL, prompt: PROMPT, seed, resolution: '2K', drift: d, ok, seconds: (Date.now() - t0) / 1000, made: new Date().toISOString() }
+	await mkdir(path.join(out, 'meta'), { recursive: true })
+	await writeFile(path.join(out, 'meta', `${b}.json`), JSON.stringify(meta, null, 1))
+	console.log(`block ${b}: ${ok ? 'kept' : 'REJECTED (drift)'}; edges ${d.at.toFixed(2)} unshifted, best ${d.best.toFixed(2)} at [${d.shift}]; ${meta.seconds.toFixed(0)} s`)
+	if (!ok) {
+		await save(path.join(out, 'rejected', `${b}.png`), styled)
+		continue
+	}
+	const four = await page.evaluate((url) => window.tiny.unblock(url), styled)
+	for (const [n, k] of kids.entries()) if (have.has(k)) await save(path.join(out, '0', `${k}.webp`), four[n])
+}
+
+// The styled tiles' pyramid and manifest: every level-0 tile styled so far.
+const styled = []
+for (const t of manifest.tiles[0]) if (await exists(path.join(out, '0', `${t}.webp`))) styled.push(t)
+if (styled.length) {
+	const levels = await pyramid(page, out, styled)
+	await writeFile(path.join(out, 'manifest.json'), JSON.stringify({ ...manifest, tiles: levels, styled: { model: MODEL }, made: new Date().toISOString() }))
+}
+console.log(`${spent} block(s) sent to ${MODEL}; ${styled.length} styled tiles in all`)
+await browser.close()

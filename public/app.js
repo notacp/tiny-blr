@@ -1,6 +1,6 @@
 // The page: keeps the picture of the map, asks the server what is where, and draws the aircraft over it.
 import { makeView, sunPosition, shadowOf, nightness, TILT } from './view.js'
-import { prepare, drawBase, drawBuilding, drawNames } from './basemap.js'
+import { prepare, drawBase, drawBuilding, drawNames, drawSigns } from './basemap.js'
 import { drawPlane, wheelbase } from './plane.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
@@ -15,8 +15,17 @@ import { ORIGIN, FT } from './shared/geo.js'
 const delay = () => data?.delay ?? 12
 const POLL_MS = 2500
 /** The map is drawn this much larger than the window on every side, as a share of it, so that a drag rarely leaves it. */
-const PAD = 0.3
 const params = new URLSearchParams(location.search)
+/** `?bake=1`: the page draws only the static map, one tile at a time, for tools/bake (HANDOFF §5, Phase 3). */
+const bake = params.get('bake') === '1'
+const PAD = bake ? 0 : 0.3
+/** Baked tiles: this many pixels square, at this many pixels per metre (HANDOFF §4.1). */
+const TILE_PX = 1024
+const BAKE_PPM = 8
+/** A tile's extent in view metres: across, and up the view (ground depth and height together). */
+const TILE_M = [TILE_PX / BAKE_PPM, TILE_PX / (BAKE_PPM * TILT)]
+/** The bake's sun: a fixed morning, so that every tile is lit alike (30 Nov 2026, 10:30 IST). */
+const BAKE_AT = Date.UTC(2026, 10, 30, 5, 0)
 
 const $ = (id) => document.getElementById(id)
 const stage = $('stage')
@@ -86,9 +95,82 @@ function paintBase() {
 		base.height = bh * dpr
 		Object.assign(base.style, { left: `${-padX}px`, top: `${-padY}px`, width: `${bw}px`, height: `${bh}px` })
 	}
-	drawBase(bctx, view.clone({ W: bw, H: bh }), airport, { k: dpr, night, shadow, bridges: !models, solids: !models })
+	const v = view.clone({ W: bw, H: bh })
+	const tileable = !bake && tiles.manifest?.up === view.up && night < 0.3
+	drawBase(bctx, v, airport, { k: dpr, night, shadow, bridges: !models, solids: !models, text: !bake && !tileable })
+	if (tileable) {
+		// The baked tiles over the painted map, where they are loaded; the signs on top of them.
+		models?.tiled(drawTiles(bctx, v))
+		bctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+		drawSigns(bctx, v, airport)
+		bctx.setTransform(1, 0, 0, 1, 0, 0)
+	} else models?.tiled(false)
 	baseDrawn = { cx: view.cx, cy: view.cy, scale: view.scale, up: view.up, padX, padY, night, shadow }
 	base.style.transform = ''
+}
+
+/** The baked tiles: their manifest (tools/bake), which exist, and the pictures loaded so far. */
+const tiles = { manifest: undefined, dir: 'tiles', have: new Set(), images: new Map() }
+// The restyled tiles where there are any, else the plain bake; `?paint=bake` asks for the plain bake.
+const tileDirs = params.get('paint') === 'bake' ? ['tiles'] : ['tiles-styled', 'tiles']
+if (!bake)
+	(async () => {
+		for (const dir of tileDirs) {
+			const r = await fetch(`/${dir}/manifest.json`, { cache: 'no-store' }).catch(() => undefined)
+			if (r?.ok) return [dir, await r.json()]
+		}
+		return []
+	})()
+		.then(([dir, m]) => {
+			if (!m) return
+			tiles.manifest = m
+			tiles.dir = dir
+			m.tiles.forEach((list, z) => list.forEach((t) => tiles.have.add(`${z}/${t}`)))
+			baseDrawn = undefined
+		})
+		.catch(() => {})
+
+/**
+ * Draws the baked tiles the view `v` shows into `ctx`, from the coarsest level that is still as sharp as the screen.
+ * Returns whether they covered it all (then the 3D layer leaves the buildings to them).
+ */
+function drawTiles(ctx, v) {
+	const m = tiles.manifest
+	const need = v.scale * dpr
+	let z = 0
+	while (z + 1 < m.tiles.length && m.ppm / 2 ** (z + 1) >= need) z++
+	const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
+	const x0 = v.cx - v.W / 2 / v.scale
+	const x1 = v.cx + v.W / 2 / v.scale
+	const y0 = v.cy - v.H / 2 / (v.scale * TILT)
+	const y1 = v.cy + v.H / 2 / (v.scale * TILT)
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+	let all = true
+	for (let i = Math.floor(x0 / mx); i <= Math.floor(x1 / mx); i++)
+		for (let j = Math.floor(y0 / my); j <= Math.floor(y1 / my); j++) {
+			const key = `${z}/${i}_${j}`
+			if (!tiles.have.has(key)) {
+				all = false
+				continue
+			}
+			let img = tiles.images.get(key)
+			if (!img) {
+				img = new Image()
+				img.onload = () => (baseDrawn = undefined)
+				img.src = `/${tiles.dir}/${key}.webp`
+				tiles.images.set(key, img)
+			}
+			if (!img.complete || !img.naturalWidth) {
+				all = false
+				continue
+			}
+			// A hair over size, so that no seam shows between neighbours.
+			const sx = v.W / 2 + (i * mx - v.cx) * v.scale
+			const sy = v.H / 2 - ((j + 1) * my - v.cy) * v.scale * TILT
+			ctx.drawImage(img, sx, sy, mx * v.scale + 1 / dpr, my * v.scale * TILT + 1 / dpr)
+		}
+	ctx.setTransform(1, 0, 0, 1, 0, 0)
+	return all
 }
 
 /** Moves and scales the kept picture to fit the view, and says whether it must be drawn again. */
@@ -705,7 +787,7 @@ window.addEventListener('resize', () => {
 
 const sky = () => {
 	const forced = params.get('night')
-	sun = forced !== null ? { el: 40 - 50 * Number(forced), az: 120 } : sunPosition(serverNow(), ORIGIN.lat, ORIGIN.lon)
+	sun = forced !== null ? { el: 40 - 50 * Number(forced), az: 120 } : sunPosition(bake ? BAKE_AT : serverNow(), ORIGIN.lat, ORIGIN.lon)
 	night = forced !== null ? Number(forced) : nightness(sun.el)
 	shadow = shadowOf(sun)
 }
@@ -714,10 +796,15 @@ try {
 	const res = await fetch('/api/airport')
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
-	if (params.get('flat') !== '1') models = createModels($('models'), airport)
+	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake })
 	resize()
 	sky()
 	home()
+	if (bake) {
+		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live { display: none !important }' }))
+		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, TILE_M }
+		throw 'baking'
+	}
 	poll()
 	pollBoard()
 	setInterval(() => {
@@ -730,5 +817,140 @@ try {
 	// For looking at the model from the console.
 	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, select, zoomAt, touch }
 } catch (e) {
-	show(`Tiny BLR could not start: ${e.message}`)
+	if (e !== 'baking') show(`Tiny BLR could not start: ${e.message}`)
+}
+
+// Baking (tools/bake drives these through ?bake=1)
+
+/** The tiles, as [i0, i1, j0, j1], that cover ground box [minX, minY, maxX, maxY] and what stands on it. */
+function tileRange(b) {
+	const corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+	const xs = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
+	const ys = corners.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
+	// Buildings reach up the view by their height: one more row above for the tallest.
+	return [Math.floor(Math.min(...xs) / TILE_M[0]), Math.floor(Math.max(...xs) / TILE_M[0]), Math.floor(Math.min(...ys) / TILE_M[1]), Math.floor(Math.max(...ys) / TILE_M[1]) + 1]
+}
+
+/** Draws tile (i, j) of the static map, as a WebP data URL: TILE_PX square, drawn at twice that and scaled down. */
+function bakeTile(i, j) {
+	view.scale = BAKE_PPM
+	view.cx = (i + 0.5) * TILE_M[0]
+	view.cy = (j + 0.5) * TILE_M[1]
+	paintBase()
+	models?.update([], { view, night, sun, shadow })
+	const out = document.createElement('canvas')
+	out.width = out.height = TILE_PX
+	const g = out.getContext('2d')
+	g.imageSmoothingQuality = 'high'
+	g.drawImage(base, 0, 0, TILE_PX, TILE_PX)
+	if (models) g.drawImage($('models'), 0, 0, TILE_PX, TILE_PX)
+	return out.toDataURL('image/webp', 0.9)
+}
+
+/**
+ * One tile of the next coarser level from four of this one: `urls` are the data URLs (or null where there is none) of
+ * (2i, 2j), (2i+1, 2j), (2i, 2j+1) and (2i+1, 2j+1). Rows go up the view, so (…, 2j+1) is the top half.
+ */
+async function joinTiles(urls) {
+	const out = document.createElement('canvas')
+	out.width = out.height = TILE_PX
+	const g = out.getContext('2d')
+	g.imageSmoothingQuality = 'high'
+	const half = TILE_PX / 2
+	await Promise.all(
+		urls.map(async (url, n) => {
+			if (!url) return
+			const img = new Image()
+			img.src = url
+			await img.decode()
+			g.drawImage(img, (n % 2) * half, (1 - (n >> 1)) * half, half, half)
+		}),
+	)
+	return out.toDataURL('image/webp', 0.9)
+}
+
+const load = async (url) => {
+	const img = new Image()
+	img.src = url
+	await img.decode()
+	return img
+}
+
+/** Four tiles (as joinTiles takes them) side by side at full size, one picture twice a tile across, as WebP. */
+async function block(urls) {
+	const out = document.createElement('canvas')
+	out.width = out.height = 2 * TILE_PX
+	const g = out.getContext('2d')
+	await Promise.all(urls.map(async (url, n) => url && g.drawImage(await load(url), (n % 2) * TILE_PX, (1 - (n >> 1)) * TILE_PX)))
+	return out.toDataURL('image/webp', 0.95)
+}
+
+/** A block picture (any size, scaled to twice a tile) cut back into its four tiles, in joinTiles' order, as WebP. */
+async function unblock(url) {
+	const img = await load(url)
+	const out = document.createElement('canvas')
+	out.width = out.height = TILE_PX
+	const g = out.getContext('2d')
+	g.imageSmoothingQuality = 'high'
+	const k = img.naturalWidth / (2 * TILE_PX)
+	return [0, 1, 2, 3].map((n) => {
+		g.clearRect(0, 0, TILE_PX, TILE_PX)
+		g.drawImage(img, (n % 2) * TILE_PX * k, (1 - (n >> 1)) * TILE_PX * k, TILE_PX * k, TILE_PX * k, 0, 0, TILE_PX, TILE_PX)
+		return out.toDataURL('image/webp', 0.9)
+	})
+}
+
+/** Pixels across which drift() compares two pictures, and how far (in those pixels) it looks for a shift. */
+const DRIFT_PX = 256
+const DRIFT_REACH = 4
+
+/**
+ * How well picture `b` keeps the shapes of picture `a`: both are reduced to their edges (where brightness changes) and
+ * correlated, unshifted and shifted up to DRIFT_REACH pixels each way. Returns { at: correlation unshifted (1 is the
+ * same edges), best: the best correlation, shift: [dx, dy] where it is best }. A restyle that moved its buildings
+ * correlates best somewhere other than [0, 0].
+ */
+async function drift(a, b) {
+	const edges = async (url) => {
+		const c = document.createElement('canvas')
+		c.width = c.height = DRIFT_PX
+		const g = c.getContext('2d')
+		g.drawImage(await load(url), 0, 0, DRIFT_PX, DRIFT_PX)
+		const d = g.getImageData(0, 0, DRIFT_PX, DRIFT_PX).data
+		const lum = new Float32Array(DRIFT_PX * DRIFT_PX)
+		for (let i = 0; i < lum.length; i++) lum[i] = 0.3 * d[i * 4] + 0.59 * d[i * 4 + 1] + 0.11 * d[i * 4 + 2]
+		const e = new Float32Array(lum.length)
+		for (let y = 1; y < DRIFT_PX - 1; y++)
+			for (let x = 1; x < DRIFT_PX - 1; x++) {
+				const at = (dx, dy) => lum[(y + dy) * DRIFT_PX + x + dx]
+				const gx = at(1, -1) + 2 * at(1, 0) + at(1, 1) - at(-1, -1) - 2 * at(-1, 0) - at(-1, 1)
+				const gy = at(-1, 1) + 2 * at(0, 1) + at(1, 1) - at(-1, -1) - 2 * at(0, -1) - at(1, -1)
+				e[y * DRIFT_PX + x] = Math.hypot(gx, gy)
+			}
+		let mean = 0
+		for (const v of e) mean += v / e.length
+		let sd = 0
+		for (const v of e) sd += (v - mean) ** 2 / e.length
+		sd = Math.sqrt(sd) || 1
+		return e.map((v) => (v - mean) / sd)
+	}
+	const [ea, eb] = await Promise.all([edges(a), edges(b)])
+	const m = DRIFT_REACH + 1
+	const score = (dx, dy) => {
+		let s = 0
+		let n = 0
+		for (let y = m; y < DRIFT_PX - m; y++)
+			for (let x = m; x < DRIFT_PX - m; x++) {
+				s += ea[y * DRIFT_PX + x] * eb[(y + dy) * DRIFT_PX + x + dx]
+				n++
+			}
+		return s / n
+	}
+	let best = { best: -Infinity, shift: [0, 0] }
+	for (let dy = -DRIFT_REACH; dy <= DRIFT_REACH; dy++)
+		for (let dx = -DRIFT_REACH; dx <= DRIFT_REACH; dx++) {
+			const v = score(dx, dy)
+			if (v > best.best) best = { best: v, shift: [dx, dy] }
+		}
+	return { at: score(0, 0), ...best }
 }

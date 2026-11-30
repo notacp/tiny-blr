@@ -183,13 +183,14 @@ function lampsOn(it, night) {
 }
 
 /**
- * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr), stats() }, or undefined where WebGL
- * is not to be had (the page then draws its flat aircraft instead).
+ * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr), tiled(on), stats() }, or undefined
+ * where WebGL is not to be had (the page then draws its flat aircraft instead). With `bake`, the picture is kept after
+ * drawing (so the bake can copy it) and the jet bridges, which move, are left out.
  */
-export function createModels(canvas, airport) {
+export function createModels(canvas, airport, { bake = false } = {}) {
 	let renderer
 	try {
-		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false })
+		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: bake })
 	} catch (e) {
 		console.warn('No WebGL: drawing flat aircraft.', e)
 		return undefined
@@ -296,6 +297,11 @@ export function createModels(canvas, airport) {
 	// floodlight masts and the cars in the car parks.
 	const buildingGeometry = buildBuildings(airport.buildings)
 	const buildings = new THREE.Mesh(buildingGeometry, painted)
+	// Over baked tiles the buildings are already in the picture: they are drawn into the depth buffer only, first, to
+	// hide what stands behind them.
+	const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false })
+	buildings.renderOrder = -1
+	let onTiles = false
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
 	// The jet bridges are one model with one instance, drawn like the aircraft so that their outline does not crack.
@@ -524,13 +530,13 @@ export function createModels(canvas, airport) {
 			composite.material.uniforms.uStep.value.set(blur / shadowTarget.width, blur / shadowTarget.height)
 			composite.material.uniforms.uShade.value = shade
 
-			bridges.mesh.visible = bridges.edge.visible = s > 0.12
+			bridges.mesh.visible = bridges.edge.visible = !bake && s > 0.12
 			bridges.width.value = outlinePx(BRIDGE_M * s) / s
-			edges.visible = s > 0.2
-			mastMesh.visible = s > 0.25
+			edges.visible = !onTiles && s > 0.2
+			mastMesh.visible = !onTiles && s > 0.25
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
-			cars.visible = s > 0.3
+			cars.visible = !onTiles && s > 0.3
 			lamps.material.uniforms.uPx.value = s * dpr
 
 			// The aircraft, kind by kind.
@@ -625,6 +631,14 @@ export function createModels(canvas, airport) {
 		},
 
 		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
+		/** Whether baked tiles show under this layer: the static models are then in the tiles, not drawn here. */
+		tiled(on) {
+			if (on === onTiles) return
+			onTiles = on
+			buildings.material = on ? depthOnly : painted
+			last = ''
+		},
+
 		stats: () => ({ kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }

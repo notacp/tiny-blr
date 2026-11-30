@@ -1,0 +1,58 @@
+// Bakes the static map into tiles: the painted ground and the 3D buildings, cars and masts, in the map's own camera at
+// 8 px/m, with no traffic. Writes public/tiles/{level}/{i}_{j}.webp and public/tiles/manifest.json, which the page
+// lays over its painted map (HANDOFF §4.1, Phase 3). Level 0 is full detail; each level above halves it.
+//
+// usage: start a server first, then
+//   AIRPORT=data/airport.json node tools/harness/serve.mjs   (the real map; serve.mjs alone uses the test fixture's)
+//   node tools/bake/bake.mjs [--region minX,minY,maxX,maxY] [--port 8899]
+// --region is in ground metres (x east, y north); the default is the whole airfield. Tiles already on disk are kept:
+// delete public/tiles to bake again. Uses software WebGL, about a few seconds a tile.
+import { chromium } from 'playwright'
+import { writeFile, access } from 'node:fs/promises'
+import { pyramid, save } from './pyramid.mjs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const out = path.join(root, 'public/tiles')
+const args = process.argv.slice(2)
+const opt = (name, fallback) => {
+	const i = args.indexOf(`--${name}`)
+	return i >= 0 ? args[i + 1] : fallback
+}
+const TILE_PX = 1024
+
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
+// Drawn at twice the tile's size, then scaled down: smoother edges than the page's own antialiasing gives.
+const page = await browser.newPage({ viewport: { width: TILE_PX, height: TILE_PX }, deviceScaleFactor: 2 })
+const problems = []
+page.on('pageerror', (e) => problems.push(e.message))
+await page.goto(`http://localhost:${opt('port', '8899')}/?bake=1`)
+await page.waitForFunction(() => window.tiny?.bakeTile, null, { timeout: 30_000 })
+const region = opt('region')?.split(',').map(Number)
+const { range, up, tileM, ppm } = await page.evaluate((region) => {
+	const t = window.tiny
+	return { range: t.tileRange(region ?? t.airport.box), up: t.view.up, tileM: t.TILE_M, ppm: 8 }
+}, region)
+const [i0, i1, j0, j1] = range
+const exists = (f) => access(f).then(() => true, () => false)
+// Level 0
+const levels = [[]]
+const total = (i1 - i0 + 1) * (j1 - j0 + 1)
+let n = 0
+const t0 = Date.now()
+for (let i = i0; i <= i1; i++)
+	for (let j = j0; j <= j1; j++) {
+		const file = path.join(out, '0', `${i}_${j}.webp`)
+		if (!(await exists(file))) await save(file, await page.evaluate(([i, j]) => window.tiny.bakeTile(i, j), [i, j]))
+		levels[0].push(`${i}_${j}`)
+		if (++n % 10 === 0 || n === total) console.log(`level 0: ${n}/${total} tiles, ${((Date.now() - t0) / n / 1000).toFixed(1)} s each`)
+	}
+
+// Coarser levels, each tile from four of the level below.
+levels.push(...(await pyramid(page, out, levels[0])).slice(1))
+
+await writeFile(path.join(out, 'manifest.json'), JSON.stringify({ up, ppm, px: TILE_PX, tileM, tiles: levels, made: new Date().toISOString() }))
+console.log(`wrote ${out}/manifest.json`)
+for (const p of problems) console.log(`page error: ${p}`)
+await browser.close()

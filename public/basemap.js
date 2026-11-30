@@ -131,7 +131,7 @@ function painted(ctx, v, text, x, y, along, size, colour) {
 /**
  * Draws the map for view `v` into `ctx`, whose pixels are `k` times CSS pixels. `night` is 0 by day to 1.
  */
-export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = true, solids = true } = {}) {
+export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = true, solids = true, text = true } = {}) {
 	v.k = k
 	const s = v.scale
 	const seen = v.bounds(40)
@@ -427,9 +427,28 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	if (solids) for (const b of shown) drawBuilding(ctx, v, b, night)
 
 	// Names: taxiways as their signs show them, terminals, and runway ends from far out.
+	if (text) drawSigns(ctx, v, airport, seen)
+	if (solids && text) drawNames(ctx, v, airport, night, seen)
+	if (s <= 0.12 && text) {
+		ctx.font = '700 11px system-ui, sans-serif'
+		for (const r of airport.runways) for (const e of r.ends) {
+			const d = [Math.sin((e.hdg * Math.PI) / 180), Math.cos((e.hdg * Math.PI) / 180)]
+			const q = v.project(e.pos[0] - d[0] * 260, e.pos[1] - d[1] * 260, 0)
+			ctx.lineWidth = 3
+			ctx.strokeStyle = night > 0.5 ? 'rgb(10 16 32 / 0.8)' : 'rgb(255 255 255 / 0.85)'
+			ctx.fillStyle = night > 0.5 ? '#e8edf5' : C.ink
+			ctx.strokeText(e.id, q[0], q[1])
+			ctx.fillText(e.id, q[0], q[1])
+		}
+	}
+	ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+
+/** Taxiway names as their signs show them: black boxes with yellow letters, once per stretch. */
+export function drawSigns(ctx, v, airport, seen = v.bounds(40)) {
 	ctx.textAlign = 'center'
 	ctx.textBaseline = 'middle'
-	if (s > 0.3) {
+	if (v.scale > 0.3) {
 		ctx.font = '700 10px system-ui, sans-serif'
 		const placed = []
 		for (const t of airport.taxiways) {
@@ -445,20 +464,6 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.fillText(t.ref, q[0], q[1] + 0.5)
 		}
 	}
-	if (solids) drawNames(ctx, v, airport, night, seen)
-	if (s <= 0.12) {
-		ctx.font = '700 11px system-ui, sans-serif'
-		for (const r of airport.runways) for (const e of r.ends) {
-			const d = [Math.sin((e.hdg * Math.PI) / 180), Math.cos((e.hdg * Math.PI) / 180)]
-			const q = v.project(e.pos[0] - d[0] * 260, e.pos[1] - d[1] * 260, 0)
-			ctx.lineWidth = 3
-			ctx.strokeStyle = night > 0.5 ? 'rgb(10 16 32 / 0.8)' : 'rgb(255 255 255 / 0.85)'
-			ctx.fillStyle = night > 0.5 ? '#e8edf5' : C.ink
-			ctx.strokeText(e.id, q[0], q[1])
-			ctx.fillText(e.id, q[0], q[1])
-		}
-	}
-	ctx.setTransform(1, 0, 0, 1, 0, 0)
 }
 
 /** The names of the terminals and the tower, over their roofs. */
