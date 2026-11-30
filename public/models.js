@@ -23,6 +23,9 @@ const TILT = Math.SQRT1_2
 const D = Math.PI / 180
 /** The outline's width in CSS pixels, at most. */
 const OUTLINE_PX = 1.1
+/** The thinnest outline, in CSS pixels, and the model length on screen (CSS px) from which it is drawn full width. */
+const OUTLINE_MIN_PX = 0.4
+const OUTLINE_FULL_AT_PX = 120
 const INK = '#1c2432'
 const SHADOW_COLOUR = '#0e1624'
 /** How soft a shadow's edge is: metres of blur, held between these CSS pixel widths. */
@@ -30,6 +33,8 @@ const SHADOW_BLUR_M = 0.3
 const SHADOW_BLUR_PX = [1, 4]
 /** Milliseconds a frame may spend building new models (HANDOFF §7.3); the rest wait for the next frame. */
 const BUILD_MS = 4
+/** A jet bridge's outline is sized as for a model this long, in metres (a typical walkway). */
+const BRIDGE_M = 20
 /** Layouts of the vans round a parked aircraft; each aircraft takes one, by its id. */
 const CREWS = 5
 
@@ -44,8 +49,8 @@ const ROW = PARTS * 4 + 1
  * few pixels long would swallow it, so small models get thinner lines.
  */
 function outlinePx(lengthPx) {
-	// TODO(owner): how the line thins with size. See the note in the session; returns the old fixed width for now.
-	return OUTLINE_PX
+	// Full width from a model 120 px long; down to 0.4 px (thinner shimmers rather than thins) for one 15 px long.
+	return Math.min(OUTLINE_PX, Math.max(OUTLINE_MIN_PX, (lengthPx / OUTLINE_FULL_AT_PX) * OUTLINE_PX))
 }
 
 /** Reads a vertex's part matrix, and the aircraft's own values, from the part texture. */
@@ -497,7 +502,7 @@ export function createModels(canvas, airport) {
 			composite.material.uniforms.uShade.value = shade
 
 			bridges.mesh.visible = bridges.edge.visible = s > 0.12
-			bridges.width.value = outlinePx(Infinity) / s
+			bridges.width.value = outlinePx(BRIDGE_M * s) / s
 			edges.visible = s > 0.2
 			mastMesh.visible = s > 0.25
 			lampHeads.visible = night > 0.3
