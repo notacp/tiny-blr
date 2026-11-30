@@ -8,10 +8,10 @@
 // at ground level. Parts are written in the body frame used elsewhere in this project (x forward, y to the left,
 // z up) and turned into the model frame by `B`.
 import * as THREE from './vendor/three.min.js'
-import { dims, DIMS, QUADS, PROPS, WINGLETS } from './shared/types.js'
+import { dims, DIMS, QUADS, PROPS, WINGLETS, LAYOUT } from './shared/types.js'
 import { AIRFRAMES } from './shared/airframes.js'
 
-const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900'])
+const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900', 'GA5C'])
 const WIDEBODY = (S) => S > 44
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const D = Math.PI / 180
@@ -28,6 +28,8 @@ const B = (x, y, z) => [x, z, -y]
 const NACELLE_LENGTH_PER_D = 1.5
 /** An intake sits about this share of its nacelle's length ahead of the wing (A320neo 0.93, A350 0.97, from the drawings). */
 const INTAKE_AHEAD_PER_LEN = 0.95
+/** A nose propeller's radius as a share of the aircraft's length (the HTT-40's is about 1.2 m of 10 m). */
+const NOSE_PROP_PER_L = 0.12
 /** Flaps run out to this share of the half span; the ailerons are beyond. */
 const FLAP_END_SHARE = 0.72
 /** A thrust reverser opens this far back along its nacelle (share of the fan cowl), and slides back this many radii. */
@@ -424,8 +426,8 @@ const liveryCache = new Map()
  * The fuselage's paint, as a texture wrapped round it: u runs from tail to nose, v round from the top (0) by the left
  * side (¼), the belly (½) and the right side (¾). Colours and the airline's name only; no airline's logo is drawn.
  */
-function liveryTexture(paint, L, R, fin, cockpit) {
-	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}|${cockpit}`
+function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
+	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}|${cockpit}|${canopy}`
 	if (liveryCache.has(key)) return liveryCache.get(key)
 	const W = 2048
 	/** The fuselage's band, in canvas pixels tall. */
@@ -459,42 +461,50 @@ function liveryTexture(paint, L, R, fin, cockpit) {
 	g.lineTo(0, vy(0.8))
 	g.closePath()
 	g.fill()
-	// Cabin windows and doors along each side.
-	const wv = (side) => (side < 0 ? 0.215 : 0.785)
-	const winH = vy(0.026)
-	const winW = Math.max(2, 0.26 * pxPerM)
-	g.fillStyle = '#273240'
-	for (const side of [-1, 1]) {
-		const y = vy(wv(side)) - winH / 2
-		for (let x = -L / 2 + 0.17 * L; x < L / 2 - 0.13 * L; x += 0.53) g.fillRect(ux(x), y, winW, winH)
-	}
-	g.strokeStyle = 'rgba(40,50,64,0.55)'
-	g.lineWidth = Math.max(1, 0.06 * pxPerM)
-	for (const side of [-1, 1])
-		for (const x of [L / 2 - 0.15 * L, -L / 2 + 0.16 * L, -0.02 * L]) {
-			const w = (x === -0.02 * L ? 0.5 : 0.85) * pxPerM
-			const y0 = vy(wv(side) + (side < 0 ? -0.035 : -0.07))
-			g.strokeRect(ux(x), y0, w, vy(0.105))
-		}
-	// The windscreen: panes wrapping over the top of the nose, the front ones highest and furthest forward, the side
-	// ones lower and further back, with the frames between them in the body's colour.
-	const front = cockpit !== undefined ? L / 2 - cockpit : L / 2 - 1.15 * R + 0.75
-	for (const side of [-1, 1]) {
-		// v from near the crown (top) down to the bottom of the side windows, on this side.
-		const v = (k) => (side < 0 ? 0.01 + 0.2 * k : 0.99 - 0.2 * k)
-		const at = (k, back) => [ux(front - back - 0.6 * k), vy(v(k))]
+	if (canopy) {
+		// A trainer's tandem canopy: one long glazed hood over the top, framed between the two seats.
 		g.fillStyle = '#1f2833'
-		g.beginPath()
-		for (const p of [at(0, 0), at(0, 1.3), at(1, 1.3), at(1, 0.3)]) g.lineTo(...p)
-		g.closePath()
-		g.fill()
-		g.strokeStyle = paint.body
-		g.lineWidth = Math.max(1, 0.03 * pxPerM)
-		for (const f of [0.38, 0.68]) {
+		for (const [v0, v1] of [[0, 0.13], [0.87, 1]]) g.fillRect(ux(L / 2 - 0.55 * L), vy(v0), ux(L / 2 - 0.22 * L) - ux(L / 2 - 0.55 * L), vy(v1 - v0))
+		g.fillStyle = paint.body
+		g.fillRect(ux(L / 2 - 0.39 * L), 0, Math.max(2, 0.08 * pxPerM), H)
+	} else {
+		// Cabin windows and doors along each side.
+		const wv = (side) => (side < 0 ? 0.215 : 0.785)
+		const winH = vy(0.026)
+		const winW = Math.max(2, 0.26 * pxPerM)
+		g.fillStyle = '#273240'
+		for (const side of [-1, 1]) {
+			const y = vy(wv(side)) - winH / 2
+			for (let x = -L / 2 + 0.17 * L; x < L / 2 - 0.13 * L; x += 0.53) g.fillRect(ux(x), y, winW, winH)
+		}
+		g.strokeStyle = 'rgba(40,50,64,0.55)'
+		g.lineWidth = Math.max(1, 0.06 * pxPerM)
+		for (const side of [-1, 1])
+			for (const x of [L / 2 - 0.15 * L, -L / 2 + 0.16 * L, -0.02 * L]) {
+				const w = (x === -0.02 * L ? 0.5 : 0.85) * pxPerM
+				const y0 = vy(wv(side) + (side < 0 ? -0.035 : -0.07))
+				g.strokeRect(ux(x), y0, w, vy(0.105))
+			}
+		// The windscreen: panes wrapping over the top of the nose, the front ones highest and furthest forward, the side
+		// ones lower and further back, with the frames between them in the body's colour.
+		const front = cockpit !== undefined ? L / 2 - cockpit : L / 2 - 1.15 * R + 0.75
+		for (const side of [-1, 1]) {
+			// v from near the crown (top) down to the bottom of the side windows, on this side.
+			const v = (k) => (side < 0 ? 0.01 + 0.2 * k : 0.99 - 0.2 * k)
+			const at = (k, back) => [ux(front - back - 0.6 * k), vy(v(k))]
+			g.fillStyle = '#1f2833'
 			g.beginPath()
-			g.moveTo(...at(0, f * 1.3))
-			g.lineTo(...at(1, 0.3 + f * 1.0))
-			g.stroke()
+			for (const p of [at(0, 0), at(0, 1.3), at(1, 1.3), at(1, 0.3)]) g.lineTo(...p)
+			g.closePath()
+			g.fill()
+			g.strokeStyle = paint.body
+			g.lineWidth = Math.max(1, 0.03 * pxPerM)
+			for (const f of [0.38, 0.68]) {
+				g.beginPath()
+				g.moveTo(...at(0, f * 1.3))
+				g.lineTo(...at(1, 0.3 + f * 1.0))
+				g.stroke()
+			}
 		}
 	}
 	// The airline's name above the windows, reading from front to back on both sides.
@@ -548,8 +558,10 @@ export function shapeOf(type, cat) {
 	const mainX = noseX - (a.base ?? (prop ? 0.4 : wide ? 0.38 : 0.34) * L)
 	const sweep = a.sweep !== undefined ? Math.tan((a.sweep + (prop ? 0 : LE_OVER_QUARTER_DEG)) * D) : prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
 	const tip = a.tip ?? { kind: WINGLETS.has(type) ? 'blended' : 'none' }
+	const lay = LAYOUT[type] ?? {}
 	return {
 		S, L, R, Rz, zc, prop, rear, wide, quad: QUADS.has(type), tip, noseX, mainX, sweep,
+		lowWing: !!lay.lowWing, lowTail: !!lay.lowTail, noseProp: !!lay.noseProp, blades: a.prop?.blades ?? lay.blades ?? 6,
 		track: a.track ? a.track / 2 : (prop ? 0.085 : wide ? 0.09 : 0.105) * S,
 		wheels: a.wheels ?? (wide ? 4 : 2),
 		bodyGear: a.body, engines: a.engines, wingRoot: a.wingRoot, finTop: a.H, tailSpan: a.tail, cockpit: a.cockpit, propD: a.prop?.d, doors: a.doors,
@@ -567,7 +579,8 @@ export function buildAircraft(type, cat, paint) {
 	const sw = S / 2
 
 	// Fuselage: an ogive nose that droops a little, a straight cabin, and a tail cone swept up underneath.
-	const nl = (prop ? 2.2 : wide ? 2.6 : 2.5) * R
+	// A single-engined aircraft's nose is the short cowling round its engine.
+	const nl = (s.noseProp ? 1.4 : prop ? 2.2 : wide ? 2.6 : 2.5) * R
 	const tl = (prop ? 3.4 : 3.1) * R
 	const st = []
 	for (let i = 0; i <= 10; i++) {
@@ -607,7 +620,7 @@ export function buildAircraft(type, cat, paint) {
 		s.wingRoot !== undefined ? h - s.wingRoot
 		: first?.lip !== undefined ? h - first.lip - (first.ahead ?? INTAKE_AHEAD_PER_LEN * first.len) + sweep * (first.y - R)
 		: prop ? 0.06 * L : rear ? 0.0 : 0.13 * L
-	const wz = prop ? zc + Rz * 0.92 : zc - Rz * 0.62
+	const wz = prop && !s.lowWing ? zc + Rz * 0.92 : zc - Rz * 0.62
 	const dihedral = prop ? 0.01 : 0.085
 	// A raked tip is a second, more swept panel over the last tenth of the span.
 	const raked = s.tip.kind === 'raked'
@@ -675,7 +688,7 @@ export function buildAircraft(type, cat, paint) {
 	}
 
 	// Tailplane and fin. A turboprop's and a rear-engined jet's tailplane sits on top of the fin.
-	const ttail = prop || rear
+	const ttail = (prop && !s.lowTail) || rear
 	const finRoot = { x: -h + (prop ? 0.24 : 0.22) * L, z: zc + Rz * 0.7, c: (prop ? 0.17 : 0.19) * L }
 	const finH = s.finTop ? s.finTop - finRoot.z : (prop ? 0.21 : wide ? 0.15 : 0.165) * L
 	const finTip = { x: finRoot.x - (prop ? 0.55 : 0.85) * finH, z: finRoot.z + finH, c: (prop ? 0.1 : 0.075) * L }
@@ -727,7 +740,12 @@ export function buildAircraft(type, cat, paint) {
 		}
 	} else {
 		// Measured engines where known; by class, at shares of the half span, where not.
-		const fitted = engines.length ? engines : (s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]).map((f) => ({ y: R + f * (sw - R), r: er, len: el }))
+		const fitted = s.noseProp ? [] : engines.length ? engines : (s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]).map((f) => ({ y: R + f * (sw - R), r: er, len: el }))
+		if (s.noseProp) {
+			// One propeller on the nose, in front of the cowling: a spinner and the blades' disc.
+			parts.push([lathe([[h + 0.55 * R, 0.02], [h + 0.2 * R, R * 0.35], [h - 0.05, R * 0.42]], 0, zc, 12), COLOURS.spinner])
+			props.push({ x: h + 0.15 * R, y: 0, z: zc, r: NOSE_PROP_PER_L * L, n: s.blades })
+		}
 		for (const e of fitted)
 			for (const side of [1, -1]) {
 				const y = side * e.y
@@ -738,7 +756,7 @@ export function buildAircraft(type, cat, paint) {
 					nacelle(x0, y, zw - e.r * 0.2, e.len, e.r)
 					// The propeller: spinner and blades, and the disc its blades sweep when turning.
 					parts.push([lathe([[x0 + 0.06 * L, 0.02], [x0 + 0.03 * L, e.r * 0.5], [x0, e.r * 0.6]], y, zw - e.r * 0.2, 12), COLOURS.spinner])
-					props.push({ x: x0 + 0.03 * L, y, z: zw - e.r * 0.2, r: (s.propD ?? 0.144 * L) / 2 })
+					props.push({ x: x0 + 0.03 * L, y, z: zw - e.r * 0.2, r: (s.propD ?? 0.144 * L) / 2, n: s.blades })
 				} else {
 					const x0 = e.lip !== undefined ? h - e.lip : lex + (wide ? 0.08 : 0.07) * L
 					const z = e.clear !== undefined ? e.clear + e.r : zw - e.r * 1.25
@@ -823,15 +841,15 @@ export function buildAircraft(type, cat, paint) {
 
 	return {
 		shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), noseGear: merge(noseParts),
-		reverser: reverser.length ? merge(reverser) : undefined, panels, livery: liveryTexture(paint, L, R, finShape, s.cockpit), props, lights,
+		reverser: reverser.length ? merge(reverser) : undefined, panels, livery: liveryTexture(paint, L, R, finShape, s.cockpit, s.noseProp), props, lights,
 	}
 }
 
 /** Blades of a propeller of radius r, and the disc they sweep, as geometries centred on its hub, facing forward. */
-export function propeller(r) {
+export function propeller(r, n = 6) {
 	const blades = []
-	for (let i = 0; i < 6; i++) {
-		const a = (i / 6) * Math.PI * 2
+	for (let i = 0; i < n; i++) {
+		const a = (i / n) * Math.PI * 2
 		blades.push([beam([0, 0, 0], [0, Math.sin(a) * r, Math.cos(a) * r], 0.18, r * 0.1), COLOURS.dark])
 	}
 	const disc = new THREE.CircleGeometry(r, 28)

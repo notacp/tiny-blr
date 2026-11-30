@@ -414,7 +414,7 @@ export function createModels(canvas, airport) {
 		const crews = []
 		for (let v = 0; v < CREWS; v++) crews.push(buildService(a.shape, v * 977 + 31))
 		yield
-		const blades = a.props.map((p) => propeller(p.r).blades.translate(p.x, p.z, -p.y))
+		const blades = a.props.map((p) => propeller(p.r, p.n).blades.translate(p.x, p.z, -p.y))
 		const geometry = assemble([
 			[a.fuselage, PART.fuselage],
 			[a.fin, PART.fuselage],

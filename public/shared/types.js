@@ -12,13 +12,29 @@ export const DIMS = {
 	CRJ7: [23.2, 32.5], CRJ9: [24.9, 36.4], BCS1: [35.1, 35], BCS3: [35.1, 38.7],
 	C208: [15.9, 11.5], B350: [17.7, 14.2], PC12: [16.3, 14.4], E35L: [21.2, 26.3], GLF6: [30.4, 30.4], GL7T: [31.7, 33.9],
 	CL60: [19.6, 20.9], C56X: [17, 16], C68A: [22, 19], F2TH: [19.3, 20.2], F900: [19.3, 20.2], IL76: [50.5, 46.6],
+	// Dimensions from the ICAO Doc 8643 listings (doc8643.com); the HTT-40 from HAL's product page.
+	AN32: [29.2, 23.8], D228: [17, 16.6], A748: [30, 20.4], GA5C: [26.7, 28.2], HT40: [11, 10.06],
+	// An unmanned aircraft of no stated type: drawn small, not to any real size.
+	DRON: [14, 8],
 }
 /** The same by ADS-B emitter category, for types not listed. */
 export const CATEGORY_DIMS = { A1: [11, 9], A2: [20, 20], A3: [35.8, 38], A4: [38, 47], A5: [62, 65], A7: [12, 13] }
 export const QUADS = new Set(['A388', 'B744', 'B748', 'A343', 'IL76'])
-export const PROPS = new Set(['AT72', 'AT75', 'AT76', 'DH8D', 'C208', 'B350', 'PC12'])
+export const PROPS = new Set(['AT72', 'AT75', 'AT76', 'DH8D', 'C208', 'B350', 'PC12', 'AN32', 'D228', 'A748', 'HT40'])
+/**
+ * Propeller aircraft laid out unlike the ATR (high wing, T-tail, a propeller on each wing): a low wing, a tailplane on
+ * the fuselage, one propeller in the nose, and how many blades each propeller has.
+ */
+export const LAYOUT = {
+	AN32: { lowTail: true, blades: 4 },
+	D228: { lowTail: true, blades: 4 },
+	A748: { lowWing: true, lowTail: true, blades: 4 },
+	HT40: { lowWing: true, lowTail: true, noseProp: true, blades: 4 },
+	C208: { noseProp: true, lowTail: true, blades: 3 },
+	PC12: { lowWing: true, noseProp: true, blades: 4 },
+}
 /** Types with upturned wingtips: sharklets, blended and split winglets, and the A350's curved tips. */
-export const WINGLETS = new Set(['A19N', 'A20N', 'A21N', 'B738', 'B739', 'B38M', 'B39M', 'B752', 'B763', 'A359', 'A35K', 'A332', 'A333', 'A339', 'A343', 'E290', 'E295', 'CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A'])
+export const WINGLETS = new Set(['GA5C', 'A19N', 'A20N', 'A21N', 'B738', 'B739', 'B38M', 'B39M', 'B752', 'B763', 'A359', 'A35K', 'A332', 'A333', 'A339', 'A343', 'E290', 'E295', 'CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A'])
 
 export const dims = (type, category) => DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
 
