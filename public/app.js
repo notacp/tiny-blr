@@ -110,23 +110,16 @@ function paintBase() {
 }
 
 /** The baked tiles: their manifest (tools/bake), which exist, and the pictures loaded so far. */
-const tiles = { manifest: undefined, dir: 'tiles', have: new Set(), images: new Map() }
-// The restyled tiles where there are any, else the plain bake; `?paint=bake` asks for the plain bake, `?paint=vector`
-// for none (the painted map alone).
+const tiles = { manifest: undefined, sets: [], images: new Map() }
+// Tile by tile, the restyled picture where there is one, else the plain bake; `?paint=bake` asks for the plain bake
+// alone, `?paint=vector` for none (the painted map alone).
 const tileDirs = { bake: ['tiles'], vector: [] }[params.get('paint')] ?? ['tiles-styled', 'tiles']
 if (!bake)
-	(async () => {
-		for (const dir of tileDirs) {
-			const r = await fetch(`/${dir}/manifest.json`, { cache: 'no-store' }).catch(() => undefined)
-			if (r?.ok) return [dir, await r.json()]
-		}
-		return []
-	})()
-		.then(([dir, m]) => {
-			if (!m) return
-			tiles.manifest = m
-			tiles.dir = dir
-			m.tiles.forEach((list, z) => list.forEach((t) => tiles.have.add(`${z}/${t}`)))
+	Promise.all(tileDirs.map((dir) => fetch(`/${dir}/manifest.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)))
+		.then((found) => {
+			tiles.sets = found.flatMap((m, i) => (m ? [{ dir: tileDirs[i], m, have: new Set(m.tiles.flatMap((list, z) => list.map((t) => `${z}/${t}`))) }] : []))
+			// The levels and camera come from the fullest set (the plain bake).
+			tiles.manifest = tiles.sets.at(-1)?.m
 			baseDrawn = undefined
 		})
 		.catch(() => {})
@@ -150,16 +143,18 @@ function drawTiles(ctx, v) {
 	for (let i = Math.floor(x0 / mx); i <= Math.floor(x1 / mx); i++)
 		for (let j = Math.floor(y0 / my); j <= Math.floor(y1 / my); j++) {
 			const key = `${z}/${i}_${j}`
-			if (!tiles.have.has(key)) {
+			const set = tiles.sets.find((t) => t.have.has(key))
+			if (!set) {
 				all = false
 				continue
 			}
-			let img = tiles.images.get(key)
+			const src = `/${set.dir}/${key}.webp`
+			let img = tiles.images.get(src)
 			if (!img) {
 				img = new Image()
 				img.onload = () => (baseDrawn = undefined)
-				img.src = `/${tiles.dir}/${key}.webp`
-				tiles.images.set(key, img)
+				img.src = src
+				tiles.images.set(src, img)
 			}
 			if (!img.complete || !img.naturalWidth) {
 				all = false
