@@ -178,6 +178,26 @@ export class World {
 		return best
 	}
 
+	/**
+	 * The stand an aircraft standing at `p` is on: the nearest within `max` m that the published rules let it use beside
+	 * what is already parked (not closed by a neighbour, and not one that, used by it, needs a taken neighbour empty);
+	 * the plain nearest when none fits. On a widebody stand that overlaps two smaller ones, a large aircraft then takes
+	 * the wide stand rather than one of the small ones beside an occupied neighbour.
+	 */
+	standFor(tr, p, max = STAND_NEAR) {
+		const near = this.stands.map((s) => [dist(p, s.pos), s]).filter(([d]) => d < max).sort((a, b) => a[0] - b[0])
+		if (near.length < 2 || !this.standRules.size) return near[0]?.[1]
+		const taken = this.occupied(tr)
+		const closed = this.closedStands(tr)
+		const meWide = wide(tr.type, tr.cat)
+		const fits = ([, s]) => {
+			if (closed.has(s.ref)) return false
+			const r = this.standRules.get(s.ref)
+			return !(r && (r.when === 'any' || meWide) && r.blocks.some((b) => taken.has(b)))
+		}
+		return (near.find(fits) ?? near[0])[1]
+	}
+
 	standNear(p, max = STAND_NEAR) {
 		let best
 		let bd = max
@@ -698,7 +718,7 @@ export class World {
 		// Standing on a stand
 		if (last.ground) {
 			const still = last.gs < 0.8 && tr.heard - last.t > 15_000
-			const s = still || last.gs < 0.4 ? this.standNear(p) : undefined
+			const s = still || last.gs < 0.4 ? this.standFor(tr, p) : undefined
 			if (s?.ref !== tr.stand) tr.dirty = true
 			// Where it really stands, for calibrating the stand: its latest still position, one per aircraft.
 			if (s && still && last.gs < 0.4) {

@@ -17,8 +17,9 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, busShape, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, busShape, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
+import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
 
 const TILT = Math.SQRT1_2
@@ -49,6 +50,14 @@ const PANELS = 10
 const PARTS = PART.panel + PANELS
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
+/** A bridge serves the stand nearest where it rests, within this distance (m). */
+const BRIDGE_STAND_M = 45
+/** How fast a bridge's cab moves (m/s) and rises (m/s), and how far it stands off the fuselage (m, cab centre). */
+const BRIDGE_SPEED = 1.0
+const BRIDGE_RISE = 0.25
+const BRIDGE_STANDOFF_M = 2.0
+/** The longest a tunnel reaches (m): a door further than this from the rotunda is not served. */
+const BRIDGE_REACH_M = 50
 /** Road traffic is laid on roads this far (m) beyond the aerodrome's fence: what the cloud clearing shows. */
 const TRAFFIC_REACH_M = 1400
 /** Traffic is drawn from this scale (CSS px per metre), and moves on in steps of this many ms (about 30 a second). */
@@ -416,12 +425,38 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let onTiles = false
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
-	// The jet bridges are one model with one instance, drawn like the aircraft so that their outline does not crack.
-	const bridges = batch(assemble([[buildBridges(airport.jetBridges ?? []), 0]]), undefined, { shadow: false })
+	// The jet bridges: fixed walkways out from the terminal (one model), and on each a rotunda with a tunnel and cab
+	// that swing out to the forward door of the aircraft on its stand (one shared model, an instance a bridge). Both
+	// are drawn like the aircraft, so that their outlines do not crack.
+	const splits = (airport.jetBridges ?? []).filter((l) => l.length >= 2).map(splitBridge)
+	const walkwayGeometry = buildWalkways(splits.map((b) => b.fixed).filter((l) => l.length >= 2))
+	const bridges = batch(assemble(walkwayGeometry ? [[walkwayGeometry, 0]] : [[buildBridges([]), 0]]), undefined, { shadow: false })
 	bridges.fit(1)
 	bridges.part(0, 0, new THREE.Matrix4())
 	bridges.mesh.setMatrixAt(0, new THREE.Matrix4())
 	bridges.show(1)
+	const arms = batch(assemble(bridgeUnit()), undefined, { shadow: false })
+	arms.fit(Math.max(1, splits.length))
+	for (let i = 0; i < splits.length; i++) arms.mesh.setMatrixAt(i, new THREE.Matrix4())
+	// Each bridge's stand (the nearest to where it rests), and which door it serves there: on a stand with two bridges,
+	// the one further forward takes the first door.
+	// (Stands with no number in the map, '#…', count too: a bridge serves whatever stands at its end.)
+	const standsAll = airport.stands ?? []
+	const docks = splits.map((b) => {
+		let stand
+		let best = BRIDGE_STAND_M
+		for (const st of standsAll) {
+			const d = Math.hypot(b.end[0] - st.pos[0], b.end[1] - st.pos[1])
+			if (d < best) [best, stand] = [d, st]
+		}
+		return { ...b, stand, door: 0, cur: [...b.end], sill: BRIDGE.floor, yaw: undefined }
+	})
+	for (const st of standsAll) {
+		const mine = docks.filter((d) => d.stand === st)
+		const f = [Math.sin((st.hdg * Math.PI) / 180), Math.cos((st.hdg * Math.PI) / 180)]
+		mine.sort((a, b) => b.end[0] * f[0] + b.end[1] * f[1] - (a.end[0] * f[0] + a.end[1] * f[1])).forEach((d, i) => (d.door = i))
+	}
+	let bridgeClock = performance.now()
 	const masts = buildMasts(airport.aprons ?? [])
 	const mastMesh = new THREE.Mesh(masts.geometry, painted)
 	scene.add(mastMesh)
@@ -688,10 +723,46 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// What would be drawn, to a quarter of a pixel; when it is as last time, the last picture stands.
 			const px = (x) => Math.round(x * s * 4)
 			const lit = items.map((it) => lampsOn(it, night))
+			// The jet bridges reach for the door of the aircraft parked on their stand, at a walking pace, and draw back
+			// when it has gone.
+			const tick = performance.now()
+			const dtB = Math.min(1, (tick - bridgeClock) / 1000)
+			bridgeClock = tick
+			for (const d of docks) {
+				let target = d.end
+				let sill = BRIDGE.floor
+				let face
+				// Any aircraft drawn parked there, seen to park or parked by its plan alone.
+				const it = d.stand && items.find((i) => i.serviced && Math.hypot(i.x - d.stand.pos[0], i.y - d.stand.pos[1]) < 15)
+				const sh = it && shapeOf(it.type, it.cat)
+				// A second bridge serves only a widebody's second door; a narrowbody takes one bridge.
+				if (it && (d.door === 0 || sh.wide)) {
+					const doors = AIRFRAMES[it.type]?.doors
+					// The first bridge to the forward door, a second to the next main door.
+					const along = d.door === 0 ? (doors?.[0] ?? 0.13 * sh.L) : (doors?.[1] ?? 0.3 * sh.L)
+					const f = [Math.sin((it.hdg * Math.PI) / 180), Math.cos((it.hdg * Math.PI) / 180)]
+					const left = [-f[1], f[0]]
+					const k = sh.L / 2 - along - sh.noseX
+					const out = sh.R + BRIDGE_STANDOFF_M
+					const c = [it.x + f[0] * k + left[0] * out, it.y + f[1] * k + left[1] * out]
+					if (Math.hypot(c[0] - d.pivot[0], c[1] - d.pivot[1]) < BRIDGE_REACH_M) {
+						target = c
+						sill = sh.zc - (sh.Rz ?? sh.R) * 0.55
+						face = [-left[0], -left[1]]
+					}
+				}
+				const gap = Math.hypot(target[0] - d.cur[0], target[1] - d.cur[1])
+				const move = Math.min(gap, BRIDGE_SPEED * dtB)
+				if (gap > 1e-3) d.cur = [d.cur[0] + ((target[0] - d.cur[0]) / gap) * move, d.cur[1] + ((target[1] - d.cur[1]) / gap) * move]
+				d.sill += Math.max(-BRIDGE_RISE * dtB, Math.min(BRIDGE_RISE * dtB, sill - d.sill))
+				// The cab turns to face the fuselage once it is nearly there; otherwise it looks along the tunnel.
+				d.face = face && gap < 2 ? face : undefined
+			}
+			const bridgeKey = docks.map((d) => `${d.cur[0].toFixed(1)},${d.cur[1].toFixed(1)},${d.sill.toFixed(2)},${d.face ? 1 : 0}`).join(';')
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
-			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving}`
+			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
@@ -760,6 +831,31 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 
 			bridges.mesh.visible = bridges.edge.visible = !bake && s > 0.12
 			bridges.width.value = outlinePx(BRIDGE_M * s) / s
+			arms.width.value = bridges.width.value
+			// Each moving bridge, its parts placed in the world (three.js axes: x east, y up, z south).
+			{
+				const m = new THREE.Matrix4()
+				const t = new THREE.Matrix4()
+				docks.forEach((d, i) => {
+					const u = [d.cur[0] - d.pivot[0], d.cur[1] - d.pivot[1]]
+					const reach = Math.hypot(...u) || 1
+					u[0] /= reach
+					u[1] /= reach
+					const len = Math.max(1, reach - 1.6)
+					const yaw = Math.atan2(u[1], u[0])
+					const rise = d.sill - BRIDGE.floor
+					const P = new THREE.Vector3(d.pivot[0], 0, -d.pivot[1])
+					arms.part(i, 0, m.makeTranslation(P.x, 0, P.z))
+					m.makeTranslation(P.x, 0, P.z).multiply(t.makeRotationY(yaw)).multiply(t.makeTranslation(0, BRIDGE.floor, 0)).multiply(t.makeRotationZ(Math.atan2(rise, len))).multiply(t.makeTranslation(0, -BRIDGE.floor, 0)).multiply(t.makeScale(Math.hypot(len, rise), 1, 1))
+					arms.part(i, 1, m)
+					const cabYaw = d.face ? Math.atan2(d.face[1], d.face[0]) : yaw
+					arms.part(i, 2, m.makeTranslation(d.cur[0], rise, -d.cur[1]).multiply(t.makeRotationY(cabYaw)))
+					const sp = 0.65 * len
+					arms.part(i, 3, m.makeTranslation(d.pivot[0] + u[0] * sp, 0, -(d.pivot[1] + u[1] * sp)).multiply(t.makeRotationY(yaw)))
+				})
+				arms.show(splits.length)
+				arms.mesh.visible = arms.edge.visible = !bake && s > 0.12 && splits.length > 0
+			}
 			edges.visible = !onTiles && s > 0.2
 			mastMesh.visible = !onTiles && s > 0.25
 			lampHeads.visible = night > 0.3
@@ -873,7 +969,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			last = ''
 		},
 
-		stats: () => ({ kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
+		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }
 

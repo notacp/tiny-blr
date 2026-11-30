@@ -908,6 +908,66 @@ export function buildBridges(lines) {
 	return merge(parts)
 }
 
+/** A jet bridge's floor height, walkway width and tunnel height (m): an A320's forward door sill is about 3.4 m up. */
+export const BRIDGE = { floor: 3.6, width: 3.0, height: 2.8 }
+/** The bridge moves from where its last this-many metres begin: the telescoping tunnel, swinging on its rotunda. */
+export const BRIDGE_MOVING_M = 20
+
+/**
+ * Where a bridge's line splits into its fixed walkway and its moving tunnel: the vertex BRIDGE_MOVING_M or so back
+ * from its end (or its start). Returns { fixed: the walkway's points, up to and including the rotunda, pivot, end }.
+ */
+export function splitBridge(line) {
+	let k = line.length - 1
+	let back = 0
+	while (k > 0 && back < BRIDGE_MOVING_M) {
+		back += Math.hypot(line[k][0] - line[k - 1][0], line[k][1] - line[k - 1][1])
+		k--
+	}
+	return { fixed: line.slice(0, k + 1), pivot: line[k], end: line.at(-1) }
+}
+
+/** The fixed walkways of the jet bridges (each line up to its rotunda), in map metres, on legs. */
+export function buildWalkways(lines) {
+	const { floor, width: w, height: hgt } = BRIDGE
+	const parts = []
+	for (const line of lines) {
+		for (let i = 1; i < line.length; i++) {
+			const [a, b] = [line[i - 1], line[i]]
+			if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.5) continue
+			parts.push([beam([a[0], a[1], floor + hgt / 2], [b[0], b[1], floor + hgt / 2], w, hgt), '#c3c9d1'])
+			parts.push([beam([a[0], a[1], floor + hgt + 0.1], [b[0], b[1], floor + hgt + 0.1], w * 0.9, 0.2), '#e4e8ed'])
+			parts.push([beam([b[0], b[1], 0], [b[0], b[1], floor], 0.6, 0.6), '#6f7782'])
+		}
+	}
+	return parts.length ? merge(parts) : undefined
+}
+
+/**
+ * One moving jet bridge, in its own frame (model axes: x along the tunnel, y up, z across), as parts for assemble:
+ * 0 the rotunda at the origin; 1 the tunnel, one metre long from the origin (scaled to its reach); 2 the cab, its
+ * door face towards +x, centred on the origin at floor height; 3 the wheeled support leg, at the origin.
+ */
+export function bridgeUnit() {
+	const { floor, width: w, height: hgt } = BRIDGE
+	const rot = new THREE.CylinderGeometry(2.2, 2.2, hgt + 0.5, 16)
+	rot.translate(0, floor + hgt / 2, 0)
+	const post = new THREE.BoxGeometry(0.9, floor, 0.9).translate(0, floor / 2, 0)
+	const tunnel = new THREE.BoxGeometry(1, hgt, w).translate(0.5, floor + hgt / 2, 0)
+	const roof = new THREE.BoxGeometry(1, 0.2, w * 0.9).translate(0.5, floor + hgt + 0.1, 0)
+	const cab = new THREE.BoxGeometry(3.2, hgt + 0.3, 3.6).translate(0, floor + (hgt + 0.3) / 2, 0)
+	const hood = new THREE.BoxGeometry(0.6, hgt, 3.2).translate(1.9, floor + hgt / 2, 0)
+	const leg = new THREE.BoxGeometry(0.5, floor, 0.5).translate(0, floor / 2, 0)
+	const axle = new THREE.BoxGeometry(0.4, 0.3, 2.4).translate(0, 0.45, 0)
+	const tyres = [-1, 1].map((side) => new THREE.CylinderGeometry(0.42, 0.42, 0.32, 12).rotateX(Math.PI / 2).translate(0, 0.42, side * 1.1))
+	return [
+		[merge([[rot, '#b7bec7'], [post, '#6f7782']]), 0],
+		[merge([[tunnel, '#c3c9d1'], [roof, '#e4e8ed']]), 1],
+		[merge([[cab, '#b9c0c9'], [hood, '#2c333c']]), 2],
+		[merge([[leg, '#6f7782'], [axle, '#5b626c'], ...tyres.map((t) => [t, COLOURS.tyre])]), 3],
+	]
+}
+
 /** Every building as a solid, in map metres, for hiding what stands behind it. */
 export function buildBlocks(buildings) {
 	const parts = []

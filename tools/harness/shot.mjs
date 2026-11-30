@@ -1,6 +1,7 @@
 // Screenshots the page served by serve.mjs, after framing a view. Needs Playwright: npm i -D playwright, then
 // npx playwright install chromium.
 // usage: node tools/harness/shot.mjs out.png [--query "?night=1"] [--at x,y,scale] [--follow ID,scale] [--size 1400x900]
+//        [--wait ms]: how long to let the page run before the picture (default 2500), e.g. for jet bridges to dock
 // Set CHROME to a browser's path to use it instead of Playwright's own.
 // --at frames map metres x (east), y (north) at `scale` CSS px per metre; --follow centres an aircraft by its id.
 // Prints the page's errors and the 3D layer's stats. Uses software WebGL, so it works without a GPU.
@@ -43,7 +44,7 @@ const result = await page.evaluate(async (frame) => {
 }, frame)
 // Every model on screen built (they are built a few milliseconds a frame), then a moment to settle.
 await page.waitForFunction(() => !window.tiny.models || window.tiny.models.stats().building === 0, null, { timeout: 60_000 })
-await page.waitForTimeout(2500)
+await page.waitForTimeout(+opt('wait', 2500))
 // A followed aircraft has moved on while the page settled: centre it again just before the picture.
 if (frame?.[0] === 'follow')
 	await page.evaluate(([id, s]) => {
