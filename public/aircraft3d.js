@@ -9,12 +9,27 @@
 // z up) and turned into the model frame by `B`.
 import * as THREE from './vendor/three.min.js'
 import { dims, DIMS, QUADS, PROPS, WINGLETS } from './shared/types.js'
+import { AIRFRAMES } from './shared/airframes.js'
 
 const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900'])
 const WIDEBODY = (S) => S > 44
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+const D = Math.PI / 180
+/** A swept wing's leading edge is swept about this much more than its quarter-chord line, in degrees. */
+const LE_OVER_QUARTER_DEG = 3
+/** How far a wingtip device leans outboard for each metre it rises, by kind. */
+const CANT = { sharklet: 0.12, blended: 0.15, curved: 0.2, canted: 0.45, split: 0.1 }
 /** A body-frame point (x forward, y left, z up) in the model frame. */
 const B = (x, y, z) => [x, z, -y]
+
+/** Where the planning documents give no nacelle length: this many diameters long. */
+const NACELLE_LENGTH_PER_D = 1.5
+/** An intake sits about this share of its nacelle's length ahead of the wing (A320neo 0.93, A350 0.97, from the drawings). */
+const INTAKE_AHEAD_PER_LEN = 0.95
+/** The fan cowl's share of a jet nacelle's length; the core cowl is the rest. */
+const FAN_COWL_SHARE = 0.62
+/** Main wheel axles on a bogie are this many tyre radii apart. */
+const AXLE_SPACING_TYRES = 2.2
 
 const COLOURS = { wing: '#d6dbe2', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
 
@@ -385,8 +400,8 @@ const liveryCache = new Map()
  * The fuselage's paint, as a texture wrapped round it: u runs from tail to nose, v round from the top (0) by the left
  * side (¼), the belly (½) and the right side (¾). Colours and the airline's name only; no airline's logo is drawn.
  */
-function liveryTexture(paint, L, R, fin) {
-	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}`
+function liveryTexture(paint, L, R, fin, cockpit) {
+	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}|${cockpit}`
 	if (liveryCache.has(key)) return liveryCache.get(key)
 	const W = 2048
 	/** The fuselage's band, in canvas pixels tall. */
@@ -440,7 +455,8 @@ function liveryTexture(paint, L, R, fin) {
 	// Flight deck windows near the nose.
 	g.fillStyle = '#1f2833'
 	for (const side of [-1, 1]) {
-		const x = L / 2 - 1.15 * R
+		// Measured where known: the windscreen's front is `cockpit` back from the nose.
+		const x = cockpit !== undefined ? L / 2 - cockpit - 0.75 : L / 2 - 1.15 * R
 		const y = vy(side < 0 ? 0.13 : 0.83)
 		g.beginPath()
 		g.moveTo(ux(x - 0.9), y)
@@ -487,15 +503,26 @@ function liveryTexture(paint, L, R, fin) {
  * are, and which kind of aircraft it is.
  */
 export function shapeOf(type, cat) {
-	const [S, L] = dims(type, cat)
+	// Measured where the type is in the table, by class proportions where it is not or a figure is missing.
+	const a = AIRFRAMES[type] ?? {}
+	const [S, L] = a.S ? [a.S, a.L] : dims(type, cat)
 	const prop = PROPS.has(type)
 	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !DIMS[type])
 	const wide = WIDEBODY(S)
-	const R = clamp(L * (wide ? 0.05 : 0.052), 0.75, 3.2)
-	const zc = R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
-	const noseX = L / 2 - (prop ? 0.1 : 0.12) * L
-	const mainX = noseX - (prop ? 0.4 : wide ? 0.38 : 0.34) * L
-	return { S, L, R, zc, prop, rear, wide, quad: QUADS.has(type), winglet: WINGLETS.has(type), noseX, mainX }
+	const R = a.W ? a.W / 2 : clamp(L * (wide ? 0.05 : 0.052), 0.75, 3.2)
+	const Rz = a.Hf ? a.Hf / 2 : R * 1.04
+	// The fuselage's middle: the fin's top less the fin less half the fuselage, where the drawings give them.
+	const zc = a.H && a.fin ? a.H - a.fin - Rz : R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
+	const noseX = L / 2 - (a.noseGear ?? (prop ? 0.1 : 0.12) * L)
+	const mainX = noseX - (a.base ?? (prop ? 0.4 : wide ? 0.38 : 0.34) * L)
+	const sweep = a.sweep !== undefined ? Math.tan((a.sweep + (prop ? 0 : LE_OVER_QUARTER_DEG)) * D) : prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
+	const tip = a.tip ?? { kind: WINGLETS.has(type) ? 'blended' : 'none' }
+	return {
+		S, L, R, Rz, zc, prop, rear, wide, quad: QUADS.has(type), tip, noseX, mainX, sweep,
+		track: a.track ? a.track / 2 : (prop ? 0.085 : wide ? 0.09 : 0.105) * S,
+		wheels: a.wheels ?? (wide ? 4 : 2),
+		bodyGear: a.body, engines: a.engines, wingRoot: a.wingRoot, finTop: a.H, tailSpan: a.tail, cockpit: a.cockpit, propD: a.prop?.d, doors: a.doors,
+	}
 }
 
 /**
@@ -504,7 +531,7 @@ export function shapeOf(type, cat) {
  */
 export function buildAircraft(type, cat, paint) {
 	const s = shapeOf(type, cat)
-	const { S, L, R, zc, prop, rear, wide } = s
+	const { S, L, R, Rz, zc, prop, rear, wide } = s
 	const h = L / 2
 	const sw = S / 2
 
@@ -514,51 +541,79 @@ export function buildAircraft(type, cat, paint) {
 	const st = []
 	for (let i = 0; i <= 10; i++) {
 		const t = i / 10
-		st.push({ x: h - nl * (1 - Math.cos((t * Math.PI) / 2)), r: R * Math.sin((t * Math.PI) / 2) ** 0.62, dz: -0.22 * R * (1 - t) ** 1.5 })
+		st.push({ x: h - nl * (1 - Math.cos((t * Math.PI) / 2)), r: R * Math.sin((t * Math.PI) / 2) ** 0.62, dz: -0.22 * Rz * (1 - t) ** 1.5 })
 	}
 	st[0].x = h
 	for (const f of [0.35, 0.7]) st.push({ x: h - nl - (L - nl - tl) * f, r: R, dz: 0 })
 	for (let i = 0; i <= 10; i++) {
 		const t = i / 10
 		const r = R * (1 - 0.84 * t ** 1.35)
-		st.push({ x: -h + tl * (1 - t), r, dz: (R - r) * 0.92 })
+		st.push({ x: -h + tl * (1 - t), r, dz: (R - r) * 0.92 * (Rz / R) })
 	}
 	const N = 28
-	const fus = loft(st.map(({ x, r, dz }) => ring(x, 0, zc + dz, Math.max(r, 0.02), Math.max(r * 1.04, 0.02), N)), {
+	const fus = loft(st.map(({ x, r, dz }) => ring(x, 0, zc + dz, Math.max(r, 0.02), Math.max((r * Rz) / R, 0.02), N)), {
 		uv: (i, v) => [(st[i].x + h) / L, v * FUS_V],
 	})
 
 	// Wings: low on a jet, high on a turboprop, swept and tapered, with a little dihedral.
-	const sweep = prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
+	const { sweep } = s
 	const cr = (prop ? 0.105 : wide ? 0.2 : 0.21) * L
 	const ct = (prop ? 0.055 : wide ? 0.045 : 0.05) * L
-	const xr = prop ? 0.06 * L : rear ? 0.0 : 0.13 * L
-	const wz = prop ? zc + R * 0.92 : zc - R * 0.62
+	// Engines: measured where known, else by class: radius er, length el.
+	const er = prop ? 0.03 * L : wide ? 0.034 * L : 0.029 * L
+	const el = prop ? 0.2 * L : 0.115 * L
+	const engines = (s.engines ?? []).map((e) => {
+		const d = e.d ?? 2 * er
+		const len = e.len ?? (prop ? el : NACELLE_LENGTH_PER_D * d)
+		return { ...e, r: d / 2, len }
+	})
+	// The wing's root leading edge (body x): measured, or found from the first engine's intake (an intake sits about
+	// its nacelle's length ahead of the wing), or by class.
+	const first = engines[0]
+	const xr =
+		s.wingRoot !== undefined ? h - s.wingRoot
+		: first?.lip !== undefined ? h - first.lip - (first.ahead ?? INTAKE_AHEAD_PER_LEN * first.len) + sweep * (first.y - R)
+		: prop ? 0.06 * L : rear ? 0.0 : 0.13 * L
+	const wz = prop ? zc + Rz * 0.92 : zc - Rz * 0.62
 	const dihedral = prop ? 0.01 : 0.085
-	const wingTip = { x: xr - sweep * (sw - R), y: sw, z: wz + dihedral * (sw - R), c: ct }
+	// A raked tip is a second, more swept panel over the last tenth of the span.
+	const raked = s.tip.kind === 'raked'
+	const ys = raked ? R + (sw - R) * 0.9 : sw
+	const wingTip = { x: xr - sweep * (ys - R), y: ys, z: wz + dihedral * (ys - R), c: raked ? ct * 1.3 : ct }
 	const wingL = surface({ x: xr, y: R * 0.6, z: wz, c: cr }, wingTip, prop ? 0.14 : 0.12)
 	const parts = [[wingL, COLOURS.wing], [mirrored(wingL), COLOURS.wing]]
+	const outer = raked ? { x: wingTip.x - (sw - ys) * (sweep + 0.6), y: sw, z: wz + dihedral * (sw - R), c: ct * 0.35 } : wingTip
+	if (raked) {
+		const rk = surface(wingTip, outer, 0.1)
+		parts.push([rk, COLOURS.wing], [mirrored(rk), COLOURS.wing])
+	}
 
-	// Winglets
-	if (s.winglet) {
-		const tip = wingTip
-		const up = 0.075 * S
-		const wl = loft([
-			[[tip.x - 0.1 * ct, tip.y, tip.z], [tip.x - 0.55 * ct, tip.y + 0.04, tip.z], [tip.x - ct, tip.y, tip.z], [tip.x - 0.55 * ct, tip.y - 0.04, tip.z]],
-			[[tip.x - 0.7 * ct, tip.y + 0.08 * up, tip.z + up], [tip.x - 0.85 * ct, tip.y + 0.08 * up + 0.03, tip.z + up], [tip.x - 1.05 * ct, tip.y + 0.08 * up, tip.z + up], [tip.x - 0.85 * ct, tip.y + 0.08 * up - 0.03, tip.z + up]],
+	// Wingtip devices: a blade rising from the tip, leaning out by its kind; the 737 MAX's has a second blade below.
+	const blade = (up, lean) => {
+		const tip = outer
+		const c = tip.c
+		const top = { x: tip.x - 0.75 * c, y: tip.y + lean * Math.abs(up), z: tip.z + up }
+		return loft([
+			[[tip.x - 0.1 * c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y + 0.04, tip.z], [tip.x - c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y - 0.04, tip.z]],
+			[[top.x + 0.05 * c, top.y, top.z], [top.x - 0.1 * c, top.y + 0.03, top.z], [top.x - 0.3 * c, top.y, top.z], [top.x - 0.1 * c, top.y - 0.03, top.z]],
 		])
-		parts.push([wl, paint.tail], [mirrored(wl), paint.tail])
+	}
+	if (!['none', 'raked'].includes(s.tip.kind)) {
+		const up = s.tip.h ?? 0.075 * S
+		const lean = CANT[s.tip.kind] ?? 0.15
+		const blades = s.tip.kind === 'split' ? [blade(up * 0.72, lean), blade(-up * 0.28, lean)] : [blade(up, lean)]
+		for (const wl of blades) parts.push([wl, paint.tail], [mirrored(wl), paint.tail])
 	}
 
 	// Tailplane and fin. A turboprop's and a rear-engined jet's tailplane sits on top of the fin.
 	const ttail = prop || rear
-	const finRoot = { x: -h + (prop ? 0.24 : 0.22) * L, z: zc + R * 0.7, c: (prop ? 0.17 : 0.19) * L }
-	const finH = (prop ? 0.21 : wide ? 0.15 : 0.165) * L
+	const finRoot = { x: -h + (prop ? 0.24 : 0.22) * L, z: zc + Rz * 0.7, c: (prop ? 0.17 : 0.19) * L }
+	const finH = s.finTop ? s.finTop - finRoot.z : (prop ? 0.21 : wide ? 0.15 : 0.165) * L
 	const finTip = { x: finRoot.x - (prop ? 0.55 : 0.85) * finH, z: finRoot.z + finH, c: (prop ? 0.1 : 0.075) * L }
 	// The fin takes its paint from the livery texture, so that it can carry the airline's mark.
 	const finShape = { root: finRoot, tip: finTip, x0: Math.min(finRoot.x - finRoot.c, finTip.x - finTip.c), x1: Math.max(finRoot.x, finTip.x), z0: finRoot.z, z1: finTip.z }
 	const finGeometry = finUV(fin(finRoot, finTip, 0.11), finShape)
-	const hs = (prop ? 0.31 : rear ? 0.33 : wide ? 0.34 : 0.36) * S * 0.5
+	const hs = s.tailSpan ? s.tailSpan / 2 : (prop ? 0.31 : rear ? 0.33 : wide ? 0.34 : 0.36) * S * 0.5
 	const tpRoot = ttail ? { x: finTip.x + 0.01 * L, y: 0.2, z: finTip.z - 0.2, c: finTip.c * 1.1 } : { x: -h + 0.19 * L, y: R * 0.35, z: zc + R * 0.15, c: 0.105 * L }
 	const tpTip = { x: tpRoot.x - (prop ? 0.1 : 0.6) * hs, y: hs, z: tpRoot.z + (ttail ? 0 : 0.06 * hs), c: tpRoot.c * 0.42 }
 	const tp = surface(tpRoot, tpTip, 0.1)
@@ -567,19 +622,23 @@ export function buildAircraft(type, cat, paint) {
 	// Engines
 	const lights = []
 	const props = []
-	const er = prop ? 0.03 * L : wide ? 0.034 * L : 0.029 * L
-	const el = prop ? 0.2 * L : 0.115 * L
 	const nacelle = (x0, y, z, len, r) => {
 		// x0 is the intake lip; the nacelle runs back from it.
-		const g = lathe([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [x0 - 0.12 * len, r], [x0 - 0.45 * len, r * 0.97], [x0 - 0.85 * len, r * 0.72], [x0 - len, r * 0.5]], y, z, 18)
-		parts.push([g, paint.engine ?? '#c9d0d9'])
-		if (!prop) {
-			// The fan behind its intake, and the cone of its spinner.
-			const disc = loft([ring(x0 - 0.06, y, z, r * 0.84, r * 0.84, 18), ring(x0 - 0.08, y, z, 0.01, 0.01, 18)], { caps: false })
-			parts.push([disc, COLOURS.fan])
-			parts.push([lathe([[x0 + 0.1, 0.02], [x0 - 0.1, r * 0.25], [x0 - 0.2, r * 0.27]], y, z, 10), COLOURS.spinner])
-			parts.push([lathe([[x0 - len + 0.05, r * 0.45], [x0 - len - 0.25 * r, r * 0.3], [x0 - len - 0.6 * r, 0.05]], y, z, 12), COLOURS.metal])
+		if (prop) {
+			const g = lathe([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [x0 - 0.12 * len, r], [x0 - 0.45 * len, r * 0.97], [x0 - 0.85 * len, r * 0.72], [x0 - len, r * 0.5]], y, z, 18)
+			parts.push([g, paint.engine ?? '#c9d0d9'])
+			return g
 		}
+		// A jet: the fan cowl in the airline's engine colour, ending in a lip at its fan nozzle; the bare core cowl
+		// behind it, narrower; the exhaust cone; the fan and spinner in the intake.
+		const fan = FAN_COWL_SHARE * len
+		const g = lathe([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [x0 - 0.12 * len, r], [x0 - 0.7 * fan, r * 0.98], [x0 - fan, r * 0.84], [x0 - fan - 0.02, r * 0.6]], y, z, 18)
+		parts.push([g, paint.engine ?? '#c9d0d9'])
+		parts.push([lathe([[x0 - fan + 0.05, r * 0.6], [x0 - fan - 0.3 * (len - fan), r * 0.56], [x0 - len, r * 0.42]], y, z, 14), COLOURS.metal])
+		parts.push([lathe([[x0 - len + 0.05, r * 0.4], [x0 - len - 0.25 * r, r * 0.28], [x0 - len - 0.6 * r, 0.05]], y, z, 12), COLOURS.dark])
+		const disc = loft([ring(x0 - 0.06, y, z, r * 0.84, r * 0.84, 18), ring(x0 - 0.08, y, z, 0.01, 0.01, 18)], { caps: false })
+		parts.push([disc, COLOURS.fan])
+		parts.push([lathe([[x0 + 0.1, 0.02], [x0 - 0.1, r * 0.25], [x0 - 0.2, r * 0.27]], y, z, 10), COLOURS.spinner])
 		return g
 	}
 	if (rear) {
@@ -589,23 +648,25 @@ export function buildAircraft(type, cat, paint) {
 			parts.push([beam([-h + 0.3 * L, side * R * 0.6, zc + R * 0.25], [-h + 0.3 * L, y, zc + R * 0.25], 0.5, er * 0.5), paint.engine ?? '#c9d0d9'])
 		}
 	} else {
-		const fracs = s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]
-		for (const f of fracs)
+		// Measured engines where known; by class, at shares of the half span, where not.
+		const fitted = engines.length ? engines : (s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]).map((f) => ({ y: R + f * (sw - R), r: er, len: el }))
+		for (const e of fitted)
 			for (const side of [1, -1]) {
-				const y = side * (R + f * (sw - R))
-				const lex = xr - sweep * (y * side - R)
-				const zw = wz + dihedral * (y * side - R)
+				const y = side * e.y
+				const lex = xr - sweep * (e.y - R)
+				const zw = wz + dihedral * (e.y - R)
 				if (prop) {
 					const x0 = lex + 0.07 * L
-					nacelle(x0, y, zw - er * 0.2, el, er)
+					nacelle(x0, y, zw - e.r * 0.2, e.len, e.r)
 					// The propeller: spinner and blades, and the disc its blades sweep when turning.
-					parts.push([lathe([[x0 + 0.06 * L, 0.02], [x0 + 0.03 * L, er * 0.5], [x0, er * 0.6]], y, zw - er * 0.2, 12), COLOURS.spinner])
-					props.push({ x: x0 + 0.03 * L, y, z: zw - er * 0.2, r: 0.072 * L })
+					parts.push([lathe([[x0 + 0.06 * L, 0.02], [x0 + 0.03 * L, e.r * 0.5], [x0, e.r * 0.6]], y, zw - e.r * 0.2, 12), COLOURS.spinner])
+					props.push({ x: x0 + 0.03 * L, y, z: zw - e.r * 0.2, r: (s.propD ?? 0.144 * L) / 2 })
 				} else {
-					const x0 = lex + (wide ? 0.08 : 0.07) * L
-					const z = zw - er * 1.25
-					nacelle(x0, y, z, el, er)
-					parts.push([beam([x0 - 0.35 * el, y, z + er * 0.7], [lex - 0.25 * cr, y, zw + 0.05], er * 0.35, er * 0.6), COLOURS.wing])
+					const x0 = e.lip !== undefined ? h - e.lip : lex + (wide ? 0.08 : 0.07) * L
+					const z = e.clear !== undefined ? e.clear + e.r : zw - e.r * 1.25
+					nacelle(x0, y, z, e.len, e.r)
+					// The pylon, from the top of the nacelle back up into the wing.
+					parts.push([beam([x0 - 0.35 * e.len, y, z + e.r * 0.7], [lex - 0.25 * cr, y, zw + 0.05], e.r * 0.35, e.r * 0.6), COLOURS.wing])
 				}
 			}
 	}
@@ -627,21 +688,26 @@ export function buildAircraft(type, cat, paint) {
 	// Landing gear, kept apart so that it can be raised: struts, and the wheels on them.
 	const tyre = clamp(L * 0.017, 0.35, 0.68)
 	const gearParts = []
-	const belly = zc - R * 0.75
+	const belly = zc - Rz * 0.75
 	gearParts.push([beam([s.noseX, 0, belly], [s.noseX, 0, tyre], 0.22, 0.22), COLOURS.metal])
 	for (const side of [1, -1]) gearParts.push([wheel(s.noseX, side * tyre * 0.55, tyre, tyre * 0.82, tyre * 0.7), COLOURS.tyre])
-	const track = (prop ? 0.085 : wide ? 0.09 : 0.105) * S
-	for (const side of [1, -1]) {
-		const y = side * track
-		const top = prop ? zc - R * 0.6 : wz - 0.2
-		gearParts.push([beam([s.mainX, y, top], [s.mainX, y, tyre], 0.3, 0.3), COLOURS.metal])
-		const axles = wide ? [0.8, -0.8] : [0]
-		for (const dx of axles)
-			for (const dy of [0.5, -0.5]) gearParts.push([wheel(s.mainX + dx * tyre * 1.4, y + dy * tyre * 1.25, tyre, tyre, tyre * 0.75), COLOURS.tyre])
-		if (prop) gearParts.push([lathe([[s.mainX + 1.6, 0.1], [s.mainX + 1.0, 0.6], [s.mainX - 1.2, 0.6], [s.mainX - 2, 0.1]], side * (R * 0.85), zc - R * 0.6, 10), COLOURS.wing])
-	}
+	// Main legs: two, or on a 747 two under the wings and two under the body, the wheelbase running to between them.
+	const legs = s.bodyGear
+		? [{ x: s.mainX + s.bodyGear.back / 2, y: s.track, top: wz - 0.2 }, { x: s.mainX - s.bodyGear.back / 2, y: s.bodyGear.track / 2, top: belly }]
+		: [{ x: s.mainX, y: s.track, top: prop ? zc - R * 0.6 : wz - 0.2 }]
+	const axles = s.wheels / 2
+	for (const leg of legs)
+		for (const side of [1, -1]) {
+			const y = side * leg.y
+			gearParts.push([beam([leg.x, y, leg.top], [leg.x, y, tyre], 0.3, 0.3), COLOURS.metal])
+			for (let i = 0; i < axles; i++) {
+				const dx = (i - (axles - 1) / 2) * AXLE_SPACING_TYRES * tyre
+				for (const dy of [0.5, -0.5]) gearParts.push([wheel(leg.x + dx, y + dy * tyre * 1.25, tyre, tyre, tyre * 0.75), COLOURS.tyre])
+			}
+			if (prop) gearParts.push([lathe([[leg.x + 1.6, 0.1], [leg.x + 1.0, 0.6], [leg.x - 1.2, 0.6], [leg.x - 2, 0.1]], side * (R * 0.85), zc - R * 0.6, 10), COLOURS.wing])
+		}
 
-	return { shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R, finShape), props, lights }
+	return { shape: s, fuselage: fus, fin: finGeometry, body: merge(parts), gear: merge(gearParts), livery: liveryTexture(paint, L, R, finShape, s.cockpit), props, lights }
 }
 
 /** Blades of a propeller of radius r, and the disc they sweep, as geometries centred on its hub, facing forward. */

@@ -1,6 +1,7 @@
 // Draws an aircraft as a small solid model: every part is a shape at its own height, built from the type's span and
 // length, tilted with the aircraft's pitch and bank, and put through the same camera as the map. No pictures are used.
 import { dims, DIMS, QUADS, PROPS, WINGLETS } from './shared/types.js'
+import { AIRFRAMES } from './shared/airframes.js'
 
 const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900'])
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
@@ -80,8 +81,9 @@ const mix = (hex, to, k) => {
 }
 const NIGHT = [22, 30, 58]
 
-/** Wheelbase of a type, in metres: how far the main wheels trail the nose wheel. */
+/** Wheelbase of a type, in metres: how far the main wheels trail the nose wheel. Measured where the type is known. */
 export const wheelbase = (type, cat) => {
+	if (AIRFRAMES[type]?.base) return AIRFRAMES[type].base
 	const s = shapeOf(type, cat)
 	return s.noseX - s.mainX
 }
