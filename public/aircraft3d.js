@@ -132,6 +132,94 @@ function merge(parts) {
 	return g
 }
 
+/** How far an outline normal may reach, as a share of the outline's width: it keeps thin sharp edges from spiking. */
+const OUTLINE_REACH = 2.5
+
+/**
+ * The direction each vertex of `g` is pushed out to draw the outline. Where faces meet at a hard edge (a box's corner,
+ * a cylinder's rim) the vertices there are split, each with its own face's normal, and pushing them apart would crack
+ * the outline open. Instead every vertex at one place takes the average of their normals, lengthened so that each face
+ * still moves out by the full width (a box's corner moves along its diagonal by √3).
+ */
+function outlineNormals(g) {
+	const p = g.getAttribute('position')
+	const n = g.getAttribute('normal')
+	const sums = new Map()
+	const keyAt = (i) => `${Math.round(p.getX(i) * 1000)},${Math.round(p.getY(i) * 1000)},${Math.round(p.getZ(i) * 1000)}` // to the millimetre
+	for (let i = 0; i < p.count; i++) {
+		const k = keyAt(i)
+		const s = sums.get(k) ?? { x: 0, y: 0, z: 0, n: 0, seen: new Set() }
+		// A direction counts once, however many vertices at this place share it.
+		const d = `${Math.round(n.getX(i) * 100)},${Math.round(n.getY(i) * 100)},${Math.round(n.getZ(i) * 100)}`
+		if (!s.seen.has(d)) {
+			s.seen.add(d)
+			s.x += n.getX(i)
+			s.y += n.getY(i)
+			s.z += n.getZ(i)
+			s.n++
+		}
+		sums.set(k, s)
+	}
+	const out = new Float32Array(p.count * 3)
+	for (let i = 0; i < p.count; i++) {
+		const s = sums.get(keyAt(i))
+		const a = [s.x / s.n, s.y / s.n, s.z / s.n]
+		const l2 = a[0] ** 2 + a[1] ** 2 + a[2] ** 2
+		// a / |a|² moves each face out by one width; capped where faces nearly face apart.
+		const k = l2 > 1e-6 ? Math.min(1 / l2, OUTLINE_REACH / Math.sqrt(l2)) : 0
+		out.set([a[0] * k, a[1] * k, a[2] * k], i * 3)
+	}
+	return out
+}
+
+/**
+ * One geometry from a model's parts, for drawing all of them in one call: `parts` is [[geometry, part, colour?], …].
+ * Each vertex keeps its part's number (`part`), so the shader can move that part on its own, and its outline normal.
+ * A part without vertex colours takes `colour`, or white (the fuselage, whose paint is its livery texture).
+ */
+export function assemble(parts) {
+	const pos = []
+	const nor = []
+	const col = []
+	const uvs = []
+	const ids = []
+	const onr = []
+	const idx = []
+	const c = new THREE.Color()
+	for (const [g, part, colour] of parts) {
+		if (!g) continue
+		const base = pos.length / 3
+		const p = g.getAttribute('position')
+		const n = g.getAttribute('normal')
+		const u = g.getAttribute('uv')
+		const vc = g.getAttribute('color')
+		c.setStyle(colour ?? '#ffffff')
+		const o = outlineNormals(g)
+		for (let i = 0; i < p.count; i++) {
+			pos.push(p.getX(i), p.getY(i), p.getZ(i))
+			nor.push(n.getX(i), n.getY(i), n.getZ(i))
+			if (vc) col.push(vc.getX(i), vc.getY(i), vc.getZ(i))
+			else col.push(c.r, c.g, c.b)
+			uvs.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0)
+			ids.push(part)
+		}
+		for (const v of o) onr.push(v)
+		const index = g.getIndex()
+		if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i))
+		else for (let i = 0; i < p.count; i++) idx.push(base + i)
+	}
+	const g = new THREE.BufferGeometry()
+	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+	g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+	g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+	g.setAttribute('part', new THREE.Float32BufferAttribute(ids, 1))
+	g.setAttribute('outlineNormal', new THREE.Float32BufferAttribute(onr, 3))
+	g.setIndex(idx)
+	g.computeBoundingSphere()
+	return g
+}
+
 /** A ring of `n` points around an axis along body x, at `x`, centred on (y, z), `ry` wide and `rz` tall. */
 const ring = (x, y, z, ry, rz, n) => Array.from({ length: n }, (_, j) => {
 	const a = (j / n) * Math.PI * 2
@@ -492,7 +580,8 @@ export function buildBridges(lines) {
 			parts.push([wheel(back[0] + n[0] * side, back[1] + n[1] * side, 0.4, 0.4, 0.3), COLOURS.tyre])
 		}
 		const first = line[0]
-		const rot = new THREE.CylinderGeometry(2.2, 2.2, hgt + 0.4, 16)
+		// A little taller than the walkway's roof strip (top at hgt + 0.2 m), so their tops do not fight for the same depth.
+		const rot = new THREE.CylinderGeometry(2.2, 2.2, hgt + 0.5, 16)
 		rot.applyMatrix4(new THREE.Matrix4().makeTranslation(...B(first[0], first[1], floor + hgt / 2)))
 		parts.push([rot, '#b7bec7'])
 		parts.push([beam([first[0], first[1], 0], [first[0], first[1], floor], 0.9, 0.9), '#6f7782'])

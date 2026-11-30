@@ -53,6 +53,11 @@ let baseDrawn
 let baseDue = 0
 let viewChangedAt = 0
 let fly
+/** With `?fps=1`, a corner meter: frames a second, and the 3D layer's draw calls and redraws a second. */
+const meter = params.get('fps') === '1' && document.body.appendChild(Object.assign(document.createElement('div'), { style: 'position:fixed;right:8px;bottom:8px;font:12px ui-monospace,monospace;background:#000a;color:#fff;padding:3px 7px;border-radius:6px;z-index:9' }))
+let meterFrom = 0
+let meterFrames = 0
+let meterRenders = 0
 
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })
@@ -198,6 +203,16 @@ const phaseAt = (ac, t) => {
 function frame(ts) {
 	const dt = Math.min(3, (ts - (frame.last ?? ts)) / 1000)
 	frame.last = ts
+	if (meter) {
+		meterFrames++
+		if (ts - meterFrom >= 1000) {
+			const st = models?.stats()
+			meter.textContent = `${Math.round((meterFrames * 1000) / (ts - meterFrom))} fps${st ? ` · ${st.calls} calls · ${st.renders - meterRenders} 3D/s` : ''}`
+			meterRenders = st?.renders ?? 0
+			meterFrom = ts
+			meterFrames = 0
+		}
+	}
 	if (fly) {
 		const k = Math.min(1, (ts - fly.t0) / 700)
 		const e = 1 - (1 - k) ** 3
@@ -451,7 +466,7 @@ function renderCard() {
 	const f = ac.flight
 	const ms = f?.ms ?? {}
 	const steps = []
-	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${name}</span><b>${hm(t)}</b></li>`)
+	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${esc(name)}</span><b>${hm(t)}</b></li>`)
 	const seen = ac.seen ?? {}
 	const rt = ac.route
 	const arriving = f ? f.kind === 'arr' : ac.role === 'arr'

@@ -4,26 +4,131 @@
 // both move it up the screen by the same amount. An orthographic camera tilted 45° down makes exactly that picture,
 // so the models line up with the painted map to the pixel, and the depth buffer can hide them behind the buildings.
 //
-// Each model is drawn in three passes, as a toy on a table would look: a shadow cast on the ground away from the sun,
+// Each model is drawn in three passes, as a toy on a table would look: a soft shadow on the ground away from the sun,
 // a dark outline (the model drawn again inside out and a little swollen), and the model itself, lit in three flat
-// tones. The buildings go into the depth buffer only, first, so that whatever stands behind one is hidden by it.
+// tones.
+//
+// Every aircraft of one kind (type and livery) is drawn together, in one call per pass. A kind's parts (fuselage,
+// wings and engines, gear, propellers, tug, the vans round it on its stand) are one geometry, each vertex marked with
+// its part. Each aircraft's matrices for its parts are rows of a float texture, read in the shader, so a part moves,
+// folds up or vanishes (a zero matrix) at no extra cost.
+//
+// Shadows are drawn first, into a picture of their own: every caster flattened onto the ground along the sun's rays,
+// each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
+// blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, propeller, shapeOf } from './aircraft3d.js'
+import { assemble, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, carsFor, carShape, propeller, shapeOf } from './aircraft3d.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
-/** The outline's width in CSS pixels. */
+/** The outline's width in CSS pixels, at most. */
 const OUTLINE_PX = 1.1
+const INK = '#1c2432'
+const SHADOW_COLOUR = '#0e1624'
+/** How soft a shadow's edge is: metres of blur, held between these CSS pixel widths. */
+const SHADOW_BLUR_M = 0.3
+const SHADOW_BLUR_PX = [1, 4]
+/** Milliseconds a frame may spend building new models (HANDOFF §7.3); the rest wait for the next frame. */
+const BUILD_MS = 4
+/** Layouts of the vans round a parked aircraft; each aircraft takes one, by its id. */
+const CREWS = 5
 
-const OUTLINE_VERTEX = `
+/** The parts of an aircraft model, each moved by its own matrix. Crew layouts take the numbers from `crew` up. */
+const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5 }
+const PARTS = PART.crew + CREWS
+/** Texels per aircraft in the part texture: four for each part's matrix, then one of its own values. */
+const ROW = PARTS * 4 + 1
+
+/**
+ * The outline's width in CSS pixels for a model `lengthPx` CSS pixels long on screen. A full-width line round a model a
+ * few pixels long would swallow it, so small models get thinner lines.
+ */
+function outlinePx(lengthPx) {
+	// TODO(owner): how the line thins with size. See the note in the session; returns the old fixed width for now.
+	return OUTLINE_PX
+}
+
+/** Reads a vertex's part matrix, and the aircraft's own values, from the part texture. */
+const PARTS_VERTEX = `
+uniform sampler2D uParts;
+attribute float part;
+mat4 partMatrix() {
+	int x = int(part + 0.5) * 4;
+	int y = gl_InstanceID;
+	return mat4(texelFetch(uParts, ivec2(x, y), 0), texelFetch(uParts, ivec2(x + 1, y), 0), texelFetch(uParts, ivec2(x + 2, y), 0), texelFetch(uParts, ivec2(x + 3, y), 0));
+}
+vec4 ownValues() { return texelFetch(uParts, ivec2(${ROW - 1}, gl_InstanceID), 0); }
+`
+
+// The outline: pushed out along its outline normal by a width in metres, in the world, so the instance's scale and
+// the part's own scale do not thin it.
+const OUTLINE_VERTEX = `${PARTS_VERTEX}
+attribute vec3 outlineNormal;
 uniform float uWidth;
 void main() {
-	vec3 p = position + normalize(normal) * uWidth;
-	gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+	mat4 m = modelMatrix * instanceMatrix * partMatrix();
+	vec4 w = m * vec4(position, 1.0);
+	vec3 n = mat3(m) * outlineNormal;
+	float l = length(n);
+	if (l > 1e-6) w.xyz += n / l * length(outlineNormal) * uWidth;
+	gl_Position = projectionMatrix * viewMatrix * w;
 }`
 const OUTLINE_FRAGMENT = `
 uniform vec3 uColour;
 void main() { gl_FragColor = vec4(uColour, 1.0); }`
+
+// The shadow: the model flattened onto the ground along the light (uLight is the ground shift east and south per metre
+// of height), writing how dark this aircraft's shadow is.
+const SHADOW_VERTEX = `${PARTS_VERTEX}
+uniform vec2 uLight;
+varying float vDark;
+void main() {
+	vec4 w = modelMatrix * instanceMatrix * partMatrix() * vec4(position, 1.0);
+	w.xz -= w.y * uLight;
+	w.y = 0.0;
+	vDark = ownValues().x;
+	gl_Position = projectionMatrix * viewMatrix * w;
+}`
+const SHADOW_FRAGMENT = `
+varying float vDark;
+void main() { gl_FragColor = vec4(vDark); }`
+
+// The shadow picture laid on the screen: nine taps between texels, weighted 1-2-1, for a soft edge.
+const COMPOSITE_VERTEX = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
+const COMPOSITE_FRAGMENT = `
+uniform sampler2D uShadow;
+uniform vec2 uStep;
+uniform vec3 uColour;
+uniform float uShade;
+varying vec2 vUv;
+void main() {
+	float s = 0.0;
+	for (int i = -1; i <= 1; i++)
+		for (int j = -1; j <= 1; j++) s += texture2D(uShadow, vUv + vec2(i, j) * uStep).r * float((2 - abs(i)) * (2 - abs(j)));
+	gl_FragColor = vec4(uColour, uShade * s / 16.0);
+	#include <colorspace_fragment>
+}`
+
+// Lamps: glowing points a given number of metres across.
+const LAMP_VERTEX = `
+attribute vec3 lampColour;
+attribute float size;
+uniform float uPx;
+varying vec3 vColour;
+void main() {
+	vColour = lampColour;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+	gl_PointSize = size * uPx;
+}`
+const LAMP_FRAGMENT = `
+uniform sampler2D uGlow;
+varying vec3 vColour;
+void main() {
+	gl_FragColor = vec4(vColour, texture2D(uGlow, gl_PointCoord).a);
+	#include <colorspace_fragment>
+}`
 
 /** A soft round glow, for lamps and their pools of light. */
 function glowTexture() {
@@ -41,33 +146,50 @@ function glowTexture() {
 	return t
 }
 
+/** Each lamp's colour and size in metres, and which switch (a bit of `lampsOn`) lights it. */
 const LAMPS = {
-	navL: { colour: '#ff4a3d', size: 1.6 },
-	navR: { colour: '#58f08a', size: 1.6 },
-	tail: { colour: '#fff7e0', size: 1.3 },
-	beacon: { colour: '#ff3b30', size: 2.2 },
-	beaconLow: { colour: '#ff3b30', size: 1.8 },
-	strobeL: { colour: '#ffffff', size: 3.2 },
-	strobeR: { colour: '#ffffff', size: 3.2 },
-	landing: { colour: '#fff4d6', size: 3.4 },
-	taxi: { colour: '#fff4d6', size: 2.4 },
+	navL: { colour: '#ff4a3d', size: 1.6, on: 1 },
+	navR: { colour: '#58f08a', size: 1.6, on: 1 },
+	tail: { colour: '#fff7e0', size: 1.3, on: 1 },
+	beacon: { colour: '#ff3b30', size: 2.2, on: 2 },
+	beaconLow: { colour: '#ff3b30', size: 1.8, on: 2 },
+	strobeL: { colour: '#ffffff', size: 3.2, on: 4 },
+	strobeR: { colour: '#ffffff', size: 3.2, on: 4 },
+	landing: { colour: '#fff4d6', size: 3.4, on: 8 },
+	taxi: { colour: '#fff4d6', size: 2.4, on: 16 },
+}
+
+/** Which of an aircraft's lamps are lit now, as bits: 1 navigation, 2 beacon, 4 strobes, 8 landing, 16 taxi. */
+function lampsOn(it, night) {
+	if (it.ghost) return 0
+	const lit = it.lit ?? {}
+	const t = it.blink ?? 0
+	const tick = t % 1.2
+	// The beacon flashes once every 1.1 s; the strobes twice every 1.2 s.
+	const beat = t % 1.1 < 0.14
+	const strobe = tick < 0.05 || (tick > 0.12 && tick < 0.17)
+	return (lit.nav && night > 0.2 ? 1 : 0) | (lit.beacon && beat ? 2 : 0) | (lit.strobe && strobe ? 4 : 0) | (lit.landing && (night > 0.3 || it.z < 600) ? 8 : 0) | ((lit.taxi || lit.landing) && night > 0.3 ? 16 : 0)
 }
 
 /**
- * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr) }, or undefined where WebGL is not
- * to be had (the page then draws its flat aircraft instead).
+ * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr), stats() }, or undefined where WebGL
+ * is not to be had (the page then draws its flat aircraft instead).
  */
 export function createModels(canvas, airport) {
 	let renderer
 	try {
-		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, stencil: true, premultipliedAlpha: true, preserveDrawingBuffer: false })
+		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false })
 	} catch (e) {
 		console.warn('No WebGL: drawing flat aircraft.', e)
 		return undefined
 	}
 	renderer.setClearColor(0x000000, 0)
 	renderer.sortObjects = true
+	// Three renders make a frame (shadows, their picture, the scene); the counts are kept across them.
+	renderer.info.autoReset = false
 	const scene = new THREE.Scene()
+	const shadowScene = new THREE.Scene()
+	const groundScene = new THREE.Scene()
 	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 40_000)
 	const sun = new THREE.DirectionalLight(0xffffff, 2.2)
 	scene.add(sun, sun.target)
@@ -79,41 +201,98 @@ export function createModels(canvas, airport) {
 	tones.minFilter = tones.magFilter = THREE.NearestFilter
 	tones.needsUpdate = true
 	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
-	const liveries = new Map()
-	const liveryMaterial = (tex) => {
-		if (!liveries.has(tex)) liveries.set(tex, new THREE.MeshToonMaterial({ map: tex, gradientMap: tones }))
-		return liveries.get(tex)
+	const ink = { value: new THREE.Color(INK) }
+	const light = { value: new THREE.Vector2() }
+
+	/** A toon material whose vertices are moved by their part's matrix; only the fuselage (part 0) takes the `map`. */
+	const partsToon = (parts, map) => {
+		const m = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones, ...(map && { map }) })
+		m.onBeforeCompile = (shader) => {
+			shader.uniforms.uParts = parts
+			shader.vertexShader = `${PARTS_VERTEX}\nvarying float vMapped;\n${shader.vertexShader}`
+				.replace('#include <beginnormal_vertex>', 'mat4 partM = partMatrix();\nvMapped = part < 0.5 ? 1.0 : 0.0;\n#include <beginnormal_vertex>\nobjectNormal = mat3(partM) * objectNormal;')
+				.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = (partM * vec4(transformed, 1.0)).xyz;')
+			shader.fragmentShader = `varying float vMapped;\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}')
+		}
+		m.customProgramCacheKey = () => 'parts'
+		return m
 	}
-	const outline = new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, uniforms: { uWidth: { value: 0.05 }, uColour: { value: new THREE.Color('#1c2432') } } })
-	const shadowMaterial = () =>
-		new THREE.MeshBasicMaterial({ color: '#0e1624', transparent: true, opacity: 0.25, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp })
+	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, uniforms: { uParts: parts, uWidth: width, uColour: ink } })
+	// Overlapping shadows keep the darker of the two (MAX), rather than adding up.
+	const partsShadow = (parts) =>
+		new THREE.ShaderMaterial({
+			vertexShader: SHADOW_VERTEX, fragmentShader: SHADOW_FRAGMENT, uniforms: { uParts: parts, uLight: light }, depthTest: false, depthWrite: false,
+			blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+		})
+
+	/**
+	 * A batch: every instance of one geometry, in one call per pass. Holds the part texture (a row per instance), the
+	 * model, its outline and its shadow, which share the instances' matrices. `fit(n)` makes room for n instances.
+	 * Fills in and returns `b`.
+	 */
+	const batch = (geometry, map, { shadow = true } = {}, b = {}) => {
+		Object.assign(b, { geometry, parts: { value: null }, width: { value: 0.05 }, cap: 0, count: 0 })
+		b.fill = partsToon(b.parts, map)
+		b.edgeMaterial = partsOutline(b.parts, b.width)
+		b.shadowMaterial = shadow ? partsShadow(b.parts) : undefined
+		b.fit = (n) => {
+			if (n <= b.cap) return
+			b.cap = Math.max(4, 2 ** Math.ceil(Math.log2(n)))
+			b.data = new Float32Array(ROW * b.cap * 4)
+			b.parts.value?.dispose()
+			b.parts.value = new THREE.DataTexture(b.data, ROW, b.cap, THREE.RGBAFormat, THREE.FloatType)
+			for (const m of [b.mesh, b.edge, b.shade]) m?.removeFromParent()
+			b.mesh = new THREE.InstancedMesh(geometry, b.fill, b.cap)
+			b.edge = new THREE.InstancedMesh(geometry, b.edgeMaterial, b.cap)
+			b.edge.instanceMatrix = b.mesh.instanceMatrix
+			scene.add(b.mesh, b.edge)
+			if (b.shadowMaterial) {
+				b.shade = new THREE.InstancedMesh(geometry, b.shadowMaterial, b.cap)
+				b.shade.instanceMatrix = b.mesh.instanceMatrix
+				shadowScene.add(b.shade)
+			}
+			for (const m of [b.mesh, b.edge, b.shade]) if (m) m.frustumCulled = false
+		}
+		/** Shows the first `n` instances, their matrices and parts as written since. */
+		b.show = (n) => {
+			b.count = n
+			for (const m of [b.mesh, b.edge, b.shade]) if (m) {
+				m.count = n
+				m.visible = n > 0
+			}
+			if (!n) return
+			b.mesh.instanceMatrix.needsUpdate = true
+			b.parts.value.needsUpdate = true
+		}
+		/** Puts matrix `m` (or nothing, a zero matrix) as part `p` of instance `i`. */
+		b.part = (i, p, m) => {
+			const at = (i * ROW + p * 4) * 4
+			if (m) b.data.set(m.elements, at)
+			else b.data.fill(0, at, at + 16)
+		}
+		b.own = (i, dark) => (b.data[(i * ROW + ROW - 1) * 4] = dark)
+		return b
+	}
+
 	const glow = glowTexture()
-	const lampMaterials = Object.fromEntries(Object.entries(LAMPS).map(([k, l]) => [k, new THREE.SpriteMaterial({ map: glow, color: l.colour, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })]))
 	const poolMaterial = new THREE.MeshBasicMaterial({ map: glow, color: '#fff1cc', blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.3 })
 	const poolGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)
 	const discMaterial = new THREE.MeshBasicMaterial({ color: '#4a5562', transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide })
-
-	/** A mesh with its outline, the outline as wide in pixels whatever the zoom. */
-	const outlined = (geometry, material, owner) => {
-		const mesh = new THREE.Mesh(geometry, material)
-		const edge = new THREE.Mesh(geometry, outline)
-		edge.onBeforeRender = () => {
-			outline.uniforms.uWidth.value = owner.edge
-			outline.uniformsNeedUpdate = true
-		}
-		return [mesh, edge]
-	}
+	/** A propeller's disc of radius 1, facing forward. */
+	const discGeometry = new THREE.CircleGeometry(1, 28).rotateY(Math.PI / 2)
 
 	// What stays put: the buildings with their roof furniture, crisp lines along their edges, the jet bridges, the
 	// floodlight masts and the cars in the car parks.
-	const fixed = { edge: 0.1 }
 	const buildingGeometry = buildBuildings(airport.buildings)
 	const buildings = new THREE.Mesh(buildingGeometry, painted)
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
-	const bridges = new THREE.Group()
-	bridges.add(...outlined(buildBridges(airport.jetBridges ?? []), painted, fixed))
-	scene.add(bridges)
+	// The jet bridges are one model with one instance, drawn like the aircraft so that their outline does not crack.
+	const bridges = batch(assemble([[buildBridges(airport.jetBridges ?? []), 0]]), undefined, { shadow: false })
+	bridges.fit(1)
+	bridges.part(0, 0, new THREE.Matrix4())
+	bridges.mesh.setMatrixAt(0, new THREE.Matrix4())
+	bridges.show(1)
 	const masts = buildMasts(airport.aprons ?? [])
 	const mastMesh = new THREE.Mesh(masts.geometry, painted)
 	scene.add(mastMesh)
@@ -139,128 +318,164 @@ export function createModels(canvas, airport) {
 		if (cars.instanceColor) cars.instanceColor.needsUpdate = true
 	}
 	scene.add(cars)
-	const services = new Map()
-	/** The ground vehicles round a parked aircraft of a kind, one of a few layouts. */
-	const serviceFor = (kind, key, seed) => {
-		const k = `${key}|${seed}`
-		if (!services.has(k)) services.set(k, buildService(kind.shape, seed * 977 + 31) ?? null)
-		return services.get(k)
+
+	// The aircraft's lamps, ground pools and spinning propeller discs, each one draw for all aircraft.
+	const lamps = new THREE.Points(
+		new THREE.BufferGeometry(),
+		new THREE.ShaderMaterial({ vertexShader: LAMP_VERTEX, fragmentShader: LAMP_FRAGMENT, uniforms: { uGlow: { value: glow }, uPx: { value: 1 } }, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+	)
+	lamps.frustumCulled = false
+	lamps.renderOrder = 5
+	scene.add(lamps)
+	/** Makes room for `n` lamps: new buffers only when they must grow, as each replaced one is left on the GPU. */
+	const lampsFit = (n) => {
+		const have = lamps.geometry.attributes.size?.count ?? 0
+		if (n <= have) return
+		const cap = Math.max(256, 2 ** Math.ceil(Math.log2(n)))
+		lamps.geometry.dispose()
+		lamps.geometry = new THREE.BufferGeometry()
+		for (const [name, size] of [['position', 3], ['lampColour', 3], ['size', 1]]) lamps.geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(cap * size), size).setUsage(THREE.DynamicDrawUsage))
 	}
+	const lampColours = Object.fromEntries(Object.entries(LAMPS).map(([k, l]) => [k, new THREE.Color(l.colour)]))
+	/** A growing list of instances of `geometry` drawn with `material`, refilled every frame. */
+	const many = (geometry, material) => {
+		const g = { cap: 0, mesh: undefined }
+		g.fit = (n) => {
+			if (n <= g.cap) return
+			g.cap = Math.max(16, 2 ** Math.ceil(Math.log2(n)))
+			g.mesh?.removeFromParent()
+			g.mesh = new THREE.InstancedMesh(geometry, material, g.cap)
+			g.mesh.frustumCulled = false
+			scene.add(g.mesh)
+		}
+		g.fit(1)
+		return g
+	}
+	const pools = many(poolGeometry, poolMaterial)
+	const discs = many(discGeometry, discMaterial)
+
+	// The shadow picture, and the quad that lays it on the ground.
+	const shadowTarget = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false })
+	const composite = new THREE.Mesh(
+		new THREE.PlaneGeometry(2, 2),
+		new THREE.ShaderMaterial({
+			vertexShader: COMPOSITE_VERTEX, fragmentShader: COMPOSITE_FRAGMENT, transparent: true, depthTest: false, depthWrite: false,
+			uniforms: { uShadow: { value: shadowTarget.texture }, uStep: { value: new THREE.Vector2() }, uColour: { value: new THREE.Color(SHADOW_COLOUR) }, uShade: { value: 0 } },
+		}),
+	)
+	composite.frustumCulled = false
+	groundScene.add(composite)
 
 	const tugGeometry = buildTug()
 	const kinds = new Map()
-	/** The model of a type in a livery, built once and shared. */
+	/** Kinds still being built, a step at a time; those on screen now go first. */
+	const queue = []
+	let frameNo = 0
+	/** The model of a type in a livery, shared by every aircraft of that kind; undefined until it is built. */
 	const kindOf = (type, cat, paint) => {
 		const key = `${type}|${cat}|${paint.name}|${paint.tail}|${paint.body}`
-		if (!kinds.has(key)) kinds.set(key, buildAircraft(type, cat, paint))
-		return kinds.get(key)
+		let k = kinds.get(key)
+		if (k) k.wanted = frameNo
+		else {
+			k = { ready: false, n: 0, wanted: frameNo }
+			k.steps = build(k, type, cat, paint)
+			kinds.set(key, k)
+			queue.push(k)
+		}
+		return k.ready ? k : undefined
+	}
+	/** Builds kind `k` in steps of a few milliseconds each, so that no frame stalls (HANDOFF §7.3). */
+	function* build(k, type, cat, paint) {
+		const a = buildAircraft(type, cat, paint)
+		yield
+		const crews = []
+		for (let v = 0; v < CREWS; v++) crews.push(buildService(a.shape, v * 977 + 31))
+		yield
+		const blades = a.props.map((p) => propeller(p.r).blades.translate(p.x, p.z, -p.y))
+		const geometry = assemble([
+			[a.fuselage, PART.fuselage],
+			[a.body, PART.body],
+			[a.gear, PART.gear],
+			...blades.map((g) => [g, PART.blades]),
+			[tugGeometry, PART.tug],
+			...crews.map((g, v) => [g, PART.crew + v]),
+		])
+		yield
+		renderer.initTexture(a.livery)
+		Object.assign(k, { s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })) })
+		batch(geometry, a.livery, {}, k)
+		k.ready = true
 	}
 
-	const shown = new Map()
-	function make(it) {
-		const kind = kindOf(it.type, it.cat, it.paint)
-		const s = kind.shape
-		const o = { kind, s, edge: 0.05, shadows: [], lamps: [] }
-		o.root = new THREE.Group()
-		o.tilt = new THREE.Group()
-		o.tilt.rotation.order = 'ZXY'
-		o.tilt.position.set(s.mainX - s.noseX, 0, 0)
-		o.model = new THREE.Group()
-		o.model.position.set(-s.mainX, 0, 0)
-		o.root.add(o.tilt)
-		o.tilt.add(o.model)
-		const [fus, fusEdge] = outlined(kind.fuselage, liveryMaterial(kind.livery), o)
-		const [body, bodyEdge] = outlined(kind.body, painted, o)
-		o.gear = new THREE.Group()
-		o.gear.add(...outlined(kind.gear, painted, o))
-		o.model.add(fus, fusEdge, body, bodyEdge, o.gear)
-		o.casters = [fus, body, ...o.gear.children.filter((m) => m.material !== outline)]
-		o.props = kind.props.map((p) => {
-			const { blades, disc } = propeller(p.r)
-			const hub = new THREE.Group()
-			hub.position.set(p.x, p.z, -p.y)
-			const b = new THREE.Mesh(blades, painted)
-			const d = new THREE.Mesh(disc, discMaterial)
-			hub.add(b, d)
-			o.model.add(hub)
-			return { blades: b, disc: d }
-		})
-		for (const l of kind.lights) {
-			const sprite = new THREE.Sprite(lampMaterials[l.kind])
-			sprite.position.set(l.at[0], l.at[2], -l.at[1])
-			sprite.renderOrder = 5
-			o.model.add(sprite)
-			o.lamps.push({ ...l, sprite })
-		}
-		o.pools = ['landing', 'taxi'].map((kind) => {
-			const m = new THREE.Mesh(poolGeometry, poolMaterial)
-			m.userData.kind = kind
-			o.root.add(m)
-			return m
-		})
-		let hash = 0
-		for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-		const crew = serviceFor(kind, `${it.type}|${it.cat}`, hash % 5)
-		o.crew = new THREE.Group()
-		if (crew) o.crew.add(...outlined(crew, painted, o))
-		o.root.add(o.crew)
-		const tug = new THREE.Group()
-		tug.add(...outlined(tugGeometry, painted, o))
-		tug.position.set(2.6, 0, 0)
-		o.root.add(tug)
-		o.tug = tug
-		o.shadow = shadowMaterial()
-		for (const src of o.casters) {
-			const m = new THREE.Mesh(src.geometry, o.shadow)
-			m.matrixAutoUpdate = false
-			m.matrixWorldAutoUpdate = false
-			m.renderOrder = 1
-			scene.add(m)
-			o.shadows.push({ m, src })
-		}
-		const tm = new THREE.Mesh(tugGeometry, o.shadow)
-		tm.matrixAutoUpdate = tm.matrixWorldAutoUpdate = false
-		scene.add(tm)
-		o.shadows.push({ m: tm, src: tug.children[0], tug: true })
-		scene.add(o.root)
-		return o
-	}
-	function drop(o) {
-		scene.remove(o.root)
-		for (const { m } of o.shadows) scene.remove(m)
-		o.shadow.dispose()
-	}
-
+	// Scratch values, reused every frame.
+	const root = new THREE.Matrix4()
+	const tilt = new THREE.Matrix4()
+	const whole = new THREE.Matrix4()
+	const m = new THREE.Matrix4()
+	const m2 = new THREE.Matrix4()
+	const q = new THREE.Quaternion()
+	const v = new THREE.Vector3()
+	const one = new THREE.Vector3()
+	const up = new THREE.Vector3(0, 1, 0)
+	const turn = new THREE.Euler(0, 0, 0, 'ZXY')
+	const identity = new THREE.Matrix4()
+	const tugAt = new THREE.Matrix4().makeTranslation(2.6, 0, 0)
 	const S = new THREE.Matrix4()
 	let W = 1
 	let H = 1
+	let dpr = 1
+	let last = ''
+	let renders = 0
+	let shownCount = 0
 
 	return {
-		resize(w, h, dpr) {
+		resize(w, h, ratio) {
 			W = w
 			H = h
+			dpr = ratio
 			renderer.setPixelRatio(dpr)
 			renderer.setSize(w, h, false)
+			shadowTarget.setSize(Math.round(w * dpr), Math.round(h * dpr))
+			last = ''
 		},
 
 		/**
 		 * Draws `items` ({ id, x, y, z, hdg, pitch, roll, gear, type, cat, paint, lit, running, towed, blink }) as the
-		 * view `view` shows them. `env` is { view, night: 0..1, sun: { el, az }, shadow: { k } }.
+		 * view `view` shows them. `env` is { view, night: 0..1, sun: { el, az }, shadow: { k } }. Draws nothing new when
+		 * nothing on screen would change.
 		 */
 		update(items, { view, night, sun: sunAt, shadow }) {
 			const s = view.scale
+			// Building new kinds, for at most BUILD_MS (but at least a step) a frame.
+			frameNo++
+			for (const it of items) kindOf(it.type, it.cat, it.paint)
+			const t0 = performance.now()
+			while (queue.length) {
+				const i = Math.max(0, queue.findIndex((k) => k.wanted === frameNo))
+				if (queue[i].steps.next().done) queue.splice(i, 1)
+				if (performance.now() - t0 >= BUILD_MS) break
+			}
+
+			// What would be drawn, to a quarter of a pixel; when it is as last time, the last picture stands.
+			const px = (x) => Math.round(x * s * 4)
+			const lit = items.map((it) => lampsOn(it, night))
+			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length}`
+			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
+			if (key === last) return
+			last = key
+
 			// The camera
 			const r = new THREE.Vector3(view.r[0], 0, -view.r[1])
 			const u = new THREE.Vector3(view.u[0], 0, -view.u[1])
 			const target = r.clone().multiplyScalar(view.cx).add(u.clone().multiplyScalar(view.cy))
-			const up = u.clone().add(new THREE.Vector3(0, 1, 0)).multiplyScalar(TILT)
+			const camUp = u.clone().add(new THREE.Vector3(0, 1, 0)).multiplyScalar(TILT)
 			const forward = u.clone().sub(new THREE.Vector3(0, 1, 0)).multiplyScalar(TILT)
 			camera.left = -W / 2 / s
 			camera.right = W / 2 / s
 			camera.top = H / 2 / s
 			camera.bottom = -H / 2 / s
 			camera.position.copy(target).addScaledVector(forward, -20_000)
-			camera.up.copy(up)
+			camera.up.copy(camUp)
 			camera.lookAt(target)
 			camera.updateProjectionMatrix()
 
@@ -273,100 +488,104 @@ export function createModels(canvas, airport) {
 			sun.color.set(night > 0.5 ? '#9fb3d9' : '#fff6e8')
 			ambient.intensity = 1.6 * (1 - night) + 0.75 * night
 			ambient.color.set(night > 0.5 ? '#7d8fb8' : '#ffffff')
-			// The shadow falls along the sun's rays onto the ground; at night, faintly straight down.
-			const l = shadow.k > 0.05 ? toSun : new THREE.Vector3(0, 1, 0)
-			S.set(1, -l.x / l.y, 0, 0, 0, 0, 0, 0.03, 0, -l.z / l.y, 1, 0, 0, 0, 0, 1)
+			// The shadow falls along the sun's rays onto the ground; at night, faintly straight down (a contact shadow).
+			const l = shadow.k > 0.05 ? toSun : up
+			light.value.set(l.x / l.y, l.z / l.y)
 			const shade = shadow.k > 0.05 ? 0.12 + 0.2 * shadow.k : 0.12
+			const blur = Math.min(SHADOW_BLUR_PX[1], Math.max(SHADOW_BLUR_PX[0], SHADOW_BLUR_M * s)) * dpr
+			composite.material.uniforms.uStep.value.set(blur / shadowTarget.width, blur / shadowTarget.height)
+			composite.material.uniforms.uShade.value = shade
 
-			bridges.visible = s > 0.12
-			fixed.edge = OUTLINE_PX / s
+			bridges.mesh.visible = bridges.edge.visible = s > 0.12
+			bridges.width.value = outlinePx(Infinity) / s
 			edges.visible = s > 0.2
 			mastMesh.visible = s > 0.25
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
 			cars.visible = s > 0.3
+			lamps.material.uniforms.uPx.value = s * dpr
 
-			const seen = new Set()
-			for (const it of items) {
-				let o = shown.get(it.id)
-				if (o && o.key !== `${it.type}|${it.cat}|${it.paint.name}`) {
-					drop(o)
-					o = undefined
-				}
-				if (!o) {
-					o = make(it)
-					o.key = `${it.type}|${it.cat}|${it.paint.name}`
-					shown.set(it.id, o)
-				}
-				seen.add(it.id)
-				const sh = o.s
+			// The aircraft, kind by kind.
+			// Room for every aircraft of each kind first: making room starts a kind's instances afresh.
+			const kindsNow = items.map((it) => kindOf(it.type, it.cat, it.paint))
+			for (const k of kinds.values()) k.n = 0
+			for (const k of kindsNow) if (k) k.n++
+			for (const k of kinds.values()) if (k.ready) k.fit(k.n)
+			for (const k of kinds.values()) k.n = 0
+			let nLamps = 0
+			let nPools = 0
+			let nDiscs = 0
+			pools.fit(items.length * 2)
+			discs.fit(items.length * 4)
+			lampsFit(items.length * 10)
+			shownCount = 0
+			items.forEach((it, i) => {
+				const kind = kindsNow[i]
+				if (!kind) return
+				shownCount++
+				const sh = kind.s
+				const n = kind.n++
 				// From far out an aircraft would be a couple of pixels long: it is never drawn shorter than this.
 				const k = Math.max(1, 15 / (sh.L * s))
-				o.edge = OUTLINE_PX / (s * k)
-				o.root.position.set(it.x, it.z, -it.y)
-				o.root.rotation.y = (90 - it.hdg) * D
-				o.root.scale.setScalar(k)
-				o.tilt.rotation.z = (it.pitch ?? 0) * D
-				o.tilt.rotation.x = (it.roll ?? 0) * D
+				kind.width.value = outlinePx(sh.L * s * k) / s
+				root.compose(v.set(it.x, it.z, -it.y), q.setFromAxisAngle(up, (90 - it.hdg) * D), one.setScalar(k))
+				kind.mesh.setMatrixAt(n, root)
+				// The body tilts about its main wheels.
+				tilt.makeTranslation(sh.mainX - sh.noseX, 0, 0).multiply(m.makeRotationFromEuler(turn.set((it.roll ?? 0) * D, 0, (it.pitch ?? 0) * D))).multiply(m2.makeTranslation(-sh.mainX, 0, 0))
+				kind.part(n, PART.fuselage, tilt)
+				kind.part(n, PART.body, tilt)
 				// Wheels fold up into the body.
 				const g = it.gear ?? 1
-				o.gear.visible = g > 0.04
-				o.gear.scale.y = Math.max(0.05, g)
-				o.gear.position.y = (1 - g) * sh.zc * 0.55
-				for (const p of o.props) {
-					p.disc.visible = it.running
-					p.blades.visible = !it.running
-				}
-				o.tug.visible = !!it.towed && s > 0.25
-				o.crew.visible = !!it.serviced && s > 0.45 && !it.ghost
-				// Lamps
-				const lit = it.lit ?? {}
-				const t = it.blink ?? 0
-				const beat = t % 1.1 < 0.14
-				const tick = t % 1.2
-				const strobe = tick < 0.05 || (tick > 0.12 && tick < 0.17)
-				for (const lamp of o.lamps) {
-					const kind = lamp.kind
-					const on =
-						kind.startsWith('nav') || kind === 'tail' ? lit.nav && night > 0.2
-						: kind.startsWith('beacon') ? lit.beacon && beat
-						: kind.startsWith('strobe') ? lit.strobe && strobe
-						: kind === 'landing' ? lit.landing && (night > 0.3 || it.z < 600)
-						: kind === 'taxi' ? (lit.taxi || lit.landing) && night > 0.3
-						: false
-					lamp.sprite.visible = !!on && !it.ghost
-					if (on) {
-						const size = Math.max(LAMPS[kind].size * (night > 0.3 ? 1 : 0.6), (night > 0.3 ? 7 : 4) / s) / k
-						lamp.sprite.scale.set(size, size, 1)
-					}
-				}
-				for (const pool of o.pools) {
-					const on = night > 0.3 && it.z < 120 && (pool.userData.kind === 'landing' ? lit.landing : lit.taxi)
-					pool.visible = !!on
-					if (on) {
-						const big = pool.userData.kind === 'landing'
-						pool.scale.set(big ? 70 : 34, 1, big ? 40 : 20)
-						pool.position.set(big ? 70 : 30, -it.z / k + 0.1, 0)
-					}
-				}
-				o.shadow.opacity = shade * Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1)
-			}
-			for (const [id, o] of shown) if (!seen.has(id)) {
-				drop(o)
-				shown.delete(id)
-			}
+				kind.part(n, PART.gear, g > 0.04 ? m.copy(tilt).multiply(m2.makeTranslation(0, (1 - g) * sh.zc * 0.55, 0)).multiply(m2.makeScale(1, Math.max(0.05, g), 1)) : undefined)
+				kind.part(n, PART.blades, it.running ? undefined : tilt)
+				kind.part(n, PART.tug, it.towed && s > 0.25 ? tugAt : undefined)
+				let hash = 0
+				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+				for (let c = 0; c < CREWS; c++) kind.part(n, PART.crew + c, c === hash % CREWS && it.serviced && s > 0.45 && !it.ghost ? identity : undefined)
+				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
 
-			scene.updateMatrixWorld()
-			for (const o of shown.values())
-				for (const { m, src, tug } of o.shadows) {
-					m.visible = o.shadow.opacity > 0.01 && src.visible !== false && (!tug || o.tug.visible) && (src.parent?.visible ?? true)
-					m.matrixWorld.multiplyMatrices(S, src.matrixWorld)
+				whole.multiplyMatrices(root, tilt)
+				if (it.running)
+					for (const p of kind.props) discs.mesh.setMatrixAt(nDiscs++, m.copy(whole).multiply(m2.makeTranslation(p.x, p.z, -p.y)).multiply(m2.makeScale(p.r, p.r, p.r)))
+				// Lamps
+				for (const lamp of kind.lights) {
+					if (!(lit[i] & LAMPS[lamp.kind].on)) continue
+					v.copy(lamp.at).applyMatrix4(whole)
+					const a = lamps.geometry.attributes
+					a.position.setXYZ(nLamps, v.x, v.y, v.z)
+					const c = lampColours[lamp.kind]
+					a.lampColour.setXYZ(nLamps, c.r, c.g, c.b)
+					a.size.setX(nLamps++, Math.max(LAMPS[lamp.kind].size * (night > 0.3 ? 1 : 0.6), (night > 0.3 ? 7 : 4) / s))
 				}
+				for (const big of [true, false]) {
+					if (!(night > 0.3 && it.z < 120 && (big ? it.lit?.landing : it.lit?.taxi))) continue
+					pools.mesh.setMatrixAt(nPools++, m.copy(root).multiply(m2.makeTranslation(big ? 70 : 30, -it.z / k + 0.1, 0)).multiply(m2.makeScale(big ? 70 : 34, 1, big ? 40 : 20)))
+				}
+			})
+			for (const k of kinds.values()) if (k.ready) k.show(k.n)
+			pools.mesh.count = nPools
+			pools.mesh.instanceMatrix.needsUpdate = true
+			discs.mesh.count = nDiscs
+			discs.mesh.instanceMatrix.needsUpdate = true
+			for (const a of Object.values(lamps.geometry.attributes)) a.needsUpdate = true
+			lamps.geometry.setDrawRange(0, nLamps)
+			lamps.visible = nLamps > 0
+
+			renderer.info.reset()
+			renderer.setRenderTarget(shadowTarget)
+			renderer.clear()
+			renderer.render(shadowScene, camera)
+			renderer.setRenderTarget(null)
+			renderer.autoClear = false
+			renderer.clear()
+			renderer.render(groundScene, camera)
 			renderer.render(scene, camera)
+			renderer.autoClear = true
+			renders++
 		},
 
-		/** How many models are built, for looking at from the console. */
-		stats: () => ({ kinds: kinds.size, shown: shown.size, calls: renderer.info.render.calls }),
+		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
+		stats: () => ({ kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }
 

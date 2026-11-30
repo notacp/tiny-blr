@@ -39,9 +39,13 @@ const result = await page.evaluate(async (frame) => {
 			await new Promise((r) => setTimeout(r, 300))
 		}
 	}
-	return { aircraft: t.items.map((i) => `${i.id} ${i.ac.type ?? '?'} ${i.phase} at ${Math.round(i.x)},${Math.round(i.y)},${Math.round(i.z)}`), models: t.models?.stats?.() }
+	return { aircraft: t.items.map((i) => `${i.id} ${i.ac.type ?? '?'} ${i.phase} at ${Math.round(i.x)},${Math.round(i.y)},${Math.round(i.z)}`) }
 }, frame)
+// Every model on screen built (they are built a few milliseconds a frame), then a moment to settle.
+await page.waitForFunction(() => !window.tiny.models || window.tiny.models.stats().building === 0, null, { timeout: 60_000 })
 await page.waitForTimeout(2500)
+// The 3D layer's counts once it has settled, not on its first frame.
+result.models = await page.evaluate(() => window.tiny.models?.stats?.())
 await page.screenshot({ path: out })
 console.log(JSON.stringify(result, null, 1))
 for (const p of problems) console.log(p)
