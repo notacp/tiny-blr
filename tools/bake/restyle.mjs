@@ -5,7 +5,7 @@
 // and seed of every block are kept beside it, so that any block can be made again.
 //
 // usage: bake first (bake.mjs), keep its server running, then
-//   node tools/bake/restyle.mjs [--limit blocks] [--only bi_bj,...] [--port 8899]
+//   node tools/bake/restyle.mjs [--limit blocks] [--only bi_bj,...] [--parallel 4] [--port 8899]
 // Needs FAL_KEY in .env. Costs money per block: see MODEL's price on fal.ai. Blocks already styled are skipped.
 import { chromium } from 'playwright'
 import { readFile, writeFile, access, mkdir } from 'node:fs/promises'
@@ -26,9 +26,10 @@ const opt = (name, fallback) => {
 const MODEL = 'google/nano-banana-2.1/edit'
 const PROMPT = [
 	'Repaint this image as a richly detailed hand-painted illustration of a miniature model airport seen from above at',
-	'an angle, like a fine isometric diorama illustration. Give every surface painted detail: weathered concrete with',
-	'stains and slab joints, asphalt with tyre marks and worn paint, textured grass with tufts, building walls with',
-	'windows, mullions and panel lines, roofs with vents, units and edges, cars with shine. Soft shading, warm daylight,',
+	'an angle, like a fine, clean isometric diorama illustration. Give every surface painted detail: concrete with neat',
+	'slab joints, smooth asphalt, textured grass with tufts, building walls with windows, mullions and panel lines,',
+	'roofs with vents, units and edges, cars with shine. Keep it clean and tidy like a well-kept model: only light,',
+	'subtle wear, no heavy stains, dirt, grime or tyre marks. Keep the same colours as the original. Soft shading,',
 	'crisp markings. It is one piece of a larger map, so treat it as a crop: keep the composition, scale and framing',
 	'exactly the same, and keep every building, wall, roof edge, road, taxiway, line, marking, car and shadow where it is,',
 	'at the same size and shape. Do not move, remove or resize anything, and do not add new objects, text, people,',
@@ -67,9 +68,12 @@ const kidsOf = (b) => {
 const asURL = async (file) => `data:image/webp;base64,${(await readFile(file)).toString('base64')}`
 
 let spent = 0
-for (const b of todo) {
+let stop = false
+/** Restyles block `b`, unless it is done or a call has failed. */
+async function one(b) {
+	if (stop) return
 	const kids = kidsOf(b)
-	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, '0', `${k}.webp`))))).every(Boolean)) continue
+	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, '0', `${k}.webp`))))).every(Boolean)) return
 	const input = await page.evaluate((urls) => window.tiny.block(urls), await Promise.all(kids.map((k) => (have.has(k) ? asURL(path.join(from, '0', `${k}.webp`)) : null))))
 	// A seed from the block's name, so the same block comes out the same.
 	const seed = [...b].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 17)
@@ -81,12 +85,14 @@ for (const b of todo) {
 	})
 	if (!res.ok) {
 		console.log(`block ${b}: fal answered ${res.status}: ${(await res.text()).slice(0, 300)}`)
-		break
+		stop = true
+		return
 	}
 	spent++
 	const result = await res.json()
 	const img = await fetch(result.images[0].url)
-	const styled = `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`
+	// Back to the bake's palette, so that blocks painted apart still match (matchColour in app.js).
+	const styled = await page.evaluate(([a, c]) => window.tiny.matchColour(a, c), [input, `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`])
 	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, styled])
 	const ok = d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
 	const meta = { block: b, model: MODEL, prompt: PROMPT, seed, resolution: '2K', drift: d, ok, seconds: (Date.now() - t0) / 1000, made: new Date().toISOString() }
@@ -95,11 +101,15 @@ for (const b of todo) {
 	console.log(`block ${b}: ${ok ? 'kept' : 'REJECTED (drift)'}; edges ${d.at.toFixed(2)} unshifted, best ${d.best.toFixed(2)} at [${d.shift}]; ${meta.seconds.toFixed(0)} s`)
 	if (!ok) {
 		await save(path.join(out, 'rejected', `${b}.png`), styled)
-		continue
+		return
 	}
 	const four = await page.evaluate((url) => window.tiny.unblock(url), styled)
 	for (const [n, k] of kids.entries()) if (have.has(k)) await save(path.join(out, '0', `${k}.webp`), four[n])
-}
+}// A few blocks at a time: each call mostly waits on fal.
+const queue = [...todo]
+await Promise.all(Array.from({ length: Number(opt('parallel', 4)) }, async () => {
+	while (queue.length && !stop) await one(queue.shift())
+}))
 
 // The styled tiles' pyramid and manifest: every level-0 tile styled so far.
 const styled = []

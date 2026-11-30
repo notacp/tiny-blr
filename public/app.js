@@ -802,7 +802,7 @@ try {
 	home()
 	if (bake) {
 		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live { display: none !important }' }))
-		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, TILE_M }
+		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, matchColour, TILE_M }
 		throw 'baking'
 	}
 	poll()
@@ -898,6 +898,42 @@ async function unblock(url) {
 		g.drawImage(img, (n % 2) * TILE_PX * k, (1 - (n >> 1)) * TILE_PX * k, TILE_PX * k, TILE_PX * k, 0, 0, TILE_PX, TILE_PX)
 		return out.toDataURL('image/webp', 0.9)
 	})
+}
+
+/** How far matchColour() pulls each channel's spread back to the original's (1 is all the way). */
+const MATCH_SPREAD = 0.8
+
+/**
+ * Picture `b` with its colours brought back to picture `a`'s: in each of red, green and blue, its average set to a's
+ * and its spread most of the way to a's. A restyle keeps its painted detail, but every block keeps the bake's palette,
+ * so that neighbouring blocks do not differ in tint. Returns a PNG data URL the size of `b`.
+ */
+async function matchColour(a, b) {
+	const stats = (img, w, h) => {
+		const c = document.createElement('canvas')
+		c.width = w
+		c.height = h
+		const g = c.getContext('2d')
+		g.drawImage(img, 0, 0, w, h)
+		const d = g.getImageData(0, 0, w, h)
+		const mean = [0, 0, 0]
+		const sd = [0, 0, 0]
+		const n = w * h
+		for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) mean[k] += d.data[i * 4 + k] / n
+		for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) sd[k] += (d.data[i * 4 + k] - mean[k]) ** 2 / n
+		return { g, d, mean, sd: sd.map(Math.sqrt) }
+	}
+	const [ia, ib] = await Promise.all([load(a), load(b)])
+	const A = stats(ia, 512, 512)
+	const B = stats(ib, ib.naturalWidth, ib.naturalHeight)
+	const px = B.d.data
+	for (let i = 0; i < px.length; i += 4)
+		for (let k = 0; k < 3; k++) {
+			const spread = 1 + (A.sd[k] / (B.sd[k] || 1) - 1) * MATCH_SPREAD
+			px[i + k] = A.mean[k] + (px[i + k] - B.mean[k]) * spread
+		}
+	B.g.putImageData(B.d, 0, 0)
+	return B.g.canvas.toDataURL('image/png')
 }
 
 /** Pixels across which drift() compares two pictures, and how far (in those pixels) it looks for a shift. */
