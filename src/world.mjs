@@ -18,14 +18,16 @@ import { readFileSync } from 'node:fs'
 
 /**
  * BLR's published rules for which stands must stay empty while another is used (authored/vobl-stands.json, from India's
- * eAIP): { [stand]: { blocks: [stands], when: 'any' | 'widebody' } }. Empty where the file is missing. Passed to a
+ * eAIP): Map of stand to { blocks: [stands], when: 'any' | 'widebody' }. Empty where the file is missing. Passed to a
  * World for the real airport only; a made-up airfield's stand numbers would match them by chance.
  */
 export const VOBL_STAND_RULES = (() => {
 	try {
-		return JSON.parse(readFileSync(new URL('../authored/vobl-stands.json', import.meta.url), 'utf8')).stands
+		// A Map, so that a stand named like an object property ('constructor') finds nothing rather than a function.
+		const stands = JSON.parse(readFileSync(new URL('../authored/vobl-stands.json', import.meta.url), 'utf8')).stands
+		return new Map(Object.entries(stands).filter(([, r]) => Array.isArray(r?.blocks)))
 	} catch {
-		return {}
+		return new Map()
 	}
 })()
 /** Wingspan (m) from which an aircraft is code D or wider, a widebody in the stand rules. */
@@ -52,7 +54,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1]
 const median = (a) => (a.length ? a.slice().sort((x, y) => x - y)[a.length >> 1] : undefined)
 
 export class World {
-	constructor(airport, learned = {}, standRules = {}) {
+	constructor(airport, learned = {}, standRules = new Map()) {
 		this.standRules = standRules
 		this.airport = airport
 		this.g = makeGraph(airport.graph)
@@ -313,7 +315,7 @@ export class World {
 	closedStands(except) {
 		const out = new Set()
 		const close = (ref, type, cat) => {
-			const r = this.standRules[ref]
+			const r = this.standRules.get(ref)
 			if (r && (r.when === 'any' || wide(type, cat))) for (const b of r.blocks) out.add(b)
 		}
 		for (const p of this.parked.values()) close(p.stand, p.type, p.cat)
@@ -336,7 +338,7 @@ export class World {
 		const closedByRules = this.closedStands(tr)
 		const meWide = wide(tr.type, tr.cat)
 		const fits = (s) => {
-			const r = this.standRules[s.ref]
+			const r = this.standRules.get(s.ref)
 			return !(r && (r.when === 'any' || meWide) && r.blocks.some((b) => taken.has(b)))
 		}
 		const open = this.stands.filter((s) => !taken.has(s.ref) && !closedByRules.has(s.ref) && fits(s) && !s.ref.startsWith('#'))
