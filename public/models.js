@@ -439,7 +439,6 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// Over baked tiles the buildings are already in the picture: they are drawn into the depth buffer only, first, to
 	// hide what stands behind them.
 	const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false })
-	buildings.renderOrder = -1
 	let onTiles = false
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
@@ -922,16 +921,16 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				arms.mesh.visible = arms.edge.visible = !bake && s > 0.12 && splits.length > 0
 			}
 			edges.visible = !onTiles && s > 0.2
-			mastMesh.visible = !onTiles && s > 0.25
+			mastMesh.visible = s > 0.25
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
 			cars.visible = !onTiles && s > 0.3
 			bayLines.visible = !onTiles && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
-			trees.visible = !onTiles && s > 0.15
-			lampPosts.visible = !onTiles && s > 0.3
-			houses.visible = !onTiles && s > 0.15
+			trees.visible = s > 0.15
+			lampPosts.visible = s > 0.3
+			houses.visible = s > 0.15
 			lamps.material.uniforms.uPx.value = s * dpr
 
 			// The aircraft, kind by kind.
@@ -1044,7 +1043,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		tiled(on) {
 			if (on === onTiles) return
 			onTiles = on
-			buildings.material = on ? depthOnly : painted
+			// Over the tiles, what stands up in the picture (buildings, trees, houses, masts, lamp posts) is drawn into the
+			// depth buffer only, first: cars and aircraft then pass behind a painted tree or building, not over it.
+			for (const mesh of [buildings, trees, houses, mastMesh, lampPosts]) {
+				mesh.material = on ? depthOnly : painted
+				mesh.renderOrder = on ? -1 : 0
+			}
 			last = ''
 		},
 
