@@ -436,6 +436,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// floodlight masts and the cars in the car parks.
 	const buildingGeometry = buildBuildings(airport.buildings)
 	const buildings = new THREE.Mesh(buildingGeometry, painted)
+	// The windows lit at night: unlit by the scene, their own warm colours, fading in with the dark.
+	const windowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0 })
+	const windows = buildingGeometry.userData.windows ? new THREE.Mesh(buildingGeometry.userData.windows, windowMaterial) : undefined
+	if (windows) scene.add(windows)
 	// Over baked tiles the buildings are already in the picture: they are drawn into the depth buffer only, first, to
 	// hide what stands behind them.
 	const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false })
@@ -922,6 +926,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			edges.visible = !onTiles && s > 0.2
 			mastMesh.visible = s > 0.25
+			if (windows) {
+				windowMaterial.opacity = Math.max(0, Math.min(1, (night - 0.2) / 0.5))
+				windows.visible = windowMaterial.opacity > 0.01 && s > 0.15 && !bake
+			}
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
 			cars.visible = !onTiles && s > 0.3

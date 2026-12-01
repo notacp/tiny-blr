@@ -1030,6 +1030,9 @@ const ROOFS = { terminal: '#e8ecf0', 'Terminal 2': '#ddd0b0', tower: '#f0f2f4', 
  */
 export function buildBuildings(buildings) {
 	const parts = []
+	// The windows again, a hair further out, each band a warm light of its own brightness: lit at night (models.js).
+	const lit = []
+	const lights = seeded(4242)
 	buildings.forEach((b, n) => {
 		if (!(b.h >= 2.5) || b.poly.length < 3) return
 		if (b.kind === 'statue') return statue(parts)
@@ -1053,7 +1056,7 @@ export function buildBuildings(buildings) {
 		g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
 		parts.push([g, null])
 		if (canopy) return
-		facades(parts, ring, b, key, wall)
+		facades(parts, ring, b, key, wall, lit, lights)
 		if (b.name === T2) ribs(parts, ring, b, T2_SKYLIGHT_M, 3, 0.35, FACADE.glass, 6)
 		else if (area(ring) >= SEAM_ROOF_M2) ribs(parts, ring, b, SEAM_M, 0.14, 0.12, `#${roof.clone().multiplyScalar(0.9).getHexString()}`, 0.6)
 		// Roof furniture
@@ -1115,9 +1118,14 @@ export function buildBuildings(buildings) {
 			}
 		}
 	})
-	return mergeColoured(parts)
+	const out = mergeColoured(parts)
+	out.userData.windows = lit.length ? merge(lit) : undefined
+	return out
 }
 
+/** Lit windows at night: their warm colour, and the share of window bands left dark. */
+const WINDOW_LIGHT = '#ffd58a'
+const WINDOWS_DARK = 0.3
 /** Glazing and frames on terminal walls; window bands, one a floor, on others; facade colours. */
 const FACADE = { glass: '#5b7896', frame: '#dfe4ea', window: '#5f7184' }
 /** A terminal's mullions stand this far apart (m); other buildings' floors are this tall (m). */
@@ -1131,7 +1139,14 @@ const PROUD_M = 0.08
  * plinth and the roof, with mullions and a transom), or an office's band of windows on every floor; and a parapet
  * round the roof, a shade darker than the walls.
  */
-function facades(parts, ring, b, key, wall) {
+function facades(parts, ring, b, key, wall, lit = [], lights = Math.random) {
+	// A lit copy of a window part: warm, one of several brightnesses, some bands dark (nobody in).
+	const light = (g) => {
+		const k = lights()
+		if (k < WINDOWS_DARK) return
+		const c = new THREE.Color(WINDOW_LIGHT).multiplyScalar(0.55 + 0.45 * k)
+		lit.push([g.clone().translate(0, 0, 0), `#${c.getHexString()}`])
+	}
 	if (b.h < 4) return
 	const signed = ring.reduce((sum, p, i) => sum + p[0] * ring[(i + 1) % ring.length][1] - ring[(i + 1) % ring.length][0] * p[1], 0)
 	const glazed = key === 'terminal' || key === 'Terminal 2' || key === 'tower'
@@ -1150,10 +1165,14 @@ function facades(parts, ring, b, key, wall) {
 			const z0 = 1.0
 			const z1 = b.h - 1.2
 			parts.push([beam([...at(0), (z0 + z1) / 2], [...at(len), (z0 + z1) / 2], 0.05, z1 - z0), FACADE.glass])
+			light(beam([...at(0, PROUD_M * 1.5), (z0 + z1) / 2], [...at(len, PROUD_M * 1.5), (z0 + z1) / 2], 0.05, z1 - z0))
 			parts.push([beam([...at(0, PROUD_M * 2), (z0 + z1) / 2], [...at(len, PROUD_M * 2), (z0 + z1) / 2], 0.12, 0.14), FACADE.frame])
 			for (let t = MULLION_M / 2; t < len; t += MULLION_M) parts.push([beam([...at(t, PROUD_M * 2), z0], [...at(t, PROUD_M * 2), z1], 0.12, 0.12), FACADE.frame])
 		} else if (!glazed && b.h >= 6 && len >= 4) {
-			for (let z = 1.2; z + 1.6 < b.h; z += FLOOR_M) parts.push([beam([...at(0.6), z + 0.75], [...at(len - 0.6), z + 0.75], 0.05, 1.3), FACADE.window])
+			for (let z = 1.2; z + 1.6 < b.h; z += FLOOR_M) {
+				parts.push([beam([...at(0.6), z + 0.75], [...at(len - 0.6), z + 0.75], 0.05, 1.3), FACADE.window])
+				light(beam([...at(0.6, PROUD_M * 1.5), z + 0.75], [...at(len - 0.6, PROUD_M * 1.5), z + 0.75], 0.05, 1.3))
+			}
 		}
 	}
 }

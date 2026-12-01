@@ -382,6 +382,7 @@ function frame(ts) {
 	ctx.clearRect(0, 0, W, H)
 	// The weather over everything but the labels (weather.js), from the METAR or ?wx=.
 	if (!bake && params.get('wx') !== 'off') drawWeather(ctx, view, weatherFrom(data?.metar, params.get('wx')), ts, night, W, H)
+	drawRabbit(ts)
 	drawPuffs(ts)
 	drawTrails(ts)
 
@@ -457,6 +458,46 @@ function frame(ts) {
 	}
 	for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
 	requestAnimationFrame(frame)
+}
+
+/** The approach lights' sequenced flashers ("the rabbit"): from this far out (m) to this near the threshold, this far
+ * apart, the whole run in this many seconds, twice a second. */
+const RABBIT_FROM_M = 900
+const RABBIT_TO_M = 300
+const RABBIT_EVERY_M = 30
+const RABBIT_RUN_S = 0.5
+/** They flash at night, or by day when the METAR's visibility is below this (m). */
+const RABBIT_VIS_M = 5000
+
+/**
+ * The rabbit on the approach to the runways in use for landing: a white flash racing in along the approach lights to
+ * the threshold, at night or in poor visibility.
+ */
+function drawRabbit(ts) {
+	if (bake || !data?.runways) return
+	const lowVis = (data.metar?.visM ?? 10_000) < RABBIT_VIS_M || /FG|BR/.test(params.get('wx') ?? '')
+	if (night < 0.3 && !lowVis) return
+	// The landing runway if one was seen in use lately, else both runways of the direction in use.
+	const arr = data.runways.arr && data.now - data.runways.arr.at < 45 * 60_000 ? data.runways.arr.id : undefined
+	const dir = data.runways.dir ?? '09'
+	const ends = airport.runways.flatMap((r) => r.ends).filter((e) => (arr ? e.id === arr : e.id.startsWith(dir)))
+	const lights = (RABBIT_FROM_M - RABBIT_TO_M) / RABBIT_EVERY_M + 1
+	const k = Math.floor(((ts / 1000) % RABBIT_RUN_S) / RABBIT_RUN_S * lights)
+	const size = Math.max(1.5, Math.min(4, view.scale * 6))
+	ctx.fillStyle = '#ffffff'
+	for (const e of ends) {
+		const d = [Math.sin((e.hdg * Math.PI) / 180), Math.cos((e.hdg * Math.PI) / 180)]
+		const out = RABBIT_FROM_M - k * RABBIT_EVERY_M
+		const q = view.project(e.pos[0] - d[0] * out, e.pos[1] - d[1] * out, 0)
+		const g = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], size * 5)
+		g.addColorStop(0, 'rgb(255 255 255 / 0.95)')
+		g.addColorStop(0.25, 'rgb(220 235 255 / 0.55)')
+		g.addColorStop(1, 'rgb(220 235 255 / 0)')
+		ctx.fillStyle = g
+		ctx.beginPath()
+		ctx.arc(q[0], q[1], size * 5, 0, Math.PI * 2)
+		ctx.fill()
+	}
 }
 
 /** Tyre smoke: puffs that swell, drift a little and fade over a few seconds. */
