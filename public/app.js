@@ -7,6 +7,7 @@ import { at } from './shared/line.js'
 import { createModels, shapeOf } from './models.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
+import { weatherFrom, drawWeather } from './weather.js'
 
 /**
  * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
@@ -379,6 +380,8 @@ function frame(ts) {
 	placeBase(ts)
 	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 	ctx.clearRect(0, 0, W, H)
+	// The weather over everything but the labels (weather.js), from the METAR or ?wx=.
+	if (!bake && params.get('wx') !== 'off') drawWeather(ctx, view, weatherFrom(data?.metar, params.get('wx')), ts, night, W, H)
 	drawPuffs(ts)
 	drawTrails(ts)
 
