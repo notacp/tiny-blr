@@ -41,6 +41,10 @@ const TEXTURE_FROM = 0.5
 const GROUND_GRAIN = 0.18
 /** A runway strip reaches this far (m) either side of the runway's edge, and this far past each end. */
 const STRIP_M = 140
+/** Painted ambient occlusion: from this scale (CSS px per metre), a band this wide (m), this dark. */
+const AO_FROM = 1.5
+const AO_M = 1.6
+const AO_ALPHA = 0.32
 const STRIP_END_M = 60
 /** From this scale (CSS px per metre) the farmland is drawn as its plots; further out the plots blur into the picture. */
 const PLOTS_FROM = 0.35
@@ -560,6 +564,34 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.closePath()
 		}
 		ctx.fill('nonzero')
+		// Soft contact shading where walls meet the ground and under each tree (ambient occlusion, painted): a blurred
+		// dark band round every building's foot, and a dark pool at each trunk. Close up only, where it shows.
+		if (s >= AO_FROM) {
+			ctx.save()
+			ctx.filter = `blur(${Math.max(1, AO_M * s * k)}px)`
+			ctx.strokeStyle = `rgb(20 24 32 / ${AO_ALPHA})`
+			ctx.lineWidth = AO_M * s
+			ctx.lineJoin = 'round'
+			ctx.beginPath()
+			for (const b of shown) {
+				const q = b.poly.map((a) => v.project(a[0], a[1]))
+				ctx.moveTo(q[0][0], q[0][1])
+				for (const r of q.slice(1)) ctx.lineTo(r[0], r[1])
+				ctx.closePath()
+			}
+			ctx.stroke()
+			ctx.fillStyle = `rgb(20 24 32 / ${AO_ALPHA})`
+			ctx.beginPath()
+			for (const t of propsFor(airport).trees) {
+				const c = v.project(t.x, t.y)
+				if (c[0] < -40 || c[1] < -40 || c[0] > v.W + 40 || c[1] > v.H + 40) continue
+				const rx = t.r * 0.3 * s
+				ctx.moveTo(c[0] + rx, c[1])
+				ctx.ellipse(c[0], c[1], rx, rx * TILT, 0, 0, Math.PI * 2)
+			}
+			ctx.fill()
+			ctx.restore()
+		}
 		// The trees' shadows: each crown's, cast along the ground from where it hangs.
 		if (s > 0.15) {
 			ctx.beginPath()

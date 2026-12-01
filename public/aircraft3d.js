@@ -1376,6 +1376,79 @@ export function treeShape() {
 /** A tree's crown radius as a share of its height, in treeShape. */
 export const TREE_CROWN = 0.35
 
+/**
+ * Trees of Bengaluru's roadsides and gardens, each one metre tall with its crown `crown` wide (radius, as a share of
+ * the height), coloured in its vertices: rain tree (a broad flat umbrella of foliage clumps), gulmohar (a smaller
+ * umbrella flecked with flame-red flowers), neem (a round head of clumps), eucalyptus (tall and narrow, pale), and
+ * coconut palm (a bare trunk under a star of drooping fronds). `share` is how common each is.
+ */
+export const TREE_KINDS = [
+	{ kind: 'rain', share: 0.32, crown: 0.62 },
+	{ kind: 'gulmohar', share: 0.12, crown: 0.5 },
+	{ kind: 'neem', share: 0.22, crown: 0.38 },
+	{ kind: 'eucalyptus', share: 0.18, crown: 0.2 },
+	{ kind: 'palm', share: 0.16, crown: 0.42 },
+]
+export function treeKindShape(kind) {
+	const r = seeded(kind.length * 131 + kind.charCodeAt(0))
+	const parts = []
+	const bark = '#6b5440'
+	const trunk = (h, w0, w1) => parts.push([new THREE.CylinderGeometry(w1, w0, h, 6).translate(0, h / 2, 0), bark])
+	/** A foliage clump: a lumpy ball at (x, y, z), `s` across, squashed by `flat`, in `colour`. */
+	const clump = (x, y, z, s, flat, colour) => {
+		// A low ball (20 faces): there are tens of thousands of trees.
+		const g = new THREE.IcosahedronGeometry(s, 0)
+		const p = g.getAttribute('position')
+		for (let i = 0; i < p.count; i++) {
+			const k = 0.85 + r() * 0.3
+			p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * flat, p.getZ(i) * k)
+		}
+		g.computeVertexNormals()
+		parts.push([g.translate(x, y, z), colour])
+	}
+	const ring = (n, rad, y, s, flat, colours) => {
+		for (let i = 0; i < n; i++) {
+			const a = (i / n) * Math.PI * 2 + r() * 0.6
+			clump(Math.cos(a) * rad, y + (r() - 0.5) * 0.06, Math.sin(a) * rad, s * (0.8 + r() * 0.4), flat, colours[Math.floor(r() * colours.length)])
+		}
+	}
+	const greens = ['#6f9a55', '#5f8c4a', '#7aa860']
+	if (kind === 'rain') {
+		trunk(0.55, 0.05, 0.03)
+		clump(0, 0.78, 0, 0.3, 0.55, greens[0])
+		ring(7, 0.4, 0.72, 0.24, 0.55, greens)
+	} else if (kind === 'gulmohar') {
+		trunk(0.5, 0.045, 0.03)
+		clump(0, 0.75, 0, 0.26, 0.6, '#6a9650')
+		ring(6, 0.32, 0.7, 0.2, 0.6, ['#d9452b', '#6f9a55', '#5f8c4a', '#e8642f', '#6a9650'])
+	} else if (kind === 'neem') {
+		trunk(0.4, 0.045, 0.03)
+		clump(0, 0.7, 0, 0.26, 0.85, greens[1])
+		ring(5, 0.2, 0.62, 0.2, 0.85, greens)
+		ring(3, 0.12, 0.86, 0.16, 0.85, greens)
+	} else if (kind === 'eucalyptus') {
+		trunk(0.6, 0.03, 0.018)
+		const pale = ['#8ea37a', '#9bae86', '#839c70']
+		for (const [y, s] of [[0.55, 0.16], [0.72, 0.15], [0.88, 0.11]]) ring(3, 0.06, y, s, 1.1, pale)
+	} else {
+		// A coconut palm: a slender trunk leaning a little, and fronds radiating from its top, drooping at the tips.
+		const lean = 0.06
+		parts.push([new THREE.CylinderGeometry(0.018, 0.028, 0.9, 6).translate(0, 0.45, 0).applyMatrix4(new THREE.Matrix4().makeRotationZ(lean)), bark])
+		const top = new THREE.Vector3(-Math.sin(lean) * 0.9, Math.cos(lean) * 0.9, 0)
+		for (let i = 0; i < 9; i++) {
+			const a = (i / 9) * Math.PI * 2 + r() * 0.3
+			const len = 0.36 + r() * 0.1
+			const f = new THREE.BoxGeometry(len, 0.012, 0.07)
+			f.translate(len / 2, 0, 0)
+			f.applyMatrix4(new THREE.Matrix4().makeRotationZ(-0.35 - r() * 0.25))
+			f.applyMatrix4(new THREE.Matrix4().makeRotationY(a))
+			parts.push([f.translate(top.x, top.y, top.z), i % 3 ? '#4f8a3e' : '#5e9848'])
+		}
+		clump(top.x, top.y, top.z, 0.05, 1, '#7a6a3a')
+	}
+	return merge(parts)
+}
+
 /** A street lamp: a 9 m pole with an arm reaching 1.8 m forward (body x) and its lamp head. */
 export function lampPostShape() {
 	return merge([

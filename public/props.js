@@ -3,6 +3,13 @@
 // matches. Shared by the 3D layer (models.js, which draws them) and the base map (basemap.js, which paints their
 // shadows). Ground metres throughout: x east, y north.
 import { T2 } from './shared/landmarks.js'
+import { TREE_KINDS } from './aircraft3d.js'
+/** Terminal 2's garden: more palms and rain trees. */
+const GARDEN_KINDS = [
+	{ kind: 'palm', share: 0.45 },
+	{ kind: 'rain', share: 0.3 },
+	{ kind: 'gulmohar', share: 0.25 },
+]
 
 /** Trees stand this far from a road's edge (m), every so often along it (m, at random between). */
 const TREE_OFF_M = 4
@@ -94,7 +101,18 @@ export function propsFor(airport) {
 	const near = (x, y) => x > b[0] - REACH_M && x < b[2] + REACH_M && y > b[1] - REACH_M && y < b[3] + REACH_M
 	const trees = []
 	const lamps = []
-	const tree = (rnd, x, y) => trees.push({ x, y, h: 5 + rnd() * 7, r: 2 + rnd() * 2.6, tone: rnd() })
+	// Each tree one of TREE_KINDS, by its share (palms more often in Terminal 2's garden); palms and eucalyptus taller.
+	const kindOf = (rnd, garden) => {
+		const pick = rnd()
+		let acc = 0
+		const kinds = garden ? GARDEN_KINDS : TREE_KINDS
+		return (kinds.find((k) => (acc += k.share) >= pick) ?? kinds[0]).kind
+	}
+	const tree = (rnd, x, y, garden = false) => {
+		const kind = kindOf(rnd, garden)
+		const h = (kind === 'palm' ? 9 : kind === 'eucalyptus' ? 12 : 6) + rnd() * 5
+		trees.push({ x, y, h, r: h * (TREE_KINDS.find((k) => k.kind === kind)?.crown ?? 0.35), tone: rnd(), kind })
+	}
 	airport.roads.forEach((road, n) => {
 		const rnd = seeded(n * 7919 + 101)
 		const w = ROAD_WIDTH[road.cls] ?? 6
@@ -154,7 +172,7 @@ export function propsFor(airport) {
 			for (let t = 3; t < len - 3; t += GARDEN_EVERY_M)
 				for (const off of GARDEN_ROWS_M) {
 					const q = [a[0] + d[0] * t + out[0] * off, a[1] + d[1] * t + out[1] * off]
-					if (!blocked(q[0], q[1], 1)) tree(rnd, q[0], q[1])
+					if (!blocked(q[0], q[1], 1)) tree(rnd, q[0], q[1], true)
 				}
 		}
 	}

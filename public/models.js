@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
@@ -70,6 +70,8 @@ const PARTS = PART.walkers + 1
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
 /** A bridge serves the stand nearest where it rests, within this distance (m). */
 const BRIDGE_STAND_M = 45
+/** Trees are drawn in patches this many metres square, each left out when out of view. */
+const TREE_CELL_M = 500
 /** How fast a bridge's cab moves (m/s) and rises (m/s), and how far it stands off the fuselage (m, cab centre). */
 const BRIDGE_SPEED = 1.0
 const BRIDGE_RISE = 0.25
@@ -540,29 +542,51 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	scene.add(bayLines)
 	// Trees and street lamps round the airfield (props.js), one draw each.
 	const { trees: treeList, lamps: postList } = propsFor(airport)
-	const trees = new THREE.InstancedMesh(treeShape(), painted, Math.max(1, treeList.length))
+	// The trees in one instanced mesh per kind (aircraft3d.js TREE_KINDS) and per patch of ground TREE_CELL_M square,
+	// so that a patch out of view is not drawn at all.
+	const trees = new THREE.Group()
+	const kindShapes = Object.fromEntries(TREE_KINDS.map(({ kind }) => [kind, treeKindShape(kind)]))
+	const cellOf = (t) => `${Math.floor(t.x / TREE_CELL_M)},${Math.floor(t.y / TREE_CELL_M)},${t.kind ?? 'neem'}`
+	const counts = new Map()
+	for (const t of treeList) counts.set(cellOf(t), (counts.get(cellOf(t)) ?? 0) + 1)
+	const cells = new Map()
+	const meshFor = (t) => {
+		const key = cellOf(t)
+		if (!cells.has(key)) {
+			const mesh = new THREE.InstancedMesh(kindShapes[t.kind ?? 'neem'], painted, counts.get(key))
+			mesh.count = 0
+			cells.set(key, mesh)
+			trees.add(mesh)
+		}
+		return cells.get(key)
+	}
 	const lampPosts = new THREE.InstancedMesh(lampPostShape(), painted, Math.max(1, postList.length))
 	{
 		const m = new THREE.Matrix4()
 		const q = new THREE.Quaternion()
 		const c = new THREE.Color()
 		const yAxis = new THREE.Vector3(0, 1, 0)
-		treeList.forEach((t, i) => {
-			const spread = t.r / TREE_CROWN / t.h
+		treeList.forEach((t) => {
+			const mesh = meshFor(t)
+			const crown = TREE_KINDS.find((k) => k.kind === (t.kind ?? 'neem')).crown
+			const spread = t.r / crown / t.h
 			m.compose(new THREE.Vector3(t.x, 0, -t.y), q.setFromAxisAngle(yAxis, t.tone * 6.28), new THREE.Vector3(t.h * spread, t.h, t.h * spread))
-			trees.setMatrixAt(i, m)
-			// Each a slightly different green.
-			const k = 0.82 + 0.34 * t.tone
-			trees.setColorAt(i, c.setRGB(k * (0.96 + 0.08 * ((t.tone * 7) % 1)), k, k * 0.95))
+			mesh.setMatrixAt(mesh.count, m)
+			// Each a slightly different shade.
+			const k = 0.88 + 0.24 * t.tone
+			mesh.setColorAt(mesh.count++, c.setRGB(k * (0.97 + 0.06 * ((t.tone * 7) % 1)), k, k * 0.96))
 		})
 		postList.forEach((p, i) => {
 			m.compose(new THREE.Vector3(p.x, 0, -p.y), q.setFromAxisAngle(yAxis, ((90 - p.hdg) * Math.PI) / 180), new THREE.Vector3(1, 1, 1))
 			lampPosts.setMatrixAt(i, m)
 		})
-		trees.count = treeList.length
 		lampPosts.count = postList.length
-		for (const mesh of [trees, lampPosts]) mesh.instanceMatrix.needsUpdate = true
-		if (trees.instanceColor) trees.instanceColor.needsUpdate = true
+		for (const mesh of [...trees.children, lampPosts]) {
+			mesh.instanceMatrix.needsUpdate = true
+			if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+		}
+		// Bounds round each patch's trees, for culling.
+		for (const mesh of trees.children) mesh.computeBoundingSphere()
 	}
 	scene.add(trees, lampPosts)
 	// Village houses round the airport (tools/ground/plots.py), one draw for all.
@@ -1054,7 +1078,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			onTiles = on
 			// Over the tiles, what stands up in the picture (buildings, trees, houses, masts, lamp posts) is drawn into the
 			// depth buffer only, first: cars and aircraft then pass behind a painted tree or building, not over it.
-			for (const mesh of [buildings, trees, houses, mastMesh, lampPosts]) {
+			for (const mesh of [buildings, ...trees.children, houses, mastMesh, lampPosts]) {
 				mesh.material = on ? depthOnly : painted
 				mesh.renderOrder = on ? -1 : 0
 			}
