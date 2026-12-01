@@ -497,60 +497,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	if (s > 0.9) for (const st of airport.stands) if (st.from && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen)) painted(ctx, v, st.ref, st.pos[0] + (st.pos[0] - st.from[0]) * 0.08, st.pos[1] + (st.pos[1] - st.from[1]) * 0.08, st.hdg + 90, 5, C.yellow)
 
 	// Lights, under the buildings so that a terminal hides those behind it.
+	drawLights(ctx, v, airport, { k, night, seen })
 	ctx.setTransform(k, 0, 0, k, 0, 0)
-	if (night > 0.05) {
-		ctx.fillStyle = `rgb(10 17 40 / ${0.72 * night})`
-		ctx.fillRect(0, 0, ctx.canvas.width / k, ctx.canvas.height / k)
-		const lamp = (x, y, colour, size, glow = 2.6) => {
-			const q = v.project(x, y, 0)
-			ctx.fillStyle = colour
-			ctx.globalAlpha = 0.16 * night
-			ctx.beginPath()
-			ctx.arc(q[0], q[1], size * glow, 0, 7)
-			ctx.fill()
-			ctx.globalAlpha = night
-			ctx.beginPath()
-			ctx.arc(q[0], q[1], size, 0, 7)
-			ctx.fill()
-		}
-		const size = Math.max(0.8, Math.min(2.2, s * 5))
-		for (const r of airport.runways) {
-			const [a, b] = [r.ends[0].pos, r.ends[1].pos]
-			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
-			const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
-			const n = [-d[1], d[0]]
-			const step = s > 0.3 ? 60 : 120
-			for (let along = 0; along <= len; along += step) for (const side of [-1, 1]) lamp(a[0] + d[0] * along + (n[0] * side * r.width) / 2, a[1] + d[1] * along + (n[1] * side * r.width) / 2, '#fff6dc', size)
-			for (let across = -r.width / 2; across <= r.width / 2; across += r.width / 8) {
-				lamp(a[0] + n[0] * across, a[1] + n[1] * across, '#5df090', size)
-				lamp(b[0] + n[0] * across, b[1] + n[1] * across, '#5df090', size)
-			}
-			// Approach lights running out from each end.
-			for (let out = 60; out <= 720; out += 60) {
-				lamp(a[0] - d[0] * out, a[1] - d[1] * out, '#fff6dc', size)
-				lamp(b[0] + d[0] * out, b[1] + d[1] * out, '#fff6dc', size)
-			}
-		}
-		if (s > 0.25) {
-			const nodes = airport.graph.nodes
-			for (const [a, , kind] of airport.graph.edges) if (kind === 0 && hits([nodes[a][0], nodes[a][1], nodes[a][0], nodes[a][1]], seen)) lamp(nodes[a][0], nodes[a][1], '#6bf0a0', size * 0.6, 2)
-		}
-		// Floodlit aprons.
-		for (const st of airport.stands) {
-			const q = v.project(st.pos[0], st.pos[1], 0)
-			const rad = 46 * s
-			if (rad < 3) continue
-			const g = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], rad)
-			g.addColorStop(0, `rgb(255 236 190 / ${0.22 * night})`)
-			g.addColorStop(1, 'rgb(255 236 190 / 0)')
-			ctx.globalAlpha = 1
-			ctx.fillStyle = g
-			ctx.beginPath()
-			ctx.ellipse(q[0], q[1], rad, rad * TILT, 0, 0, 7)
-			ctx.fill()
-		}
-		ctx.globalAlpha = 1
-	}
 
 	// Jet bridges and buildings, from the far side of the view to the near.
 	if (s > 0.2 && bridges) {
@@ -625,6 +573,68 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		}
 	}
 	ctx.setTransform(1, 0, 0, 1, 0, 0)
+}
+
+/**
+ * The night over the map: the ground darkened, and the airfield's lights (runway edges, thresholds, approach lights,
+ * taxiway centrelines, floodlit stands) on it. Drawn by drawBase, and over the baked tiles at night.
+ */
+export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(40) } = {}) {
+	const s = v.scale
+	ctx.setTransform(k, 0, 0, k, 0, 0)
+	if (night > 0.05) {
+		ctx.fillStyle = `rgb(10 17 40 / ${0.72 * night})`
+		ctx.fillRect(0, 0, ctx.canvas.width / k, ctx.canvas.height / k)
+		const lamp = (x, y, colour, size, glow = 2.6) => {
+			const q = v.project(x, y, 0)
+			ctx.fillStyle = colour
+			ctx.globalAlpha = 0.16 * night
+			ctx.beginPath()
+			ctx.arc(q[0], q[1], size * glow, 0, 7)
+			ctx.fill()
+			ctx.globalAlpha = night
+			ctx.beginPath()
+			ctx.arc(q[0], q[1], size, 0, 7)
+			ctx.fill()
+		}
+		const size = Math.max(0.8, Math.min(2.2, s * 5))
+		for (const r of airport.runways) {
+			const [a, b] = [r.ends[0].pos, r.ends[1].pos]
+			const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+			const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+			const n = [-d[1], d[0]]
+			const step = s > 0.3 ? 60 : 120
+			for (let along = 0; along <= len; along += step) for (const side of [-1, 1]) lamp(a[0] + d[0] * along + (n[0] * side * r.width) / 2, a[1] + d[1] * along + (n[1] * side * r.width) / 2, '#fff6dc', size)
+			for (let across = -r.width / 2; across <= r.width / 2; across += r.width / 8) {
+				lamp(a[0] + n[0] * across, a[1] + n[1] * across, '#5df090', size)
+				lamp(b[0] + n[0] * across, b[1] + n[1] * across, '#5df090', size)
+			}
+			// Approach lights running out from each end.
+			for (let out = 60; out <= 720; out += 60) {
+				lamp(a[0] - d[0] * out, a[1] - d[1] * out, '#fff6dc', size)
+				lamp(b[0] + d[0] * out, b[1] + d[1] * out, '#fff6dc', size)
+			}
+		}
+		if (s > 0.25) {
+			const nodes = airport.graph.nodes
+			for (const [a, , kind] of airport.graph.edges) if (kind === 0 && hits([nodes[a][0], nodes[a][1], nodes[a][0], nodes[a][1]], seen)) lamp(nodes[a][0], nodes[a][1], '#6bf0a0', size * 0.6, 2)
+		}
+		// Floodlit aprons.
+		for (const st of airport.stands) {
+			const q = v.project(st.pos[0], st.pos[1], 0)
+			const rad = 46 * s
+			if (rad < 3) continue
+			const g = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], rad)
+			g.addColorStop(0, `rgb(255 236 190 / ${0.22 * night})`)
+			g.addColorStop(1, 'rgb(255 236 190 / 0)')
+			ctx.globalAlpha = 1
+			ctx.fillStyle = g
+			ctx.beginPath()
+			ctx.ellipse(q[0], q[1], rad, rad * TILT, 0, 0, 7)
+			ctx.fill()
+		}
+		ctx.globalAlpha = 1
+	}
 }
 
 /** Taxiway names as their signs show them: black boxes with yellow letters, once per stretch. */

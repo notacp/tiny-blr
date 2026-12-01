@@ -1,6 +1,6 @@
 // The page: keeps the picture of the map, asks the server what is where, and draws the aircraft over it.
 import { makeView, sunPosition, shadowOf, nightness, TILT } from './view.js'
-import { prepare, drawBase, drawBuilding, drawNames, drawSigns } from './basemap.js'
+import { prepare, drawBase, drawBuilding, drawNames, drawSigns, drawLights } from './basemap.js'
 import { drawPlane, wheelbase } from './plane.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
@@ -99,11 +99,14 @@ function paintBase() {
 		Object.assign(base.style, { left: `${-padX}px`, top: `${-padY}px`, width: `${bw}px`, height: `${bh}px` })
 	}
 	const v = view.clone({ W: bw, H: bh })
-	const tileable = !bake && tiles.manifest?.up === view.up && night < 0.3
+	const tileable = !bake && tiles.manifest?.up === view.up
 	drawBase(bctx, v, airport, { k: dpr, night, shadow, bridges: !models, solids: !models, text: !bake && !tileable })
 	if (tileable) {
 		// The baked tiles over the painted map, where they are loaded; the signs on top of them.
 		models?.tiled(drawTiles(bctx, v))
+		// At night the daytime tiles are darkened and the airfield's lights laid over them (the 3D layer lights the
+		// windows), rather than giving up the painting for the plain map.
+		if (night > 0.05) drawLights(bctx, v, airport, { k: dpr, night })
 		bctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 		drawSigns(bctx, v, airport)
 		bctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -147,29 +150,73 @@ function drawTiles(ctx, v) {
 		for (let j = Math.floor(y0 / my); j <= Math.floor(y1 / my); j++) {
 			const key = `${z}/${i}_${j}`
 			const set = tiles.sets.find((t) => t.have.has(key))
+			const plain = tiles.sets.at(-1)
 			if (!set) {
 				all = false
 				continue
 			}
-			const src = `/${set.dir}/${key}.webp`
-			let img = tiles.images.get(src)
+			const img = tileImage(set.dir, key)
 			if (!img) {
-				img = new Image()
-				img.onload = () => (baseDrawn = undefined)
-				img.src = src
-				tiles.images.set(src, img)
-			}
-			if (!img.complete || !img.naturalWidth) {
 				all = false
 				continue
 			}
 			// A hair over size, so that no seam shows between neighbours.
 			const sx = v.W / 2 + (i * mx - v.cx) * v.scale
 			const sy = v.H / 2 - ((j + 1) * my - v.cy) * v.scale * TILT
-			ctx.drawImage(img, sx, sy, mx * v.scale + 1 / dpr, my * v.scale * TILT + 1 / dpr)
+			const [w, h] = [mx * v.scale + 1 / dpr, my * v.scale * TILT + 1 / dpr]
+			// A restyled tile beside plain ones fades into the plain tile under it on those sides, so that the edge of
+			// what has been restyled is not a hard line.
+			const open = set !== plain && plain?.have.has(key) ? [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => !set.have.has(`${z}/${i + a}_${j + b}`)) : []
+			const under = open.length && tileImage(plain.dir, key)
+			if (under) {
+				ctx.drawImage(under, sx, sy, w, h)
+				ctx.drawImage(feathered(img, set.dir + key, open), sx, sy, w, h)
+			} else ctx.drawImage(img, sx, sy, w, h)
 		}
 	ctx.setTransform(1, 0, 0, 1, 0, 0)
 	return all
+}
+
+/** A tile's picture once it has loaded (asking for it the first time), else undefined. */
+function tileImage(dir, key) {
+	const src = `/${dir}/${key}.webp`
+	let img = tiles.images.get(src)
+	if (!img) {
+		img = new Image()
+		img.onload = () => (baseDrawn = undefined)
+		img.src = src
+		tiles.images.set(src, img)
+	}
+	return img.complete && img.naturalWidth ? img : undefined
+}
+
+/** How far into a restyled tile it fades into the plain one beside unrestyled neighbours, as a share of the tile. */
+const FEATHER = 0.4
+const featheredCache = new Map()
+/**
+ * Tile picture `img` made transparent towards its `open` sides ([dx, dy] each; +y is up the view, the picture's top),
+ * fading over FEATHER of the tile. Kept, by `id`.
+ */
+function feathered(img, id, open) {
+	const k = id + open.join(';')
+	if (featheredCache.has(k)) return featheredCache.get(k)
+	const c = document.createElement('canvas')
+	c.width = img.naturalWidth
+	c.height = img.naturalHeight
+	const g = c.getContext('2d')
+	g.drawImage(img, 0, 0)
+	g.globalCompositeOperation = 'destination-in'
+	for (const [dx, dy] of open) {
+		// From the open side (transparent) to FEATHER in (opaque); the rest of the tile stays as it is.
+		const [x0, y0, x1, y1] = dx > 0 ? [c.width, 0, c.width * (1 - FEATHER), 0] : dx < 0 ? [0, 0, c.width * FEATHER, 0] : dy > 0 ? [0, 0, 0, c.height * FEATHER] : [0, c.height, 0, c.height * (1 - FEATHER)]
+		const grad = g.createLinearGradient(x0, y0, x1, y1)
+		grad.addColorStop(0, 'rgba(0,0,0,0)')
+		grad.addColorStop(1, 'rgba(0,0,0,1)')
+		g.fillStyle = grad
+		g.fillRect(0, 0, c.width, c.height)
+	}
+	featheredCache.set(k, c)
+	return c
 }
 
 /** Moves and scales the kept picture to fit the view, and says whether it must be drawn again. */
@@ -592,7 +639,8 @@ function label(it) {
 
 const WX = { BR: 'mist', FG: 'fog', HZ: 'haze', RA: 'rain', DZ: 'drizzle', TS: 'thunderstorm', SH: 'showers', FU: 'smoke', DU: 'dust' }
 function weatherText(m) {
-	if (!m?.raw) return '…'
+	// Not loaded yet, or the airport's report is missing from the feed.
+	if (!m?.raw) return data ? 'not reported' : '…'
 	const wx = (m.wx ?? []).map((c) => Object.entries(WX).filter(([k]) => c.includes(k)).map(([, v]) => v).join(' ')).filter(Boolean)
 	const sky = wx.length ? wx.join(', ') : m.cloud?.some((c) => /BKN|OVC/.test(c)) ? 'cloudy' : m.cloud?.length ? 'some cloud' : 'clear'
 	const wind = !m.wind || m.wind.kt < 2 ? 'calm' : `${m.wind.dir === undefined ? 'variable' : String(m.wind.dir).padStart(3, '0') + '°'} ${m.wind.kt} kt`
