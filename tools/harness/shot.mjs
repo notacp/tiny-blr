@@ -21,6 +21,8 @@ page.on('pageerror', (e) => problems.push(`page error: ${e.message}`))
 page.on('console', (m) => m.type() === 'error' && !/404/.test(m.text()) && problems.push(`console: ${m.text()}`))
 await page.goto(`http://localhost:${opt('port', '8899')}/${opt('query', '')}`)
 await page.waitForFunction(() => window.tiny?.items?.length > 0, null, { timeout: 20_000 })
+// The loading intro gone (it fades out once the first view's pictures are in).
+await page.waitForFunction(() => !document.getElementById('intro'), null, { timeout: 20_000 })
 const frame = opt('at') ? ['at', opt('at').split(',').map(Number)] : opt('follow') ? ['follow', opt('follow').split(',')] : undefined
 const result = await page.evaluate(async (frame) => {
 	const t = window.tiny

@@ -177,6 +177,71 @@ function drawTiles(ctx, v) {
 	return all
 }
 
+/** The intro shows at least this long (ms), and at most this long while pictures still load (ms). */
+const INTRO_MIN_MS = 2200
+const INTRO_MAX_MS = 9000
+/** How many zoom levels above the first view's tiles are loaded during the intro (each twice as sharp). */
+const PRELOAD_LEVELS = 2
+
+/**
+ * Keeps the intro (an aircraft over the clouds) up while the first view's tiles at its scale and a couple of
+ * zoom levels closer are fetched and decoded, and the 3D layer builds the aircraft in view; then lets it fade out.
+ */
+async function introUntilReady() {
+	const intro = $('intro')
+	if (!intro) return
+	const t0 = performance.now()
+	const step = (text) => ($('intro-step').textContent = text)
+	const deadline = new Promise((r) => setTimeout(r, INTRO_MAX_MS))
+	const tilesReady = (async () => {
+		// The tile sets' manifests first.
+		for (let k = 0; k < 40 && !tiles.manifest; k++) await new Promise((r) => setTimeout(r, 100))
+		const m = tiles.manifest
+		if (!m) return
+		step('Painting the ground…')
+		const want = new Set()
+		const b = view.bounds(80)
+		const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+		for (let n = 0; n <= PRELOAD_LEVELS; n++) {
+			const scale = view.scale * 2 ** n * dpr
+			let z = 0
+			while (z + 1 < m.tiles.length && m.ppm / 2 ** (z + 1) >= scale) z++
+			const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
+			// The whole view at the first level; around its middle at the closer ones.
+			const half = 2 ** -n
+			const box = [c[0] + (b[0] - c[0]) * half, c[1] + (b[1] - c[1]) * half, c[0] + (b[2] - c[0]) * half, c[1] + (b[3] - c[1]) * half]
+			const corners = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]
+			const vx = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
+			const vy = corners.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
+			for (let i = Math.floor(Math.min(...vx) / mx); i <= Math.floor(Math.max(...vx) / mx); i++)
+				for (let j = Math.floor(Math.min(...vy) / my); j <= Math.floor(Math.max(...vy) / my); j++) {
+					const key = `${z}/${i}_${j}`
+					const set = tiles.sets.find((t) => t.have.has(key))
+					if (set) want.add([set.dir, key])
+					const plain = tiles.sets.at(-1)
+					if (plain && set !== plain && plain.have.has(key)) want.add([plain.dir, key])
+				}
+		}
+		await Promise.all([...want].map(([dir, key]) => {
+			tileImage(dir, key)
+			const img = tiles.images.get(`/${dir}/${key}.webp`)
+			return img.decode().catch(() => {})
+		}))
+	})()
+	const modelsReady = (async () => {
+		for (let k = 0; k < 90; k++) {
+			if (data && (!models || models.stats().building === 0)) return
+			await new Promise((r) => setTimeout(r, 100))
+		}
+	})()
+	await Promise.race([Promise.all([tilesReady, modelsReady]), deadline])
+	step('Clearing the clouds…')
+	await new Promise((r) => setTimeout(r, Math.max(0, INTRO_MIN_MS - (performance.now() - t0))))
+	baseDrawn = undefined
+	intro.classList.add('gone')
+	setTimeout(() => intro.remove(), 1200)
+}
+
 /** A tile's picture once it has loaded (asking for it the first time), else undefined. */
 function tileImage(dir, key) {
 	const src = `/${dir}/${key}.webp`
@@ -964,10 +1029,11 @@ try {
 	sky()
 	home()
 	if (bake) {
-		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live { display: none !important }' }))
+		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live, #intro { display: none !important }' }))
 		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, matchColour, featherSeam, TILE_M }
 		throw 'baking'
 	}
+	introUntilReady()
 	poll()
 	pollBoard()
 	setInterval(() => {

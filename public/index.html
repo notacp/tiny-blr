@@ -60,6 +60,22 @@
 	.flight.live .n::after { color: var(--good); }
 	#credit { position: fixed; left: 12px; bottom: 8px; font-size: 11px; color: var(--soft); background: var(--paper); padding: 2px 8px; border-radius: 6px; }
 	#credit a { color: inherit; }
+	#intro { position: fixed; inset: 0; z-index: 20; overflow: hidden; background: #b9c2cf; transition: opacity 0.9s ease; }
+	#intro.gone { opacity: 0; pointer-events: none; }
+	#intro .sky { position: absolute; inset: -50%; background:
+		radial-gradient(ellipse 22% 14% at 20% 30%, #f3f5f8 0 40%, transparent 70%),
+		radial-gradient(ellipse 26% 16% at 70% 22%, #eef1f5 0 40%, transparent 70%),
+		radial-gradient(ellipse 30% 18% at 45% 62%, #f6f7f9 0 40%, transparent 70%),
+		radial-gradient(ellipse 24% 15% at 85% 70%, #e8ecf1 0 40%, transparent 70%),
+		radial-gradient(ellipse 20% 13% at 10% 80%, #edf0f4 0 40%, transparent 70%),
+		linear-gradient(#aeb8c6, #c9d0da); animation: drift 14s linear infinite; }
+	@keyframes drift { from { transform: translate(0, 0) } to { transform: translate(-12%, 18%) } }
+	#intro .plane { position: absolute; left: 50%; top: 42%; width: 150px; margin: -50px 0 0 -75px; transform: rotate(18deg); animation: bob 3.2s ease-in-out infinite; filter: drop-shadow(30px 60px 6px rgb(30 40 60 / 0.25)); }
+	@keyframes bob { 50% { transform: rotate(18deg) translate(0, -8px) } }
+	#intro .label { position: absolute; left: 0; right: 0; bottom: 18%; text-align: center; font-size: 22px; font-weight: 650; color: #1d2733; }
+	#intro .label span { display: block; font-size: 13px; font-weight: 500; color: #4a5664; margin-top: 2px; }
+	#intro .label i { display: block; font-style: normal; font-size: 12px; color: #5d6876; margin-top: 10px; }
+	@media (prefers-reduced-motion: reduce) { #intro .sky, #intro .plane { animation: none; } }
 	#msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 15px; color: var(--ink); }
 	@media (max-width: 720px) {
 		#hud, #card { width: calc(100vw - 24px); } #board { width: calc(100vw - 24px); top: auto; bottom: 34px; max-height: 50vh; } .hide-narrow { display: none; }
@@ -98,6 +114,20 @@
 
 <div id="credit">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Ground: contains modified Copernicus Sentinel data 2026 · Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Routes and aircraft <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> · Flights bengaluruairport.com · Weather aviationweather.gov</div>
 <div id="msg"></div>
+<!-- While the airport loads: an aircraft cruising over the clouds, then the clouds part. -->
+<div id="intro">
+	<div class="sky"></div>
+	<svg class="plane" viewBox="0 0 120 80" aria-hidden="true">
+		<g fill="#f4f5f7" stroke="#2a303a" stroke-width="1.4" stroke-linejoin="round">
+			<path d="M60 6 C64 6 65 12 65 20 L65 58 C65 66 62 74 60 76 C58 74 55 66 55 58 L55 20 C55 12 56 6 60 6 Z"/>
+			<path d="M64 30 L112 44 L112 49 L64 42 Z"/><path d="M56 30 L8 44 L8 49 L56 42 Z"/>
+			<path d="M63 64 L80 70 L80 73 L63 70 Z"/><path d="M57 64 L40 70 L40 73 L57 70 Z"/>
+			<ellipse cx="80" cy="44" rx="3.6" ry="6"/><ellipse cx="40" cy="44" rx="3.6" ry="6"/>
+		</g>
+		<path d="M60 64 L60 76" stroke="#1b2a8a" stroke-width="3"/>
+	</svg>
+	<div class="label">Tiny BLR<span>Kempegowda International, Bengaluru</span><i id="intro-step">Loading the airport…</i></div>
+</div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

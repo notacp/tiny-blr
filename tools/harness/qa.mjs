@@ -12,6 +12,7 @@ async function shot(name, { size = [1440, 900], query = '?night=0', at, act, wai
 	page.on('console', (m) => m.type() === 'error' && !/404/.test(m.text()) && errors.push(`${name}: ${m.text()}`))
 	await page.goto(`http://localhost:${port}/${query}`)
 	await page.waitForFunction(() => window.tiny?.items?.length > 0, null, { timeout: 30000 })
+	await page.waitForFunction(() => !document.getElementById('intro'), null, { timeout: 30000 })
 	if (at) await page.evaluate(([x, y, s]) => { const t = window.tiny, v = t.view; v.scale = s; v.cx = x * v.r[0] + y * v.r[1]; v.cy = x * v.u[0] + y * v.u[1]; t.touch() }, at)
 	if (act) await act(page)
 	await page.waitForFunction(() => !window.tiny.models || window.tiny.models.stats().building === 0, null, { timeout: 60000 })
