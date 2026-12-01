@@ -814,7 +814,7 @@ try {
 	home()
 	if (bake) {
 		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live { display: none !important }' }))
-		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, matchColour, TILE_M }
+		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, matchColour, featherSeam, TILE_M }
 		throw 'baking'
 	}
 	poll()
@@ -1004,4 +1004,38 @@ async function drift(a, b) {
 		}
 	// `energy`: how much edge picture `a` has at all (mean edge strength); open ground has little, and nothing to drift.
 	return { at: score(0, 0), ...best, energy: ea.energy, energyB: eb.energy }
+}
+
+/**
+ * Picture `fix` laid over picture `base` (both a block, twice a tile across) in a band along the middle, fading out
+ * either side: full strength over the middle SEAM_FULL of the width (across a vertical join) or height (a horizontal
+ * one), none beyond the middle SEAM_REACH. The rest of `base` is kept as it was. As PNG.
+ */
+const SEAM_FULL = 0.25
+const SEAM_REACH = 0.5
+async function featherSeam(base, fix, vertical) {
+	const [b, f] = await Promise.all([load(base), load(fix)])
+	const size = 2 * TILE_PX
+	const out = document.createElement('canvas')
+	out.width = out.height = size
+	const g = out.getContext('2d')
+	g.drawImage(b, 0, 0, size, size)
+	const band = document.createElement('canvas')
+	band.width = band.height = size
+	const h = band.getContext('2d')
+	h.drawImage(f, 0, 0, size, size)
+	h.globalCompositeOperation = 'destination-in'
+	const grad = vertical ? h.createLinearGradient(0, 0, size, 0) : h.createLinearGradient(0, 0, 0, size)
+	const edge = (1 - SEAM_REACH) / 2
+	const full = (1 - SEAM_FULL) / 2
+	grad.addColorStop(0, 'rgba(0,0,0,0)')
+	grad.addColorStop(edge, 'rgba(0,0,0,0)')
+	grad.addColorStop(full, 'rgba(0,0,0,1)')
+	grad.addColorStop(1 - full, 'rgba(0,0,0,1)')
+	grad.addColorStop(1 - edge, 'rgba(0,0,0,0)')
+	grad.addColorStop(1, 'rgba(0,0,0,0)')
+	h.fillStyle = grad
+	h.fillRect(0, 0, size, size)
+	g.drawImage(band, 0, 0)
+	return out.toDataURL('image/png')
 }
