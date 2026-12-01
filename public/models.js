@@ -25,11 +25,11 @@ import { trafficFor, vehicleAt, outShare } from './traffic.js'
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
 /** The outline's width in CSS pixels, at most. */
-const OUTLINE_PX = 0.8
+const OUTLINE_PX = 1.0
 /** The thinnest outline, in CSS pixels, and the model length on screen (CSS px) from which it is drawn full width. */
 const OUTLINE_MIN_PX = 0.4
 const OUTLINE_FULL_AT_PX = 120
-const INK = '#39414e'
+const INK = '#2a303a'
 /** The white of car park bay lines. */
 const BAY_PAINT = '#f4f4ef'
 const SHADOW_COLOUR = '#0e1624'
@@ -347,9 +347,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const ambient = new THREE.AmbientLight(0xffffff, 1.1)
 	scene.add(ambient)
 
-	// Shade to full light, blended smoothly between four tones rather than stepped, as a painted model is.
-	const tones = new THREE.DataTexture(new Uint8Array([110, 160, 215, 255]), 4, 1, THREE.RedFormat)
-	tones.minFilter = tones.magFilter = THREE.LinearFilter
+	// Flat fills in three close tones (shade, half-light, light) and crisp ink outlines, as the line-art tiles are drawn.
+	const tones = new THREE.DataTexture(new Uint8Array([168, 212, 255]), 3, 1, THREE.RedFormat)
+	tones.minFilter = tones.magFilter = THREE.NearestFilter
 	tones.needsUpdate = true
 	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
 	const ink = { value: new THREE.Color(INK) }

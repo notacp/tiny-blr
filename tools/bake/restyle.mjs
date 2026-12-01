@@ -37,8 +37,9 @@ const CLEAN = [
 	'composition, scale and framing exactly the same, and keep every building, roof edge, road, taxiway, runway, apron,',
 	'line and marking exactly where it is, at the same size and shape, in the same colours. Add small realistic detail',
 	'where it belongs: rooftop units, vents and fans, windows, parked cars in car park bays, hatched crossings and arrows',
-	'on roads, kerbs, planting, individual tree canopies. Keep every road and taxiway clear of vehicles. Do not add',
-	'aircraft, people, text, numbers or labels. No border, no vignette.',
+	'on roads, kerbs, planting, individual tree canopies. Keep every road and taxiway clear of vehicles. Keep aprons and',
+	'stands bare concrete with only their painted markings: no jet bridges, gangways, vehicles, carts, equipment or',
+	'objects on them, also not on the hatched boxes. Do not add aircraft, people, text, numbers or labels. No border.',
 ].join(' ')
 const PAINTED = [
 	'Repaint this image as a hand-drawn illustration of a miniature model airport seen from above at an angle, in a',
