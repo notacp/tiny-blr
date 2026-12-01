@@ -57,7 +57,11 @@ const PAINTED = [
 	'Keep it clean and tidy like a well-kept model, with only light wear. Do not add aircraft, people, figures, text,',
 	'numbers, letters or labels of any kind. No border, no vignette.',
 ].join(' ')
-const PROMPT = STYLE === 'clean' ? CLEAN : PAINTED
+/** --rural: for farmland and villages, where the model otherwise grows compounds, roads and car parks. */
+const RURAL = args0.includes('--rural')
+	? ' This piece is farmland with small villages: keep it rural. Do not add roads, tracks, car parks, compounds, factories or large buildings; houses stay small, few and where they are; water stays water and fields stay fields.'
+	: ''
+const PROMPT = (STYLE === 'clean' ? CLEAN : PAINTED) + RURAL
 /** How well a result's edges must match its input's (drift() in app.js), and how far the best match may stray (px of 256). */
 const DRIFT_MIN = 0.3
 /** Attempts at each fal call, and how long each may take (ms). */
@@ -144,7 +148,8 @@ async function one(b) {
 	const styled = await page.evaluate(([a, c]) => window.tiny.matchColour(a, c), [input, `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`])
 	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, styled])
 	// A block of open ground has too few edges to measure drift by, and nothing on it that could drift: it is kept.
-	const ok = d.energy < OPEN_GROUND_ENERGY ? d.energyB - d.energy <= OPEN_GROUND_ADDED : d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
+	// Farmland (--rural) gains furrows and hedges that lower the edge match without moving anything: only a shift fails it.
+	const ok = d.energy < OPEN_GROUND_ENERGY ? d.energyB - d.energy <= OPEN_GROUND_ADDED : RURAL ? Math.hypot(...d.shift) <= 1 && d.at > 0.15 : d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
 	const meta = { block: b, model: MODEL, prompt: PROMPT, seed, resolution: '2K', drift: d, ok, seconds: (Date.now() - t0) / 1000, made: new Date().toISOString() }
 	await mkdir(path.join(out, 'meta'), { recursive: true })
 	await writeFile(path.join(out, 'meta', `${b}.json`), JSON.stringify(meta, null, 1))
