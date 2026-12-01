@@ -251,9 +251,54 @@ function home() {
 }
 const touch = () => (viewChangedAt = performance.now())
 
+/**
+ * The model is the airport in its clearing in the clouds: the aerodrome's fence and AREA_M round it. The view may not
+ * zoom out beyond showing it all, nor move its middle off it, and only aircraft over it are shown.
+ */
+const AREA_M = 1300
+let areaBox
+/** The area's box in map metres [minX, minY, maxX, maxY]. */
+const area = () => {
+	if (!areaBox && airport) {
+		const pts = airport.airfield.flat()
+		areaBox = [Math.min(...pts.map((p) => p[0])) - AREA_M, Math.min(...pts.map((p) => p[1])) - AREA_M, Math.max(...pts.map((p) => p[0])) + AREA_M, Math.max(...pts.map((p) => p[1])) + AREA_M]
+	}
+	return areaBox
+}
+const inArea = (x, y) => {
+	const b = area()
+	return !b || (x > b[0] && x < b[2] && y > b[1] && y < b[3])
+}
+/** The area's extent across and up the view (its corners on the view's axes): [rMin, rMax, uMin, uMax]. */
+function areaOnView() {
+	const b = area()
+	const c = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+	const r = c.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
+	const u = c.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
+	return [Math.min(...r), Math.max(...r), Math.min(...u), Math.max(...u)]
+}
+/** The closest the view may zoom out (CSS px per metre): the whole area just in the window. */
+function minScale() {
+	if (!area() || !W) return 0.03
+	const [r0, r1, u0, u1] = areaOnView()
+	return Math.min(W / (r1 - r0), H / ((u1 - u0) * TILT))
+}
+/** Keeps the view within the area: zoomed in at least to minScale, its middle over the area. */
+function keepInArea() {
+	if (!area() || bake) return
+	view.scale = Math.max(view.scale, minScale())
+	// The window stays over the area: its middle is kept far enough in from the area's edges that the edges never
+	// come inside the window (or, where the area is narrower than the window, at the area's middle).
+	const [r0, r1, u0, u1] = areaOnView()
+	const hw = W / 2 / view.scale
+	const hh = H / 2 / (view.scale * TILT)
+	view.cx = r1 - r0 > 2 * hw ? Math.max(r0 + hw, Math.min(r1 - hw, view.cx)) : (r0 + r1) / 2
+	view.cy = u1 - u0 > 2 * hh ? Math.max(u0 + hh, Math.min(u1 - hh, view.cy)) : (u0 + u1) / 2
+}
+
 function zoomAt(sx, sy, factor) {
 	const g = view.ground(sx, sy)
-	view.scale = Math.max(0.03, Math.min(7, view.scale * factor))
+	view.scale = Math.max(minScale(), Math.min(7, view.scale * factor))
 	view.cx = g[0] * view.r[0] + g[1] * view.r[1] - (sx - W / 2) / view.scale
 	view.cy = g[0] * view.u[0] + g[1] * view.u[1] + (sy - H / 2) / (view.scale * TILT)
 	touch()
@@ -428,6 +473,7 @@ function frame(ts) {
 		view.cy += (g[1] - view.cy) * e
 		touch()
 	} else if (follow && !followed) follow = false
+	keepInArea()
 	placeBase(ts)
 	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 	ctx.clearRect(0, 0, W, H)
@@ -444,7 +490,8 @@ function frame(ts) {
 		const drawn = []
 		for (const it of items) {
 			const s = view.project(it.x, it.y, it.z)
-			if (s[0] < -300 || s[0] > W + 300 || s[1] < -300 || s[1] > H + 300) {
+			// Only aircraft over the airport's area are drawn (the rest are out under the clouds); all stay listed.
+			if (!inArea(it.x, it.y) || s[0] < -300 || s[0] > W + 300 || s[1] < -300 || s[1] > H + 300) {
 				it.hit = undefined
 				continue
 			}
@@ -494,6 +541,10 @@ function frame(ts) {
 			continue
 		}
 		const it = o.it
+		if (!inArea(it.x, it.y)) {
+			it.hit = undefined
+			continue
+		}
 		const s = view.project(it.x, it.y, it.z)
 		if (s[0] < -200 || s[0] > W + 200 || s[1] < -200 || s[1] > H + 200) {
 			it.hit = undefined
@@ -572,6 +623,7 @@ function drawPuffs(ts) {
 function drawTrails(ts) {
 	ctx.lineCap = 'round'
 	for (const trail of trails.values()) {
+		if (trail.length && !inArea(trail.at(-1)[0], trail.at(-1)[1])) continue
 		for (let i = 1; i < trail.length; i++) {
 			const a = trail[i - 1]
 			const b = trail[i]
