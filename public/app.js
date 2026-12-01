@@ -401,7 +401,7 @@ function frame(ts) {
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
 				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed, ghost: it.parked?.assumed,
-				serviced: it.phase === 'parked', flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
+				serviced: it.phase === 'parked', phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
 		models.update(drawn, { view, night, sun, shadow })

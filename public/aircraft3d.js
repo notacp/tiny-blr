@@ -1384,6 +1384,19 @@ export function busShape() {
 	])
 }
 
+/**
+ * A person standing, 1.75 m tall, facing +x: dark trousers, a high-visibility vest in `vest` colour, a head; arms out
+ * to the sides when `signalling` (a marshaller's wands).
+ */
+export function personShape(vest = '#ff7a1a', signalling = false) {
+	const legs = new THREE.BoxGeometry(0.28, 0.85, 0.36).translate(0, 0.43, 0)
+	const body = new THREE.BoxGeometry(0.3, 0.65, 0.44).translate(0, 1.18, 0)
+	const head = new THREE.SphereGeometry(0.13, 8, 6).translate(0, 1.62, 0)
+	const parts = [[legs, '#2c3036'], [body, vest], [head, '#7a5a44']]
+	if (signalling) for (const side of [-1, 1]) parts.push([new THREE.BoxGeometry(0.1, 0.1, 0.75).translate(0.05, 1.45, side * 0.55), '#ff3b1f'])
+	return merge(parts)
+}
+
 /** One car: a body and a cabin, nose along +x, sat on the ground. */
 export function carShape() {
 	return merge([
@@ -1392,71 +1405,86 @@ export function carShape() {
 	])
 }
 
+/** The vehicles of a turnaround, in the order they usually arrive at the aircraft. */
+export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2']
+
 /**
- * The vehicles that crowd round an aircraft on its stand, in the frame of its nose wheel (model axes: x forward, z
- * right): a belt loader at the forward hold, a tug with baggage carts, a fuel truck under the wing, a catering truck at
- * a rear door and a power unit at the nose. Which of them are there depends on `seed`.
+ * The vehicles that crowd round an aircraft on its stand, each its own geometry in the frame of the nose wheel
+ * (model axes: x forward, z right), parked where it works: a ground power unit at the nose, a belt loader up to the
+ * forward hold, a tug with baggage carts, a fuel truck under the right wing, a catering truck raised to a rear door,
+ * and on a widebody a second loader at the rear hold. Returns { [name]: { g, at: [x, z] where it stands } }; which of
+ * them come to a given aircraft is decided by whoever draws them.
  */
-export function buildService(shape, seed) {
+export function buildService(shape) {
 	const { L, R, zc, S, noseX, wide } = shape
-	const rnd = seeded(seed)
 	const rel = (x) => x - noseX // body x to the nose wheel's frame
 	const right = (d) => -(R + d) // body y of a point d metres out from the right side
-	const parts = []
-	const box = (x0, x1, y, z, w, h, colour) => parts.push([beam([rel(x0), y, z], [rel(x1), y, z], w, h), colour])
-	const wheels = (x0, x1, y, w) => {
-		for (const x of [x0 + 0.5, x1 - 0.5]) for (const s of [1, -1]) parts.push([wheel(rel(x), y + s * w * 0.45, 0.35, 0.35, 0.25), COLOURS.tyre])
-	}
 	const door = zc - R * 0.55
-	// Belt loader up to the forward hold, on the right side.
-	if (rnd() < 0.85) {
+	const out = {}
+	const vehicle = (name, fn) => {
+		const parts = []
+		const box = (x0, x1, y, z, w, h, colour) => parts.push([beam([rel(x0), y, z], [rel(x1), y, z], w, h), colour])
+		const wheels = (x0, x1, y, w) => {
+			for (const x of [x0 + 0.5, x1 - 0.5]) for (const sd of [1, -1]) parts.push([wheel(rel(x), y + sd * w * 0.45, 0.35, 0.35, 0.25), COLOURS.tyre])
+		}
+		const at = fn(box, wheels, parts)
+		// Each vehicle is drawn about its own spot, so that it can be driven there.
+		const g = merge(parts)
+		g.translate(-at[0], 0, -at[1])
+		out[name] = { g, at }
+	}
+	const spot = (x, y) => [rel(x), -y] // model frame: x forward, z to the right (body y to the left)
+	vehicle('belt', (box, wheels, parts) => {
 		const x = L / 2 - 0.27 * L
 		const y = right(5.5)
 		box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
 		wheels(x - 3.2, x + 2.4, y, 2)
 		parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
-	}
-	// A tug and its baggage carts trailing back from it.
-	if (rnd() < 0.8) {
+		return spot(x - 0.4, y)
+	})
+	vehicle('tug', (box, wheels) => {
 		const x = L / 2 - 0.36 * L
 		const y = right(13)
 		box(x, x + 2.6, y, 0.75, 1.6, 0.9, '#f0c020')
 		wheels(x, x + 2.6, y, 1.6)
-		for (let k = 0; k < 2 + Math.floor(rnd() * 3); k++) {
+		for (let k = 0; k < 3; k++) {
 			const cx = x - 1.2 - k * 3.6
 			box(cx - 2.8, cx, y, 0.85, 1.5, 0.9, k % 2 ? '#6d7f94' : '#7d8fa4')
 			wheels(cx - 2.8, cx, y, 1.5)
 		}
-	}
-	// A fuel truck under the right wing.
-	if (rnd() < 0.6) {
+		return spot(x - 4, y)
+	})
+	vehicle('fuel', (box, wheels) => {
 		const x = 0.05 * L
 		const y = -(S * 0.2 + 3)
 		box(x - 4.5, x + 1.5, y, 1.4, 2.4, 2.2, '#e8e6e0')
 		box(x + 1.5, x + 3.6, y, 1.2, 2.4, 1.9, '#d23b2a')
 		wheels(x - 4.5, x + 3.6, y, 2.4)
-	}
-	// A catering truck raised to a rear door.
-	if (rnd() < 0.5) {
+		return spot(x - 0.5, y)
+	})
+	vehicle('catering', (box, wheels) => {
 		const x = -L / 2 + 0.17 * L
 		const y = right(3.4)
 		box(x - 3, x + 3, y, 0.8, 2.4, 0.8, '#d7dade')
 		box(x - 2.8, x + 2.4, y, door - 0.2, 2.4, 2.5, '#f4f4f2')
 		wheels(x - 3, x + 3, y, 2.4)
-	}
-	// A ground power unit by the nose.
-	if (rnd() < 0.7) {
+		return spot(x, y)
+	})
+	vehicle('gpu', (box, wheels) => {
 		const x = L / 2 - 0.08 * L
 		const y = right(3)
 		box(x - 1.2, x + 1.2, y, 0.7, 1.3, 1.1, '#3d6e9e')
 		wheels(x - 1.2, x + 1.2, y, 1.3)
-	}
-	// A widebody's second loader at the rear hold.
-	if (wide && rnd() < 0.7) {
-		const x = -L / 2 + 0.3 * L
-		const y = right(5.5)
-		box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
-		parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
-	}
-	return parts.length ? merge(parts) : undefined
+		return spot(x, y)
+	})
+	if (wide)
+		vehicle('belt2', (box, wheels, parts) => {
+			const x = -L / 2 + 0.3 * L
+			const y = right(5.5)
+			box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
+			wheels(x - 3.2, x + 2.4, y, 2)
+			parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
+			return spot(x - 0.4, y)
+		})
+	return out
 }

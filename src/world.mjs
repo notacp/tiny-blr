@@ -21,6 +21,15 @@ import { readFileSync } from 'node:fs'
  * eAIP): Map of stand to { blocks: [stands], when: 'any' | 'widebody' }. Empty where the file is missing. Passed to a
  * World for the real airport only; a made-up airfield's stand numbers would match them by chance.
  */
+/** BLR's stands with visual docking guidance (the eAIP's AD 2.9 list); the others are marshalled. Empty when missing. */
+export const VOBL_DOCKING = (() => {
+	try {
+		return JSON.parse(readFileSync(new URL('../authored/vobl-stands.json', import.meta.url), 'utf8')).dockingGuidance ?? []
+	} catch {
+		return []
+	}
+})()
+
 export const VOBL_STAND_RULES = (() => {
 	try {
 		// A Map, so that a stand named like an object property ('constructor') finds nothing rather than a function.

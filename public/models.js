@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, busShape, carsFor, carShape, houseShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
@@ -40,14 +40,32 @@ const SHADOW_BLUR_PX = [1, 4]
 const BUILD_MS = 4
 /** A jet bridge's outline is sized as for a model this long, in metres (a typical walkway). */
 const BRIDGE_M = 20
-/** Layouts of the vans round a parked aircraft; each aircraft takes one, by its id. */
-const CREWS = 5
+/** The vehicles of a turnaround (aircraft3d.js SERVICE), each a part of the aircraft's model. */
+const CREWS = SERVICE.length
+/** How likely each vehicle is to be at a given aircraft (decided by its id), in SERVICE's order. */
+const SERVICE_CHANCE = [0.7, 0.85, 0.8, 0.6, 0.5, 0.75]
+/** When each turns up after the aircraft parks (s), and how long its drive in takes (s). */
+const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110]
+const SERVICE_DRIVE_S = 25
+/** Where each drives in from, relative to its spot (m: back along the aircraft, out to its right). */
+const SERVICE_FROM = [-12, 45]
+/** Aircraft first seen parked this soon after the layer starts (ms) were there before: their vehicles are in place. */
+const SERVICE_SETTLE_MS = 5000
+/** A marshaller comes out when the aircraft is this close (m), stays this long after it stops (ms), and stands this far
+ * ahead of the stop point (m). */
+const MARSHAL_FROM_M = 250
+const MARSHAL_AFTER_MS = 60_000
+const MARSHAL_AHEAD_M = 14
+/** A turnaround's vehicles are all in place this long after it parks (ms); until then the picture keeps changing. */
+const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + SERVICE_DRIVE_S) * 1000
 
 /** The parts of an aircraft model, each moved by its own matrix. Crew layouts take the numbers from `crew` up. */
 const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGear: 5 + CREWS, reverser: 6 + CREWS, panel: 7 + CREWS }
 /** Moving surfaces (flaps, spoilers, slats, both sides) a model may have, each a part. */
 const PANELS = 10
-const PARTS = PART.panel + PANELS
+/** Two wing walkers at the wingtips during pushback, one part after the moving surfaces. */
+PART.walkers = PART.panel + PANELS
+const PARTS = PART.walkers + 1
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
 /** A bridge serves the stand nearest where it rests, within this distance (m). */
@@ -457,6 +475,35 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		mine.sort((a, b) => b.end[0] * f[0] + b.end[1] * f[1] - (a.end[0] * f[0] + a.end[1] * f[1])).forEach((d, i) => (d.door = i))
 	}
 	let bridgeClock = performance.now()
+	/** Two wing walkers, a little beyond each wingtip, in the frame of the nose wheel (model axes: x forward, z right). */
+	const walkers = (shape) => {
+		const x = shape.mainX - 0.12 * shape.L - shape.noseX
+		const one = (side) => personShape('#ffd21f').translate(x, 0, side * (shape.S / 2 + 2))
+		const g = new THREE.BufferGeometry()
+		const a = one(1)
+		const b = one(-1)
+		for (const name of Object.keys(a.attributes)) g.setAttribute(name, new THREE.Float32BufferAttribute([...a.getAttribute(name).array, ...b.getAttribute(name).array], a.getAttribute(name).itemSize))
+		g.setIndex([...a.getIndex().array, ...[...b.getIndex().array].map((k) => k + a.getAttribute('position').count)])
+		return g
+	}
+	// Marshallers: at stands with no visual docking guidance (the eAIP's list), one stands ahead of the stop line, wands
+	// out, while an aircraft taxis in to that stand and for a little after it stops.
+	// (The eAIP writes stands as 02, the map as 2.)
+	const plain = (ref) => ref.replace(/^0+(?=\d)/, '')
+	const guided = new Set((airport.dockingGuidance ?? []).map(plain))
+	const marshalled = (airport.stands ?? []).filter((st) => airport.dockingGuidance?.length && !st.ref.startsWith('#') && !guided.has(plain(st.ref)))
+	const marshallers = new THREE.InstancedMesh(personShape('#ff7a1a', true), painted, Math.max(1, marshalled.length))
+	marshallers.frustumCulled = false
+	marshallers.count = 0
+	scene.add(marshallers)
+	// When each aircraft was first drawn parked (ms, performance clock), for its turnaround; aircraft parked when the
+	// layer started count as parked long ago.
+	const started = performance.now()
+	const parkedSince = new Map()
+	const serviceStart = (id) => {
+		if (!parkedSince.has(id)) parkedSince.set(id, performance.now() - started < SERVICE_SETTLE_MS ? -1e9 : performance.now())
+		return parkedSince.get(id)
+	}
 	const masts = buildMasts(airport.aprons ?? [])
 	const mastMesh = new THREE.Mesh(masts.geometry, painted)
 	scene.add(mastMesh)
@@ -647,8 +694,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	function* build(k, type, cat, paint) {
 		const a = buildAircraft(type, cat, paint)
 		yield
-		const crews = []
-		for (let v = 0; v < CREWS; v++) crews.push(buildService(a.shape, v * 977 + 31))
+		const crews = buildService(a.shape)
 		yield
 		const blades = a.props.map((p) => propeller(p.r, p.n).blades.translate(p.x, p.z, -p.y))
 		const geometry = assemble([
@@ -661,11 +707,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			...a.panels.slice(0, PANELS).map((p, i) => [p.g, PART.panel + i, p.colour]),
 			...blades.map((g) => [g, PART.blades]),
 			[tugGeometry, PART.tug],
-			...crews.map((g, v) => [g, PART.crew + v]),
+			...SERVICE.map((name, v) => [crews[name]?.g, PART.crew + v]),
+			[walkers(a.shape), PART.walkers],
 		])
 		yield
 		renderer.initTexture(a.livery)
-		Object.assign(k, { s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
+		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
 	}
@@ -758,7 +805,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// The cab turns to face the fuselage once it is nearly there; otherwise it looks along the tunnel.
 				d.face = face && gap < 2 ? face : undefined
 			}
-			const bridgeKey = docks.map((d) => `${d.cur[0].toFixed(1)},${d.cur[1].toFixed(1)},${d.sill.toFixed(2)},${d.face ? 1 : 0}`).join(';')
+			// Turnarounds still arriving keep the picture moving; aircraft no longer parked forget their turnaround.
+			for (const id of parkedSince.keys()) if (!items.some((i) => i.id === id && i.serviced)) parkedSince.delete(id)
+			const arriving = [...parkedSince.values()].some((t) => tick - t < SERVICE_BUSY_MS) ? Math.floor(tick / TRAFFIC_STEP_MS) : 0
+			const bridgeKey = arriving + ':' + docks.map((d) => `${d.cur[0].toFixed(1)},${d.cur[1].toFixed(1)},${d.sill.toFixed(2)},${d.face ? 1 : 0}`).join(';')
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
@@ -766,6 +816,21 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
+
+			// Marshallers, at the stands their aircraft are taxiing in to (or have just stopped on).
+			marshallers.count = 0
+			if (s > 0.6)
+				for (const st of marshalled) {
+					const coming = items.some((i) => i.stand === st.ref && ((i.phase === 'taxi-in' && Math.hypot(i.x - st.pos[0], i.y - st.pos[1]) < MARSHAL_FROM_M) || (i.serviced && tick - (parkedSince.get(i.id) ?? -1e9) < MARSHAL_AFTER_MS)))
+					if (!coming) continue
+					const f = [Math.sin((st.hdg * Math.PI) / 180), Math.cos((st.hdg * Math.PI) / 180)]
+					const p = [st.pos[0] + f[0] * MARSHAL_AHEAD_M, st.pos[1] + f[1] * MARSHAL_AHEAD_M]
+					// Facing the aircraft, back along the stand's heading.
+					const m = new THREE.Matrix4().makeTranslation(p[0], 0, -p[1]).multiply(new THREE.Matrix4().makeRotationY(((90 - st.hdg - 180) * Math.PI) / 180))
+					marshallers.setMatrixAt(marshallers.count++, m)
+				}
+			marshallers.instanceMatrix.needsUpdate = true
+			marshallers.visible = marshallers.count > 0
 
 			// Road traffic, where the view can see it.
 			for (const mesh of Object.values(fleets)) mesh.count = 0
@@ -915,9 +980,23 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				})
 				for (let j = kind.panels.length; j < PANELS; j++) kind.part(n, PART.panel + j, undefined)
 				kind.part(n, PART.tug, it.towed && s > 0.25 ? tugAt : undefined)
+				kind.part(n, PART.walkers, it.towed && s > 0.6 ? identity : undefined)
+				// The turnaround: each vehicle that comes to this aircraft drives in from the service road on its right, in turn,
+				// after it has parked; an aircraft already parked when the page opened has them all in place.
+				const since = it.serviced ? serviceStart(it.id) : undefined
 				let hash = 0
 				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-				for (let c = 0; c < CREWS; c++) kind.part(n, PART.crew + c, c === hash % CREWS && it.serviced && s > 0.45 && !it.ghost ? identity : undefined)
+				SERVICE.forEach((name, c) => {
+					const spot = kind.crewAt[c]
+					const comes = spot && since !== undefined && s > 0.45 && ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c]
+					const p = comes ? Math.min(1, ((tick - since) / 1000 - SERVICE_DUE_S[c]) / SERVICE_DRIVE_S) : -1
+					if (p < 0) return kind.part(n, PART.crew + c, undefined)
+					const e = p * p * (3 - 2 * p)
+					// Facing the way it drives, straightening up over the last part of the way in.
+					const yaw = Math.atan2(SERVICE_FROM[1], -SERVICE_FROM[0]) * (1 - Math.min(1, Math.max(0, (p - 0.55) / 0.45)))
+					m.makeTranslation(spot[0] + SERVICE_FROM[0] * (1 - e), 0, spot[1] + SERVICE_FROM[1] * (1 - e)).multiply(m2.makeRotationY(yaw))
+					kind.part(n, PART.crew + c, m)
+				})
 				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
 
 				whole.multiplyMatrices(root, tilt)
