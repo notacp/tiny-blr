@@ -26,7 +26,8 @@ const PROMPT = (vertical) =>
 	[
 		`This picture is two pieces of one map illustration joined down the ${vertical ? 'middle, left and right' : 'middle, top and bottom'};`,
 		'the ground, grass and earth change tone and texture abruptly at the join. Repaint it as one continuous illustration',
-		'with no visible join: carry the ground tones and textures smoothly across the middle. Keep every building, roof, road,',
+		'with no visible join: carry the ground tones and textures smoothly across the middle. All ground is flat and level: no',
+		'pits, holes, mounds, dunes, ditches or relief. Keep every building, roof, road,',
 		'runway, taxiway, apron, line, marking, car and tree exactly where it is, at the same size, shape and colour, in the same',
 		'style (flat colours, smooth shading, thin dark outlines). Do not add or remove anything. No text, no border.',
 	].join(' ')

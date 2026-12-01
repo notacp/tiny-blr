@@ -13,6 +13,7 @@ const C = {
 	urban: '#dedbd0',
 	water: '#5d7766',
 	airfield: '#93b47c',
+	strip: '#b9b088',
 	road: '#8d9096',
 	roadEdge: '#d4d1c8',
 	rail: '#8d8a84',
@@ -38,6 +39,9 @@ const BUILDING = {
 const TEXTURE_FROM = 0.5
 /** How strongly the grass texture's grain shows over the Sentinel-2 ground (0 to 1). */
 const GROUND_GRAIN = 0.18
+/** A runway strip reaches this far (m) either side of the runway's edge, and this far past each end. */
+const STRIP_M = 140
+const STRIP_END_M = 60
 /** From this scale (CSS px per metre) the farmland is drawn as its plots; further out the plots blur into the picture. */
 const PLOTS_FROM = 0.35
 const bunds = new Map()
@@ -251,6 +255,22 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
 			ctx.globalAlpha = 1
 		}
+		// The runway strips: level, evenly mown grass either side of each runway and past its ends, as a strip is kept
+		// (no ditches, mounds or bare patches near a runway).
+		ctx.fillStyle = ground('grass', C.strip)
+		ctx.lineCap = 'butt'
+		for (const r of airport.runways) {
+			const [a, b] = [r.line[0], r.line.at(-1)]
+			const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+			const d = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+			const n = [-d[1], d[0]]
+			const w = r.width / 2 + STRIP_M
+			const at = (t, o) => [a[0] + d[0] * t + n[0] * o, a[1] + d[1] * t + n[1] * o]
+			ctx.beginPath()
+			trace(ctx, [at(-STRIP_END_M, -w), at(len + STRIP_END_M, -w), at(len + STRIP_END_M, w), at(-STRIP_END_M, w)], true)
+			ctx.fill()
+		}
+		ctx.lineCap = 'round'
 		// Water's edges as the map draws them, sharper than 10 m pixels, in the lakes' own olive.
 		ctx.globalAlpha = 0.6
 		fillAll(airport.cover, C.water, (f) => f.kind === 'water')
