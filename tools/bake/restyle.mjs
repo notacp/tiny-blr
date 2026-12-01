@@ -65,6 +65,10 @@ const CALL_MS = 300_000
 const DRIFT_SLACK = 0.03
 /** Below this mean edge strength (drift()'s energy) a block is open ground, kept without the drift test. */
 const OPEN_GROUND_ENERGY = 12
+/** ...and is rejected if its restyle gains more edge strength than this: the model invented things on empty land. */
+const OPEN_GROUND_ADDED = 25
+/** Said of an open-ground block, which otherwise tempts the model to invent a town on it. */
+const OPEN_GROUND_LINE = ' This piece shows only open ground: do not add any buildings, roads, streets, tracks, car parks, fences or structures of any kind; only give the ground its texture.'
 
 const env = Object.fromEntries(
 	(await readFile(path.join(root, '.env'), 'utf8').catch(() => ''))
@@ -103,6 +107,8 @@ async function one(b) {
 	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, '0', `${k}.webp`))))).every(Boolean)) return
 	const input = await page.evaluate((urls) => window.tiny.block(urls), await Promise.all(kids.map((k) => (have.has(k) ? asURL(path.join(from, '0', `${k}.webp`)) : null))))
 	// A seed from the block's name, so the same block comes out the same.
+	// Open ground (few edges in the bake) gets a line forbidding new structures.
+	const open = (await page.evaluate((a) => window.tiny.drift(a, a), input)).energy < OPEN_GROUND_ENERGY
 	const seed = [...b].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 17)
 	const t0 = Date.now()
 	let res
@@ -112,7 +118,7 @@ async function one(b) {
 			res = await fetch(`https://fal.run/${MODEL}`, {
 				method: 'POST',
 				headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
-				body: JSON.stringify({ prompt: PROMPT, image_urls: [input], resolution: '2K', output_format: 'png', seed, num_images: 1 }),
+				body: JSON.stringify({ prompt: PROMPT + (open ? OPEN_GROUND_LINE : ''), image_urls: [input], resolution: '2K', output_format: 'png', seed, num_images: 1 }),
 				signal: AbortSignal.timeout(CALL_MS),
 			})
 			if (res.ok || res.status < 500) break
@@ -137,7 +143,7 @@ async function one(b) {
 	const styled = await page.evaluate(([a, c]) => window.tiny.matchColour(a, c), [input, `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`])
 	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, styled])
 	// A block of open ground has too few edges to measure drift by, and nothing on it that could drift: it is kept.
-	const ok = d.energy < OPEN_GROUND_ENERGY || (d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK)
+	const ok = d.energy < OPEN_GROUND_ENERGY ? d.energyB - d.energy <= OPEN_GROUND_ADDED : d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
 	const meta = { block: b, model: MODEL, prompt: PROMPT, seed, resolution: '2K', drift: d, ok, seconds: (Date.now() - t0) / 1000, made: new Date().toISOString() }
 	await mkdir(path.join(out, 'meta'), { recursive: true })
 	await writeFile(path.join(out, 'meta', `${b}.json`), JSON.stringify(meta, null, 1))

@@ -1003,5 +1003,5 @@ async function drift(a, b) {
 			if (v > best.best) best = { best: v, shift: [dx, dy] }
 		}
 	// `energy`: how much edge picture `a` has at all (mean edge strength); open ground has little, and nothing to drift.
-	return { at: score(0, 0), ...best, energy: ea.energy }
+	return { at: score(0, 0), ...best, energy: ea.energy, energyB: eb.energy }
 }
