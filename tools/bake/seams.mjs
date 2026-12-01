@@ -63,10 +63,16 @@ for (const b of blocks) {
 	if (inScope(b) && inScope(`${bi}_${bj + 1}`)) joins.push({ name: `${b}/${bi}_${bj + 1}`, i: 2 * bi, j: 2 * bj + 1, vertical: false })
 }
 joins.sort((a, b) => Number(b.vertical) - Number(a.vertical))
+// Joins already done (kept or rejected) are not sent again, so that a run stopped part way can be resumed.
+const donePath = path.join(dir, 'seams-done.txt')
+const done = new Set((await readFile(donePath, 'utf8').catch(() => '')).split('\n').filter(Boolean))
+const before = joins.length
+joins.splice(0, joins.length, ...joins.filter((j) => !done.has(j.name)))
+if (before > joins.length) console.log(`${before - joins.length} joins already done`)
 console.log(`${joins.length} joins between ${[...blocks].filter(inScope).length} restyled blocks (about $${(joins.length * 0.065).toFixed(2)})`)
 
 await mkdir(path.join(root, 'out'), { recursive: true })
-await cp(path.join(dir, '0'), path.join(root, 'out/seams-before'), { recursive: true })
+if (!done.size) await cp(path.join(dir, '0'), path.join(root, 'out/seams-before'), { recursive: true })
 
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
 const page = await browser.newPage({ viewport: { width: 1024, height: 1024 } })
@@ -102,6 +108,7 @@ for (const s of joins) {
 	const fixed = await page.evaluate(([a, c]) => window.tiny.matchColour(a, c), [input, raw])
 	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, fixed])
 	const ok = d.energy < OPEN_GROUND_ENERGY ? d.energyB - d.energy <= OPEN_GROUND_ADDED : d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
+	await writeFile(donePath, `${s.name}\n`, { flag: 'a' })
 	console.log(`join ${s.name}: ${ok ? 'kept' : 'REJECTED'}; edges ${d.at.toFixed(2)}, energy ${d.energy.toFixed(1)} -> ${d.energyB.toFixed(1)}`)
 	if (!ok) {
 		await save(path.join(root, 'out/seams-rejected', `${s.name.replace(/[|/]/g, '-')}.png`), fixed)
