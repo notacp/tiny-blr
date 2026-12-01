@@ -61,7 +61,12 @@
 	#credit { position: fixed; left: 12px; bottom: 8px; font-size: 11px; color: var(--soft); background: var(--paper); padding: 2px 8px; border-radius: 6px; }
 	#credit a { color: inherit; }
 	#msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 15px; color: var(--ink); }
-	@media (max-width: 720px) { #hud, #card { width: calc(100vw - 24px); } #board { width: calc(100vw - 24px); top: auto; bottom: 34px; max-height: 50vh; } .hide-narrow { display: none; } }
+	@media (max-width: 720px) {
+		#hud, #card { width: calc(100vw - 24px); } #board { width: calc(100vw - 24px); top: auto; bottom: 34px; max-height: 50vh; } .hide-narrow { display: none; }
+		/* On a phone the map comes first: a compact panel, a card that leaves the map in view, a smaller credit line. */
+		#hud { padding: 10px 12px; } #hud .sub, #hud .feeds { display: none; } #hud .buttons { margin-top: 6px; }
+		#card { max-height: 36vh; bottom: 40px; } #credit { font-size: 9px; right: 12px; line-height: 1.35; }
+	}
 </style>
 </head>
 <body>
@@ -70,8 +75,8 @@
 <div id="hud" class="card">
 	<h1>Tiny BLR <span id="clock"></span></h1>
 	<div class="sub">Kempegowda International, Bengaluru. Live.</div>
-	<div class="row"><span>Weather</span><b id="wx">…</b></div>
-	<div class="row"><span>Runways</span><b id="rw">…</b></div>
+	<div class="row hide-narrow"><span>Weather</span><b id="wx">…</b></div>
+	<div class="row hide-narrow"><span>Runways</span><b id="rw">…</b></div>
 	<div class="row"><span>On the map</span><b id="count">…</b></div>
 	<div class="row hide-narrow"><span>Last hour</span><b id="hour">…</b></div>
 	<div class="row hide-narrow"><span>Typical taxi</span><b id="taxi">…</b></div>

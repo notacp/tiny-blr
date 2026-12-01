@@ -786,7 +786,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const it = d.stand && items.find((i) => i.serviced && Math.hypot(i.x - d.stand.pos[0], i.y - d.stand.pos[1]) < 15)
 				const sh = it && shapeOf(it.type, it.cat)
 				// A second bridge serves only a widebody's second door; a narrowbody takes one bridge.
-				if (it && (d.door === 0 || sh.wide)) {
+				// Turboprops board by stairs at BLR; only jets take a bridge.
+				if (it && !sh.prop && (d.door === 0 || sh.wide)) {
 					const doors = AIRFRAMES[it.type]?.doors
 					// The first bridge to the forward door, a second to the next main door.
 					const along = d.door === 0 ? (doors?.[0] ?? 0.13 * sh.L) : (doors?.[1] ?? 0.3 * sh.L)

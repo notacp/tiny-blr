@@ -72,6 +72,8 @@ let meterRenders = 0
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })
 const hm = (ms) => (ms ? time.format(ms) : '—')
+/** A span of seconds as people say it: 40 s, 12 min, 3 h 5 min. */
+const ago = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`)
 const serverNow = () => Date.now() + offset
 
 // The map picture
@@ -187,7 +189,9 @@ function placeBase(now) {
 }
 
 function home() {
-	const b = airport.box
+	// Framed on the runways and aprons, the airport itself, rather than all of its fenced land.
+	const core = [...airport.runways.flatMap((r) => r.line), ...airport.aprons.flatMap((a) => a.poly)]
+	const b = core.length ? [Math.min(...core.map((p) => p[0])), Math.min(...core.map((p) => p[1])), Math.max(...core.map((p) => p[0])), Math.max(...core.map((p) => p[1]))] : airport.box
 	const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
 	const corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
 	const rx = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
@@ -609,7 +613,10 @@ function renderHud() {
 	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out`
 	$('hour').title = s.watched ? 'Landings and take-offs this model has seen in the last hour' : 'From the airport feed'
 	const mins = (v) => (v === undefined ? '–' : Math.round(v))
-	$('taxi').textContent = s.taxiInMin !== undefined || s.taxiOutMin !== undefined ? `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min` : '—'
+	const taxiKnown = s.taxiInMin !== undefined || s.taxiOutMin !== undefined
+	$('taxi').textContent = taxiKnown ? `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min` : '—'
+	// Shown only once there is something to say.
+	$('taxi').parentElement.style.display = taxiKnown ? '' : 'none'
 	const names = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
 	$('feeds').innerHTML = Object.entries(names).map(([k, name]) => {
 		const f = data.feeds[k]
@@ -655,7 +662,7 @@ function renderCard() {
 	const place = (pl) => pl && `${pl.city ?? pl.name} (${pl.code})`
 	const where = f ? (f.kind === 'arr' ? `from ${f.city ?? f.place}` : `to ${f.city ?? f.place}`) : rt ? (rt.to?.code === 'BLR' ? `from ${place(rt.from)}` : rt.from?.code === 'BLR' ? `to ${place(rt.to)}` : `${place(rt.from)} to ${place(rt.to)}`) : undefined
 	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
-	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${quiet} s: following its plan`
+	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${ago(quiet)}: following its plan`
 	const rows = [
 		f && ['Scheduled', hm(f.sched) + (f.est && Math.abs(f.est - f.sched) > 60_000 ? `, now ${hm(f.est)}` : '')],
 		f && ['Status', f.status],
@@ -665,10 +672,10 @@ function renderCard() {
 		// A stand worked out from the aircraft's plan, not seen, is said to be a guess.
 		ac.stand && ['Stand', ac.standGuessed ? `${ac.stand} (guessed)` : ac.stand],
 		ac.rw && ['Runway', ac.rw],
-		ac.via?.length && ['Taxi via', ac.via.join(' ')],
+		!it.parked && it.phase !== 'parked' && ac.via?.length && ['Taxi via', ac.via.join(' ')],
 		taxi && [arriving ? 'Taxi in took' : 'Taxi out took', taxi],
 		!it.parked && it.z > 3 && ['Height', `${Math.round(it.z / FT / 50) * 50} ft above the field`],
-		!it.parked && ['Speed', `${Math.round((quiet !== undefined && quiet < 20 ? ac.gs : it.speed) / 0.5144)} kt`],
+		!it.parked && it.phase !== 'parked' && ['Speed', `${Math.round((quiet !== undefined && quiet < 20 ? ac.gs : it.speed) / 0.5144)} kt`],
 	].filter(Boolean)
 	card.innerHTML = `
 		<h2>${esc(f?.flight ?? rt?.flight ?? ac.callsign ?? ac.reg ?? ac.id)} <span>${it.parked ? '' : `<button id="follow" class="${follow ? 'on' : ''}" title="Keep this aircraft in the middle (F)">${follow ? 'Following' : 'Follow'}</button>`} <a id="close" title="Close">×</a></span></h2>

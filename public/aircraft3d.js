@@ -851,7 +851,7 @@ export function propeller(r, n = 6) {
 	const blades = []
 	for (let i = 0; i < n; i++) {
 		const a = (i / n) * Math.PI * 2
-		blades.push([beam([0, 0, 0], [0, Math.sin(a) * r, Math.cos(a) * r], 0.18, r * 0.1), COLOURS.dark])
+		blades.push([beam([0, 0, 0], [0, Math.sin(a) * r, Math.cos(a) * r], 0.12, r * 0.07), '#5b636d'])
 	}
 	const disc = new THREE.CircleGeometry(r, 28)
 	disc.rotateY(Math.PI / 2)

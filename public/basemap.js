@@ -654,11 +654,18 @@ export function drawNames(ctx, v, airport, night = 0, seen = v.bounds(40)) {
 	const s = v.scale
 	ctx.textAlign = 'center'
 	ctx.textBaseline = 'middle'
-	for (const b of airport.buildings) {
-		if (!b.name || (b.kind !== 'terminal' && b.kind !== 'tower') || !hits(b.box, seen)) continue
-		if (s < 0.12 && !/^Terminal \d/.test(b.name)) continue
+	// The terminals first, then the rest; a name that would overlap one already drawn is left out.
+	const main = (b) => /^Terminal \d/.test(b.name)
+	const named = airport.buildings.filter((b) => b.name && (b.kind === 'terminal' || b.kind === 'tower') && hits(b.box, seen)).sort((a, b) => main(b) - main(a))
+	const placed = []
+	for (const b of named) {
+		if (s < 0.12 && !main(b)) continue
 		const q = v.project(b.mid[0], b.mid[1], b.h)
-		ctx.font = `600 ${/^Terminal \d/.test(b.name) ? 12 : 10}px system-ui, sans-serif`
+		ctx.font = `600 ${main(b) ? 12 : 10}px system-ui, sans-serif`
+		const w = ctx.measureText(b.name).width / 2 + 4
+		const box = [q[0] - w, q[1] - 9, q[0] + w, q[1] + 9]
+		if (placed.some((p) => p[0] < box[2] && p[2] > box[0] && p[1] < box[3] && p[3] > box[1])) continue
+		placed.push(box)
 		ctx.lineWidth = 3
 		ctx.strokeStyle = night > 0.5 ? 'rgb(10 16 32 / 0.8)' : 'rgb(255 255 255 / 0.85)'
 		ctx.fillStyle = night > 0.5 ? '#e8edf5' : C.ink
