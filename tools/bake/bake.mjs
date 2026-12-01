@@ -34,7 +34,9 @@ const { range, up, tileM, ppm } = await page.evaluate((region) => {
 	const t = window.tiny
 	return { range: t.tileRange(region ?? t.airport.box), up: t.view.up, tileM: t.TILE_M, ppm: 8 }
 }, region)
-const [i0, i1, j0, j1] = range
+// --range i0,i1,j0,j1 (tile indices) widens the baked area beyond the region, e.g. to fill out the outer blocks.
+const extra = opt('range')?.split(',').map(Number)
+const [i0, i1, j0, j1] = extra ? [Math.min(range[0], extra[0]), Math.max(range[1], extra[1]), Math.min(range[2], extra[2]), Math.max(range[3], extra[3])] : range
 const exists = (f) => access(f).then(() => true, () => false)
 // Level 0
 const levels = [[]]
