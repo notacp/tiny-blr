@@ -43,6 +43,8 @@ const GROUND_GRAIN = 0.18
 const STRIP_M = 140
 /** Painted ambient occlusion: from this scale (CSS px per metre), a band this wide (m), this dark. */
 const AO_FROM = 1.5
+/** How dark a tree's shadow is at full sun (a building's is 0.2). */
+const TREE_SHADOW = 0.1
 const AO_M = 1.6
 const AO_ALPHA = 0.32
 const STRIP_END_M = 60
@@ -592,8 +594,9 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.fill()
 			ctx.restore()
 		}
-		// The trees' shadows: each crown's, cast along the ground from where it hangs.
+		// The trees' shadows: each crown's, cast along the ground from where it hangs, lighter than a building's.
 		if (s > 0.15) {
+			ctx.fillStyle = `rgb(24 32 46 / ${TREE_SHADOW * shadow.k})`
 			ctx.beginPath()
 			for (const t of propsFor(airport).trees) {
 				const lift = t.h * 0.62
