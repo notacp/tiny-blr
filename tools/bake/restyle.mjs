@@ -46,6 +46,8 @@ const DRIFT_MIN = 0.3
 const TRIES = 3
 const CALL_MS = 300_000
 const DRIFT_SLACK = 0.03
+/** Below this mean edge strength (drift()'s energy) a block is open ground, kept without the drift test. */
+const OPEN_GROUND_ENERGY = 12
 
 const env = Object.fromEntries(
 	(await readFile(path.join(root, '.env'), 'utf8').catch(() => ''))
@@ -117,7 +119,8 @@ async function one(b) {
 	// Back to the bake's palette, so that blocks painted apart still match (matchColour in app.js).
 	const styled = await page.evaluate(([a, c]) => window.tiny.matchColour(a, c), [input, `data:image/png;base64,${Buffer.from(await img.arrayBuffer()).toString('base64')}`])
 	const d = await page.evaluate(([a, c]) => window.tiny.drift(a, c), [input, styled])
-	const ok = d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK
+	// A block of open ground has too few edges to measure drift by, and nothing on it that could drift: it is kept.
+	const ok = d.energy < OPEN_GROUND_ENERGY || (d.at >= DRIFT_MIN && d.best - d.at <= DRIFT_SLACK)
 	const meta = { block: b, model: MODEL, prompt: PROMPT, seed, resolution: '2K', drift: d, ok, seconds: (Date.now() - t0) / 1000, made: new Date().toISOString() }
 	await mkdir(path.join(out, 'meta'), { recursive: true })
 	await writeFile(path.join(out, 'meta', `${b}.json`), JSON.stringify(meta, null, 1))
