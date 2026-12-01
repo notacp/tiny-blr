@@ -15,7 +15,10 @@ import { pyramid, save } from './pyramid.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const from = path.join(root, 'public/tiles')
-const out = path.join(root, 'public/tiles-styled')
+const args0 = process.argv.slice(2)
+const outArg = args0.includes('--out') ? args0[args0.indexOf('--out') + 1] : undefined
+/** Where the restyled tiles go: public/tiles-styled, or --out <dir> to try a style without replacing it. */
+const out = path.resolve(root, outArg ?? 'public/tiles-styled')
 const args = process.argv.slice(2)
 const opt = (name, fallback) => {
 	const i = args.indexOf(`--${name}`)
@@ -24,7 +27,20 @@ const opt = (name, fallback) => {
 
 /** The image model on fal.ai: Google's image editor (Gemini image, "Nano Banana"). */
 const MODEL = 'google/nano-banana-2.1/edit'
-const PROMPT = [
+/** --style clean: a crisp line-art map illustration (flat colours, thin dark outlines, no paint texture). */
+const STYLE = args0.includes('--style') ? args0[args0.indexOf('--style') + 1] : 'painted'
+const CLEAN = [
+	'Redraw this image as a clean, precise isometric map illustration of a real airport, like a detailed technical',
+	'illustration: realistic colours, flat fills with subtle smooth shading, and a thin crisp dark outline on every edge',
+	'of every building, roof, wall, road, kerb, tree, car and marking. No paint texture, no grain, no brush strokes, no',
+	'washes, no blur. Keep it sharp and orderly. It is one piece of a larger map, so treat it as a crop: keep the',
+	'composition, scale and framing exactly the same, and keep every building, roof edge, road, taxiway, runway, apron,',
+	'line and marking exactly where it is, at the same size and shape, in the same colours. Add small realistic detail',
+	'where it belongs: rooftop units, vents and fans, windows, parked cars in car park bays, hatched crossings and arrows',
+	'on roads, kerbs, planting, individual tree canopies. Keep every road and taxiway clear of vehicles. Do not add',
+	'aircraft, people, text, numbers or labels. No border, no vignette.',
+].join(' ')
+const PAINTED = [
 	'Repaint this image as a hand-drawn illustration of a miniature model airport seen from above at an angle, in a',
 	'clean isometric map style: flat painted colours with soft shading, and a thin dark ink outline on every edge of every',
 	'building, roof, wall, road, kerb, tree and car. It is one piece of a larger map, so treat it as a crop: keep the',
@@ -40,6 +56,7 @@ const PROMPT = [
 	'Keep it clean and tidy like a well-kept model, with only light wear. Do not add aircraft, people, figures, text,',
 	'numbers, letters or labels of any kind. No border, no vignette.',
 ].join(' ')
+const PROMPT = STYLE === 'clean' ? CLEAN : PAINTED
 /** How well a result's edges must match its input's (drift() in app.js), and how far the best match may stray (px of 256). */
 const DRIFT_MIN = 0.3
 /** Attempts at each fal call, and how long each may take (ms). */
