@@ -1,0 +1,88 @@
+// The ways the turnaround vehicles take to an aircraft on its stand: along the airport's service roads, from where
+// ground vehicles wait (the map's `service`, from the X-Plane layout: src/xplane.mjs, docs/DATA.md §3.1).
+
+/** A stand is served by road when a road passes within this of the aircraft's nose wheel (m). */
+const NEAR_ROAD_M = 90
+/** A vehicle is shown over at most this much of its way (m): it starts that far out, not at the far side of the field. */
+const WAY_MAX_M = 320
+/** Vehicles keep this far to their side of a road's middle (m). */
+const LANE_M = 1.6
+
+/**
+ * For `service` ({ roads: [{ a: [x, y], b: [x, y] }], parking: [{ pos }], driveOnLeft }), returns
+ * way(pos, c): the road (map metres, a list of points) that vehicle number `c` takes to an aircraft whose nose wheel
+ * is at `pos`, ending at the road's nearest point to it; undefined where no road serves that place.
+ */
+export function serviceWays(service) {
+	if (!service?.roads?.length || !service.parking?.length) return () => undefined
+	const nodes = []
+	const index = new Map()
+	const node = (p) => {
+		const key = p.join(',')
+		if (!index.has(key)) index.set(key, nodes.push({ p, to: [] }) - 1)
+		return index.get(key)
+	}
+	for (const r of service.roads) {
+		const [a, b] = [node(r.a), node(r.b)]
+		const len = Math.hypot(r.a[0] - r.b[0], r.a[1] - r.b[1])
+		nodes[a].to.push([b, len])
+		if (!r.oneway) nodes[b].to.push([a, len])
+	}
+	const nearest = (p, max) => {
+		let best = -1
+		let bd = max
+		nodes.forEach((n, i) => {
+			const d = Math.hypot(n.p[0] - p[0], n.p[1] - p[1])
+			if (d < bd) [bd, best] = [d, i]
+		})
+		return best
+	}
+	// Where each waiting place joins the roads.
+	const parks = service.parking.map((s) => ({ pos: s.pos, at: nearest(s.pos, NEAR_ROAD_M) })).filter((s) => s.at >= 0)
+	const side = service.driveOnLeft ? 1 : -1
+	const kept = new Map()
+	return (pos, c) => {
+		const key = `${Math.round(pos[0])},${Math.round(pos[1])}`
+		if (!kept.has(key)) {
+			// From the road nearest the aircraft outwards to every node (roads run both ways unless one-way; the few
+			// one-way ones are followed backwards here, which is close enough for a van).
+			const end = nearest(pos, NEAR_ROAD_M)
+			const cost = nodes.map(() => Infinity)
+			const next = nodes.map(() => -1)
+			if (end >= 0) {
+				cost[end] = 0
+				const open = [end]
+				while (open.length) {
+					open.sort((a, b) => cost[b] - cost[a])
+					const u = open.pop()
+					for (const [v, len] of nodes[u].to) if (cost[u] + len < cost[v]) {
+						cost[v] = cost[u] + len
+						next[v] = u
+						open.push(v)
+					}
+				}
+			}
+			// The waiting places it can be reached from, nearest by road first.
+			kept.set(key, { next, from: parks.filter((s) => Number.isFinite(cost[s.at])).sort((a, b) => cost[a.at] - cost[b.at]).slice(0, 6) })
+		}
+		const { next, from } = kept.get(key)
+		if (!from.length) return undefined
+		const start = from[c % from.length]
+		const way = [start.pos]
+		for (let u = start.at; u !== -1; u = next[u]) way.push(nodes[u].p)
+		// Each point moved to the vehicle's side of the road, by the direction it arrives from.
+		const out = way.map((p, i) => {
+			if (!i) return p
+			const d = [p[0] - way[i - 1][0], p[1] - way[i - 1][1]]
+			const len = Math.hypot(d[0], d[1]) || 1
+			return [p[0] - (d[1] / len) * LANE_M * side, p[1] + (d[0] / len) * LANE_M * side]
+		})
+		// Only its last WAY_MAX_M.
+		let far = 0
+		for (let i = out.length - 1; i > 0; i--) {
+			far += Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1])
+			if (far > WAY_MAX_M) return out.slice(i)
+		}
+		return out
+	}
+}

@@ -45,6 +45,11 @@ export const SOURCES = {
 	route: (callsign) => `https://vrs-standing-data.adsb.lol/routes/${callsign.slice(0, 2)}/${callsign}.json`,
 	/** The aircraft whose transponder addresses start with a three-digit prefix: VRS standing data (CC0) on GitHub. */
 	aircraft: (prefix) => `https://raw.githubusercontent.com/vradarserver/standing-data/main/aircraft/schema-01/${prefix[0]}/${prefix.slice(0, 2)}/${prefix}.csv`,
+	/**
+	 * Open-Meteo's estimate of the weather at the field now, and rain in 15-minute steps for the next hour (CC BY 4.0,
+	 * no key; a model's estimate, not a reading: the METAR stays the word on everything the panel prints).
+	 */
+	nowcast: `https://api.open-meteo.com/v1/forecast?latitude=${CENTER.lat}&longitude=${CENTER.lon}&current=temperature_2m,precipitation,rain,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m&minutely_15=precipitation&forecast_minutely_15=4&wind_speed_unit=kn&timezone=UTC`,
 	osm: `https://api.openstreetmap.org/api/0.6/map.json?bbox=${BBOX.join(',')}`,
 }
 export const AIRPORT_FEED = env('AIRPORT_FEED') === '1'
@@ -56,7 +61,7 @@ export const AIRPORT_FEED = env('AIRPORT_FEED') === '1'
  * viewing a day: about every 29 s with a key, 58 s without, never more often than every turn. Over quota it answers
  * 429 with Retry-After, which is obeyed.
  */
-export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000 }
+export const EVERY = { adsb: 6000, flights: 60_000, metar: 10 * 60_000, nowcast: 15 * 60_000 }
 export const ADSB_LOL_KEY = env('ADSB_LOL_KEY')
 export const ADSB_LOL_PER_DAY = ADSB_LOL_KEY ? 1000 : 500
 export const ADSB_LOL_HOURS = 8

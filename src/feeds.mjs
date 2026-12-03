@@ -138,6 +138,17 @@ export async function metar() {
 }
 
 /**
+ * Open-Meteo's estimate for the field: { at (ms, when asked), wind: { dir, kt, gust }, cover (0 to 1), rainMm (in the
+ * last 15 minutes), next: [mm in each of the next four 15 minutes] }.
+ */
+export async function nowcast() {
+	const j = await get(SOURCES.nowcast)
+	const c = j?.current
+	if (!c) throw new Error('api.open-meteo.com sent no current weather')
+	return { at: Date.now(), wind: { dir: c.wind_direction_10m, kt: c.wind_speed_10m, gust: c.wind_gusts_10m }, cover: (c.cloud_cover ?? 0) / 100, rainMm: c.precipitation ?? 0, next: j.minutely_15?.precipitation ?? [] }
+}
+
+/**
  * Where a callsign flies: { flight, airline, from: { code, city }, to: { code, city } }, or null when it is not
  * known. Routes belong to callsigns, not to days, so an answer is kept for good.
  */
