@@ -46,7 +46,7 @@ http
 			res.end(out.body)
 		}
 		if (url.pathname === '/api/airport') return send(200, airport)
-		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
+		if (url.pathname === '/api/live') return send(200, { feeds: {}, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)
 		if (!file.startsWith(path.join(root, 'public'))) return send(404, 'no')

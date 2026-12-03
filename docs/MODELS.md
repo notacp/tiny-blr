@@ -1,0 +1,150 @@
+# Models: better-looking ground vehicles, cars and aircraft paint
+
+Written 3 Dec 2026 for Claude Code, at the owner's request: bring the vehicles and the aircraft's paint towards
+Tiny SFO's level. Read `HANDOFF.md` §8 first; every rule holds. **No image or 3D generation models, no paid
+accounts:** the owner has model calls on hold. Start by committing whatever is uncommitted.
+
+The plan in one line: ground vehicles are modelled properly in Blender (scripted, rendered, looked at, fixed);
+landside cars start from a free kit; the aircraft keep their measured shapes and get richer paint.
+
+## 1. What is there now
+
+- **Aircraft** (`public/aircraft3d.js`): measured per type, with gear, lamps, moving surfaces, and a livery painted
+  on a canvas (`liveryTexture`: colours, windows, doors, cockpit, the airline's name, tail art under `LOGOS`). The
+  shapes are good. Against `docs/reference/tinysfo-apron.jpg` the paint is plain (blocks of colour, grey wings with
+  no lines) and the ink outline is heavier.
+- **Turnaround vehicles** (`buildService`): `belt`, `belt2`, `tug`, `fuel`, `catering`, `gpu`, each a few boxes and
+  four wheels. **The pushback tug** (`buildTug`): three boxes, four wheels and a bar. Seen in
+  `docs/reference/data-stands-t1.png` and `data-service-roads.png` they read as coloured blocks.
+- **Road traffic** (`carShape`, `busShape`): one car and one bus shape, recoloured.
+- **How they are drawn** (`public/models.js`): instanced, flat toon fill in three tones with vertex colours, an ink
+  outline (the model again, swollen along `outlineNormal`, see `outlineNormals()`), a planar shadow. One draw call
+  a kind. Budget to keep (`docs/SMOOTHNESS.md` §6): opening view under 150 calls and 1 M triangles; apron at 4 px/m
+  under 60 calls.
+- **Scale on screen:** the bake is 8 px/m, so a 3 m baggage tractor is 24 px long at the closest view. What counts
+  is a silhouette that reads at once (cab, wheels, belt, steps), not fine parts.
+
+## 2. Set up, once
+
+1. **Blender is not installed. Install it** (the owner has agreed). The skills below are tested on Blender 5.2 LTS
+   (5.2.1). With Homebrew: look at `brew info --cask blender` for the version, then `brew install --cask blender`;
+   without it, the 5.2 LTS disk image from blender.org. Then
+   `/Applications/Blender.app/Contents/MacOS/Blender --version` must print 5.2.x. If only a newer version can be
+   had, use it and write here what broke, if anything.
+2. **Blender skills** from `github.com/scenario-labs/skills` (MIT; they need Blender only, no account). The family
+   installs as one set because the specialists use the lead's scripts:
+
+   ```
+   npx skills add scenario-labs/skills --skill scenario-blender-expert scenario-blender-animation scenario-blender-blockout scenario-blender-export scenario-blender-geometry-nodes scenario-blender-grease-pencil scenario-blender-hair scenario-blender-hard-surface scenario-blender-lighting-rendering scenario-blender-previs-storyboard scenario-blender-retopology scenario-blender-rigging scenario-blender-sculpting scenario-blender-texturing-shading scenario-blender-uv-baking
+   ```
+
+   Install them for this project. The ones this work uses: `scenario-blender-expert` (the lead: headless runs, the
+   review sheet `bx_review`, the delivery gate `bx_audit.deliverable()`), `scenario-blender-hard-surface` (bevels,
+   weighted normals) and `scenario-blender-export` (GLB, LODs). Headless runs are
+   `blender --background --factory-startup --python-exit-code 1 --python script.py`; no live window or MCP bridge
+   is needed for this. **Do not install or use the repository's other `scenario-*` skills** (image, video, 3D
+   generation): they work through Scenario's paid service. `scenario-blender-blockout` is installed with the set
+   but works through that service's plugin; leave it unused.
+3. **Getting a model into the page.** `public/vendor/three.min.js` (r187) has no loaders. Either vendor r187's
+   `GLTFLoader.js` beside it, or (simpler at run time) have a tool turn every GLB into one packed file of
+   positions, normals, vertex colours and indices that `models.js` reads with one fetch. Choose one and say why in
+   §8. Either way a model ends as a `BufferGeometry` with vertex colours going through the instancing that is
+   there now (toon fill, `outlineNormals()`, shadow): no textures, no materials of its own, one draw call a kind.
+
+## 3. The ground vehicles to make
+
+Sizes are rough guides. For each, find the maker's data sheet for a common type, build to its measures, and note
+the type and source at the top of its script.
+
+| Model | Rough size (L × W × H, m) | What must read at 8 px/m |
+|---|---|---|
+| Pushback tug with towbar | 5 × 2.4 × 1.8, bar 4 | Low flat body, offset cab, big wheels, the bar |
+| Baggage tractor | 3 × 1.4 × 1.9 | Open cab with a roof, hitch |
+| Baggage cart, loaded | 3.2 × 1.6 × 1.8 | Roof on posts, bags as coloured lumps |
+| Container dolly with a ULD | 3.5 × 1.9 × 2.0 | The container's cut corner |
+| Belt loader | 8 × 2.1 × 1.2, belt up to 3 | Sloping belt with side rails, cab at the low end |
+| Passenger stairs | 7 × 2.5, top at 3.4 | Steps, handrails, canopy or none |
+| Catering truck | 8 × 2.5, box lifts to 3.5+ | Cab, box on a scissor lift, front platform |
+| Fuel dispenser or bowser | 7 × 2.5 × 2.5 | Tank or platform, hose reel |
+| Ground power unit | 3 × 1.6 × 1.5 | Boxy cart on four wheels, cable |
+| Apron bus | 13.8 × 3 × 3.1 | Low floor, long windows, three doors a side |
+| Operations car (follow-me) | 4.5 × 1.8 × 1.6 | Light bar, chequered or yellow body |
+| Fire tender | 12 × 3 × 3.6 | Six wheels, roof monitor |
+
+- **Two states where the thing moves:** belt down and belt up to the hold sill, catering box down and up, stairs
+  travelling and at the door. Two geometries a model, switched as `buildService` places them; no rigging.
+- **Colours** from the page's palette as vertex colours. Plain fleet colours; no company's logo or name. An amber
+  beacon point on each for the night view, as the aircraft's lamps are given.
+- **Triangles:** 400 at most for carts and small vehicles, 800 for trucks and buses. Wheels are low prisms; they do
+  not turn.
+- Each keeps the place and frame today's version has (`buildService` draws each "about its own spot"), so the
+  service roads and the turnaround timing need no change.
+
+## 4. The loop for each model
+
+One script a model, `tools/models/<name>.py`, run headless, writing `assets/models/<name>.glb` and a review sheet
+`out/models/<name>.png`.
+
+1. Build from primitives at metric scale with the hard-surface skill's method (bevels, weighted normals). Origin on
+   the ground under the model's reference point. Blender is Z-up and glTF Y-up; the page is Z-up: settle the turn
+   in one place (the export or the packer), and test it with a model that is plainly not symmetric.
+2. `bx_audit.deliverable()` must pass (no floating or inside-out parts, scale applied).
+3. Render the sheet: the page's own view (orthographic, 45° down, the page's light direction), once large and once
+   at true screen size (8 px/m), with the ink outline if the sheet can show it. **Look at it.** Ask: would a
+   passer-by name this vehicle from the small picture alone? Fix and render again; three rounds at most, then move
+   on and note what still looks wrong.
+4. In the page: `node tools/harness/serve.mjs`, `node tools/harness/shot.mjs` on a stand with the vehicle beside
+   an aircraft, at 4 and 8 px/m, by day and by night. The page is the judge, not the sheet.
+
+Do the pushback tug and the belt loader first, end to end, and show the owner those two in the page before making
+the rest.
+
+## 5. Landside cars
+
+Kenney's Car Kit (kenney.nl/assets/car-kit; CC0, 45 models, glTF among its formats) is the starting point. Keep
+only the models used, with its licence file, in `assets/third-party/kenney-car-kit/`.
+
+- Look at what it holds first. Pick six at most: a hatchback, a saloon, an SUV, a van, a small truck, a taxi. If
+  it has a bus, try it; if not, model a 12 m city bus in Blender (§4).
+- Its cars are drawn with toy proportions and a shared colour texture. In Blender: scale each to a real length
+  (hatchback 3.9 m, saloon 4.5, SUV 4.7, van 5.5), turn the texture's colours into vertex colours, cut to 300
+  triangles.
+- **If they look like toys beside the measured aircraft, drop the kit** and model three cars and a bus in Blender
+  to the same recipe as §3. Say which in §8.
+- Parked cars and moving traffic use the same shapes; the mix of kinds follows the palette's random choice as now.
+
+## 6. Aircraft: paint, not shapes
+
+No new airframes and no Blender here.
+
+1. **The outline.** Tiny SFO's reads thinner than ours. Try the width at two thirds and at half of today's
+   (`outlinePx` and the constants above it in `models.js`), screenshot three stands at 4 and 8 px/m against
+   `docs/reference/tinysfo-apron.jpg`, and leave it at the one that reads best; the pictures go in
+   `docs/reference/` for the owner to overrule.
+2. **Richer paint, in the order of the traffic.** From `data/positions.ndjson` (450 flights seen on the ground or
+   under 4,000 ft): IndiGo 46 %, Air India Express 19 %, Akasa 10 %, Air India 7 %, then 37 airlines sharing 18 %.
+   For those four first, then the rest by share, add to `liveryTexture` what the real aircraft carries and ours
+   lacks: engine cowls in the airline's colour with a bare metal lip, winglets coloured on both faces, the belly
+   colour and its edge line, door outlines and the overwing exits, the registration on the rear fuselage, the
+   airline's name at its true place and size, the cockpit glazing's shape for the type.
+3. **The wing and tail in plan**, for every type: panel lines for flaps, ailerons and spoilers, the walkway line,
+   a darker inboard leading edge, the fuel-cap dots. They are what is seen most from above.
+4. Describe each livery from memory of its general scheme and the type's public drawings. Trace no photograph.
+   Tail art stays as the `LOGOS` flag has it today. No image model paints anything.
+
+## 7. Checks
+
+- `npm test` prints `ok`; `node tools/replay.mjs` unchanged (nothing here touches motion).
+- Draw calls and triangles at the opening view and on the apron at 4 px/m no higher than `docs/SMOOTHNESS.md` §6;
+  the first load no more than 300 KB heavier.
+- Outlines do not crack on any new model (the reason `outlineNormals()` exists): look at each at 8 px/m.
+- Before-and-after pictures in `docs/reference/`: `models-apron-before-after.jpg` (a served aircraft with every
+  vehicle), `models-landside-before-after.jpg`, `models-paint-before-after.jpg` (the four airlines), one at night.
+- Every script in `tools/models/` runs headless from a clean checkout and gives the same GLB.
+- Credits: add "Vehicles: Kenney (CC0)" to the README if the kit is used. The skills are tools and need no credit
+  on the page.
+
+## 8. Results
+
+(Claude Code: the Blender version installed, the choice in §2.3 and §5, what each model's sheet still gets wrong,
+the outline width chosen, and what was left.)

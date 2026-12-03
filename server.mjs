@@ -66,6 +66,8 @@ const mark = (name, ok, detail) => {
 }
 
 let lastAsked = Date.now()
+/** When the present run of polls began: at the start, and again each time a page wakes the server from idle. */
+let watching = Date.now()
 const wanted = () => Date.now() - lastAsked < IDLE_MS
 const busy = new Set()
 /** Runs `job` unless its last run is still going or no page is open. */
@@ -149,15 +151,29 @@ const positions = guarded('positions', async () => {
 	}
 })
 
-/** Looks up where each newly heard callsign flies, one at a time and never twice. (routes3: VRS's data, not adsbdb's.) */
+/**
+ * Looks up where each newly heard callsign flies, one at a time (routes3.json: VRS's data, and adsbdb's where VRS has
+ * nothing; docs/ROUTES.md §3.1). A route found is kept for good. A callsign with none is kept as { none, at } and
+ * asked about again after a week; so is one whose route ran the wrong way for what the aircraft did. The plain
+ * nulls kept before unknowns carried a date are worked through too, when no aircraft in view is waiting.
+ */
 const routes = (await readJson('routes3.json')) ?? {}
-if (world) for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
+const known = (v) => (v && !v.none ? v : null)
+if (world) for (const [k, v] of Object.entries(routes)) world.routes.set(k, known(v))
 const lookups = guarded('routes', async () => {
-	const next = [...world.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && !(c in routes))
+	const now = Date.now()
+	// A route shown the wrong way round is unknown from now, and says which source gave it.
+	for (const [c, src] of world.wrongWay ?? []) {
+		if (known(routes[c])) log(`routes: ${c} turned away (${src}: ${routes[c].from?.code}-${routes[c].to?.code} runs the wrong way)`)
+		routes[c] = { none: true, at: now, turned: src }
+		world.routes.set(c, null)
+	}
+	world.wrongWay?.clear()
+	const next = [...world.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && feeds.routeDue(routes[c], now)) ?? Object.keys(routes).find((c) => routes[c] === null)
 	if (!next) return
 	try {
-		routes[next] = await feeds.route(next)
-		world.routes.set(next, routes[next])
+		routes[next] = (await feeds.route(next)) ?? { none: true, at: now }
+		world.routes.set(next, known(routes[next]))
 		mark('routes', true, { n: Object.keys(routes).length })
 		writeFile(file('routes3.json'), JSON.stringify(routes)).catch(() => {})
 	} catch (e) {
@@ -238,7 +254,8 @@ if (world) {
 	await Promise.all([schedule(), weather()])
 	await positions()
 	setInterval(positions, EVERY.adsb)
-	setInterval(lookups, 1500)
+	// One callsign every 2 s at most.
+	setInterval(lookups, 2000)
 	setInterval(identify, 1500)
 	setInterval(schedule, EVERY.flights)
 	setInterval(weather, EVERY.metar)
@@ -263,9 +280,10 @@ http
 		try {
 			if (url.pathname === '/api/live') {
 				const idle = !wanted()
+				if (idle) watching = Date.now()
 				lastAsked = Date.now()
 				if (idle) for (const job of [positions, schedule, weather, nowcast]) job()
-				return send(res, world ? 200 : 503, world ? { feeds: status, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? '') } : { error: 'The airport map could not be loaded. See data/server.log.' })
+				return send(res, world ? 200 : 503, world ? { feeds: status, watching, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? '') } : { error: 'The airport map could not be loaded. See data/server.log.' })
 			}
 			if (url.pathname === '/api/airport') return send(res, airport ? 200 : 503, airport ?? { error: 'no map' })
 			if (url.pathname === '/api/board') return send(res, world ? 200 : 503, world ? world.board(Date.now()) : {})

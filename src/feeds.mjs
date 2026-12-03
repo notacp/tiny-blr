@@ -149,33 +149,51 @@ export async function nowcast() {
 }
 
 /**
- * Where a callsign flies: { flight, airline, from: { code, city }, to: { code, city } }, or null when it is not
- * known. Routes belong to callsigns, not to days, so an answer is kept for good.
+ * The leg of a flight number's `stops` (airports in order, each { iata, location, name, countryiso2 }) that touches
+ * Bengaluru, as { from, to, via?, abroad? }; undefined when none does. A flight number may call at several airports
+ * (BLR-HYD-DBR); one that does not touch BLR at all is stale or another day's, and is not this flight's.
  */
-export async function route(callsign) {
-	const r = await get(SOURCES.route(callsign))
-	const stops = r?._airports
-	if (!stops?.length) return null
+function leg(stops) {
 	const place = (a) => a && { code: a.iata, city: a.location, name: a.name }
-	// A flight number may call at several airports (BLR-HYD-DBR); this flight's leg is the one that touches Bengaluru.
-	// One that does not touch it at all is stale or another day's, and is not this flight's.
 	const here = stops.findIndex((a) => a.iata === 'BLR')
-	if (here < 0) return null
+	if (here < 0) return undefined
 	const from = here > 0 ? stops[here - 1] : stops[here]
 	const to = here > 0 ? stops[here] : stops[here + 1]
 	// Calling here on the way through: which leg it is on is not known, and the route says so.
 	const through = here > 0 && here < stops.length - 1
 	const abroad = [from, to].some((a) => a?.countryiso2 && a.countryiso2 !== 'IN')
-	const airline = AIRLINES[r.airline_code]
-	return {
-		flight: airline ? airline.iata + r.number : r.callsign,
-		airline: airline?.name,
-		from: place(through ? stops[here - 1] : from),
-		to: place(through ? stops[here + 1] : to),
-		...(through ? { via: 'BLR' } : {}),
-		...(abroad ? { abroad } : {}),
-	}
+	return { from: place(through ? stops[here - 1] : from), to: place(through ? stops[here + 1] : to), ...(through ? { via: 'BLR' } : {}), ...(abroad ? { abroad } : {}) }
 }
+
+/**
+ * Where a callsign flies: { flight, airline, from: { code, city }, to: { code, city }, src: 'vrs' | 'adsbdb' }, or
+ * null when neither source knows a route that touches Bengaluru. VRS standing data is asked first, adsbdb only when
+ * that gives nothing usable (docs/ROUTES.md §3.1). `ask(url)` fetches JSON (undefined for a 404); tests pass their own.
+ */
+export async function route(callsign, ask = get) {
+	const r = await ask(SOURCES.route(callsign))
+	const first = r?._airports?.length ? leg(r._airports) : undefined
+	if (first) {
+		const airline = AIRLINES[r.airline_code]
+		return { flight: airline ? airline.iata + r.number : r.callsign, airline: airline?.name, ...first, src: 'vrs' }
+	}
+	const f = (await ask(SOURCES.route2(callsign)))?.response?.flightroute
+	if (!f?.origin || !f.destination) return null
+	const stop = (a) => ({ iata: a.iata_code, location: a.municipality, name: a.name, countryiso2: a.country_iso_name })
+	const second = leg([f.origin, f.midpoint, f.destination].filter(Boolean).map(stop))
+	// (adsbdb lists some airports with no IATA code: a route with an end that cannot be named is no route.)
+	if (!second?.from?.code || !second.to?.code) return null
+	return { flight: f.callsign_iata ?? f.callsign ?? callsign, airline: AIRLINES[f.airline?.icao]?.name ?? f.airline?.name, ...second, src: 'adsbdb' }
+}
+
+/** A callsign with no route is asked about again after this long (ms): the databases are corrected by their users. */
+export const ROUTE_AGAIN_MS = 7 * 24 * 3600_000
+/**
+ * Whether a callsign should be looked up, by what is `kept` of it: never asked (undefined), kept as plain null (from
+ * before unknowns carried a date), or unknown ({ none: true, at }) for longer than ROUTE_AGAIN_MS. A route found
+ * stays for good.
+ */
+export const routeDue = (kept, now) => kept === undefined || kept === null || (kept.none === true && now - kept.at > ROUTE_AGAIN_MS)
 
 /**
  * Every aircraft whose transponder address starts with `prefix` (three hex digits), as a Map of address to

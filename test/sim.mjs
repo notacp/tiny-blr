@@ -5,6 +5,7 @@ import { convert } from '../src/osm.mjs'
 import { World, DELAY_MS, calibrateStands, parkedUntil } from '../src/world.mjs'
 import { slim } from '../src/live.mjs'
 import { applyXplane } from '../src/xplane.mjs'
+import { route, routeDue, ROUTE_AGAIN_MS } from '../src/feeds.mjs'
 import { at as on } from '../public/shared/line.js'
 import { toLatLon, dist, angDiff } from '../public/shared/geo.js'
 
@@ -348,5 +349,42 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 		assert.deepEqual(map.graph.nodes[into[0]], [s.pos[0], s.pos[1] - 30], `stand ${s.ref} is entered along its heading`)
 	}
 	assert.equal(map.graph.edges[0][3], map.graph.refs.indexOf('Z'), 'the graph\'s edge takes the new taxiway name')
+}
+// Routes (docs/ROUTES.md): IGO508 as the two sources had it on 3 Dec 2026. VRS's does not touch Bengaluru, so adsbdb
+// is asked and gives a route that touches Bengaluru; a route that VRS has is not asked of adsbdb; one neither has is null.
+{
+	const vrs = { callsign: 'IGO508', number: '508', airline_code: 'IGO', _airports: [{ iata: 'DEL', location: 'New Delhi', countryiso2: 'IN' }, { iata: 'BBI', location: 'Bhubaneswar', countryiso2: 'IN' }] }
+	const port = (iata, city) => ({ iata_code: iata, municipality: city, name: city, country_iso_name: 'IN' })
+	const adsbdb = { response: { flightroute: { callsign: 'IGO508', callsign_iata: '6E508', airline: { name: 'IndiGo', icao: 'IGO', iata: '6E' }, origin: port('BLR', 'Bangalore'), destination: port('ZZT', 'Testpur') } } }
+	const asked = []
+	const ask = (answers) => async (url) => {
+		asked.push(url)
+		return answers[url.includes('adsbdb') ? 1 : 0]
+	}
+	const r = await route('IGO508', ask([vrs, adsbdb]))
+	assert.deepEqual([r.from.code, r.to.code, r.to.city, r.flight, r.src], ['BLR', 'ZZT', 'Testpur', '6E508', 'adsbdb'])
+	asked.length = 0
+	const here = await route('IGO1', ask([{ ...vrs, _airports: [{ iata: 'BLR', countryiso2: 'IN' }, { iata: 'BOM', countryiso2: 'IN' }] }, adsbdb]))
+	assert.deepEqual([here.to.code, here.src, asked.length], ['BOM', 'vrs', 1], 'adsbdb is asked only when VRS has nothing usable')
+	assert.equal(await route('IGO2', ask([vrs, undefined])), null, 'unknown to both is null')
+	// A departure whose route ends at Bengaluru is shown none, and its callsign is noted to be looked up again.
+	const w = new World(airport)
+	w.routes.set('IGO9', { from: { code: 'GOX' }, to: { code: 'BLR' }, src: 'vrs' })
+	const flying = [{ ground: false }]
+	assert.equal(w.routeFor({ callsign: 'IGO9', role: 'dep', obs: { atot: 1 }, fixes: flying }), undefined)
+	assert.ok(w.wrongWay.has('IGO9'))
+	assert.equal(w.routeFor({ callsign: 'IGO9', role: 'arr', obs: {}, fixes: flying }).from.code, 'GOX', 'the same route fits an arrival')
+	// One only guessed to be leaving (first heard climbing, far out) is not judged.
+	assert.equal(w.routeFor({ callsign: 'IGO9', role: 'dep', obs: {}, fixes: flying }).to.code, 'BLR')
+	// On its stand after landing, an aircraft may already show its next flight's callsign: that route is shown.
+	w.routes.set('IGO10', { from: { code: 'BLR' }, to: { code: 'DEL' }, src: 'vrs' })
+	assert.equal(w.routeFor({ callsign: 'IGO10', role: 'arr', obs: { lan: 1, onb: 2 }, fixes: [{ ground: true }] }).to.code, 'DEL')
+	// ...and one pushing back still under its inbound callsign is shown none, but the callsign is not given up.
+	w.wrongWay.clear()
+	assert.equal(w.routeFor({ callsign: 'IGO9', role: 'dep', obs: { aobt: 1 }, fixes: [{ ground: true }] }), undefined)
+	assert.equal(w.wrongWay.size, 0)
+	// An unknown is asked about again after a week; a found route never.
+	const now = Date.now()
+	assert.deepEqual([routeDue(undefined, now), routeDue(null, now), routeDue({ none: true, at: now - ROUTE_AGAIN_MS - 1 }, now), routeDue({ none: true, at: now - 1000 }, now), routeDue(r, now)], [true, true, true, false, false])
 }
 console.log('ok')

@@ -250,6 +250,52 @@ export class World {
 		return (near.find(fits) ?? near[0])[1]
 	}
 
+	/** A word for where fix `f` is: 'stand 14', 'runway 09L', 'taxiway B', 'on the apron', 'on approach', 'in the climb'. */
+	whereWord(f) {
+		if (!f.ground && f.z > 3) return (f.vs ?? 0) < -1 ? 'on approach' : (f.vs ?? 0) > 1 ? 'in the climb' : 'in the air'
+		const p = [f.x, f.y]
+		const end = this.runwayAt(p, f.trk)
+		if (end) return `runway ${end.id}`
+		const stand = this.standNear(p, STAND_SNAP)
+		if (stand && !stand.ref.startsWith('#')) return `stand ${stand.ref}`
+		// The nearest named taxiway within 30 m of it.
+		let best
+		let bd = 30
+		for (const t of this.taxiways) {
+			if (!t.ref) continue
+			for (let i = 1; i < t.line.length; i++) {
+				const [a, b] = [t.line[i - 1], t.line[i]]
+				const v = [b[0] - a[0], b[1] - a[1]]
+				const k = Math.max(0, Math.min(1, ((p[0] - a[0]) * v[0] + (p[1] - a[1]) * v[1]) / (v[0] * v[0] + v[1] * v[1] || 1)))
+				const d = Math.hypot(p[0] - a[0] - v[0] * k, p[1] - a[1] - v[1] * k)
+				if (d < bd) [bd, best] = [d, t.ref]
+			}
+		}
+		return best ? `taxiway ${best}` : 'on the apron'
+	}
+
+	/**
+	 * The route to show for track `tr`: its callsign's, unless that runs the wrong way for what the aircraft has been
+	 * seen to do: one that has left its stand or taken off here must have a route that leaves Bengaluru, and one
+	 * that is coming down to land or has landed (and is not yet on its stand) a route that ends here. Otherwise it is
+	 * the return leg's number or stale, and is not shown. An aircraft only guessed to be arriving or leaving (first
+	 * heard far out) is not judged, nor one on its stand or first heard on the ground, where the crew may already show
+	 * the next leg's callsign.
+	 * Once it has taken off or landed here under that callsign, the callsign is noted in `wrongWay`, for the server
+	 * to look it up again as unknown.
+	 */
+	routeFor(tr) {
+		const rt = this.routes.get(tr.callsign)
+		if (!rt) return undefined
+		const obs = tr.obs ?? {}
+		const last = tr.fixes?.at(-1)
+		const descending = last?.ground === false && (last.vs ?? 0) < -1
+		const wrong = !rt.via && ((tr.role === 'dep' && (obs.aobt || obs.atot) && rt.from?.code !== 'BLR') || (tr.role === 'arr' && !tr.firstGround && !obs.onb && (obs.lan || descending) && rt.to?.code !== 'BLR'))
+		if (!wrong) return rt
+		if (obs.atot || obs.lan) (this.wrongWay ??= new Map()).set(tr.callsign, rt.src ?? 'vrs')
+		return undefined
+	}
+
 	standNear(p, max = STAND_NEAR) {
 		let best
 		let bd = max
@@ -777,6 +823,8 @@ export class World {
 			}
 		}
 		tr.fixes.push(f)
+		// Where and when this flight was first heard, for the card (docs/ROUTES.md §3.2).
+		tr.obs.first ??= { t: f.t, where: this.whereWord(f) }
 		if (tr.fixes.length > 60) tr.fixes.shift()
 		tr.dirty = true
 	}
@@ -1558,7 +1606,7 @@ export class World {
 				rw: tr.plan.info.rw,
 				via: tr.plan.info.via,
 				flight: flight(tr.flight),
-				route: this.routes.get(tr.callsign) ?? undefined,
+				route: this.routeFor(tr),
 				aircraft: this.identity.get(tr.hex) ?? undefined,
 				seen: tr.obs,
 			})

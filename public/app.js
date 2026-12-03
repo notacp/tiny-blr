@@ -801,9 +801,12 @@ function renderHud() {
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
 	$('rw').textContent = fresh(r.arr) || fresh(r.dep) ? [fresh(r.arr) && `landing ${r.arr.id}`, fresh(r.dep) && `departing ${r.dep.id}`].filter(Boolean).join(', ') : `direction ${r.dir} (from wind)`
 	const moving = items.filter((it) => !it.parked && it.phase !== 'parked').length
-	$('count').textContent = `${moving} moving, ${items.length - moving} parked`
+	// Since when the server has been listening, while that is under an hour: until then what it has not seen is not
+	// a count of nothing (docs/ROUTES.md §3.2).
+	const since = watchingSince()
+	$('count').textContent = since && items.length === moving ? `${moving} moving; parked aircraft not yet heard` : `${moving} moving, ${items.length - moving} parked`
 	const s = data.stats
-	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out`
+	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out${since && s.watched ? ` (watching since ${hm(since)})` : ''}`
 	$('hour').title = s.watched ? 'Landings and take-offs this model has seen in the last hour' : 'From the airport feed'
 	const mins = (v) => (v === undefined ? '–' : Math.round(v))
 	const taxiKnown = s.taxiInMin !== undefined || s.taxiOutMin !== undefined
@@ -818,6 +821,9 @@ function renderHud() {
 	document.body.classList.toggle('night', night > 0.5)
 }
 
+/** When the server began listening, if that is under an hour ago (it stops while no page is open); else undefined. */
+const watchingSince = () => (data?.watching && data.now - data.watching < 3600_000 ? data.watching : undefined)
+
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 function renderCard() {
 	const it = items.find((x) => x.id === selected)
@@ -830,8 +836,14 @@ function renderCard() {
 	const f = ac.flight
 	const ms = f?.ms ?? {}
 	const steps = []
-	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${esc(name)}</span><b>${hm(t)}</b></li>`)
+	// A step with no time yet shows none (not a dash, which read as a fault).
+	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${esc(name)}</span><b>${t ? hm(t) : ''}</b></li>`)
 	const seen = ac.seen ?? {}
+	// A step that happened before the aircraft was first heard: said so, and why. If the server only began listening
+	// about then, it was not watching; otherwise no receiver heard it.
+	const since = watchingSince()
+	const missed = (name) => step(since && seen.first && seen.first.t - since < 90_000 ? `${name}: before ${hm(since)}, not watching` : `${name}: not heard`)
+	let unheard = false
 	const rt = ac.route
 	const arriving = f ? f.kind === 'arr' : ac.role === 'arr'
 	if (f?.kind === 'arr') {
@@ -844,16 +856,26 @@ function renderCard() {
 		step('Off block', ms.aobt)
 		step('Airborne', ms.atot)
 	} else if (ac.role === 'arr') {
-		step('Landed (seen)', seen.lan)
+		// First heard already on the ground: its landing was not seen.
+		unheard = !seen.lan && it.z < 3 && (seen.onb || !it.parked)
+		if (unheard) missed('Landed')
+		else step('Landed (seen)', seen.lan)
 		step('On stand (seen)', seen.onb)
 	} else if (ac.role === 'dep') {
-		step('Off stand (seen)', seen.aobt)
-		step('Airborne (seen)', seen.atot)
+		// Airborne or rolling with no pushback seen: it left its stand before it was heard.
+		unheard = !seen.aobt && (seen.atot || (!it.parked && !['parked', 'pushback'].includes(it.phase)))
+		if (unheard) missed('Off stand')
+		else step('Off stand (seen)', seen.aobt)
+		// First heard already flying: its take-off was not seen either.
+		if (!seen.atot && it.z > 3) missed('Airborne')
+		else step('Airborne (seen)', seen.atot)
 	}
 	const mins = (a, b) => (a && b ? `${Math.round((b - a) / 60_000)} min` : undefined)
 	const taxi = f ? (f.kind === 'arr' ? mins(ms.lan, ms.onb) : mins(ms.aobt, ms.atot)) : arriving ? mins(seen.lan, seen.onb) : mins(seen.aobt, seen.atot)
 	const place = (pl) => pl && `${pl.city ?? pl.name} (${pl.code})`
 	const where = f ? (f.kind === 'arr' ? `from ${f.city ?? f.place}` : `to ${f.city ?? f.place}`) : rt ? (rt.to?.code === 'BLR' ? `from ${place(rt.from)}` : rt.from?.code === 'BLR' ? `to ${place(rt.to)}` : `${place(rt.from)} to ${place(rt.to)}`) : undefined
+	// With no route, the line under the name says which end is not known.
+	const unknown = !f && !rt && (ac.role === 'dep' ? 'destination not known' : ac.role === 'arr' ? 'origin not known' : undefined)
 	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
 	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${ago(quiet)}: following its plan`
 	const rows = [
@@ -872,11 +894,11 @@ function renderCard() {
 	].filter(Boolean)
 	card.innerHTML = `
 		<h2>${esc(f?.flight ?? rt?.flight ?? ac.callsign ?? ac.reg ?? ac.id)} <span>${it.parked ? '' : `<button id="follow" class="${follow ? 'on' : ''}" title="Keep this aircraft in the middle (F)">${follow ? 'Following' : 'Follow'}</button>`} <a id="close" title="Close">×</a></span></h2>
-		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name ?? ac.aircraft?.operator, where, rt?.via && 'calls here on the way'].filter(Boolean).join(' · ') || 'Flight not known')}</div>
+		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name ?? ac.aircraft?.operator, where ?? unknown, rt?.via && 'calls here on the way'].filter(Boolean).join(' · ') || 'Flight not known')}</div>
 		<div class="chips"><span class="chip phase">${esc(it.phase)}</span>${[ac.type, ac.reg, ac.callsign].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>
 		${rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
 		${steps.length ? `<ul class="steps">${steps.join('')}</ul>` : ''}
-		<div class="note">${source}.</div>`
+		<div class="note">${source}.${unheard && seen.first ? ` First heard ${hm(seen.first.t)} ${esc(/^(stand|runway|taxiway)/.test(seen.first.where) ? 'on ' + seen.first.where : seen.first.where)}.` : ''}</div>`
 	card.style.display = 'block'
 	$('close').onclick = () => select(undefined)
 	if ($('follow')) $('follow').onclick = () => {
@@ -1053,6 +1075,9 @@ try {
 		// The farm plots and village houses laid out from it (tools/ground/plots.py).
 		const plots = await fetch('/ground/plots.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 		if (plots && airport.ground) airport.ground.plots = plots
+		// The trees found in the canopy height map (tools/ground/trees.py), for props.js.
+		const mapped = await fetch('/ground/trees.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
+		if (mapped && airport.ground) airport.ground.trees = mapped.trees
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
@@ -1110,7 +1135,8 @@ function bakeTile(i, j) {
 
 /**
  * The mask of tile (i, j), as a PNG data URL the tile's size: white where something stands on the ground (a
- * building, tree, house, mast, lamp post or parked car, all drawn by the 3D layer), black where the ground shows.
+ * building, house, mast, lamp post or parked car, all drawn by the 3D layer; not the trees, see models.js shadows()),
+ * black where the ground shows.
  * tools/bake/compose.py takes the ground from the bake and only what stands on it from the restyle (docs/SEAMS.md).
  */
 function maskTile(i, j) {

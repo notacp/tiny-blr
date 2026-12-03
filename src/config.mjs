@@ -43,6 +43,13 @@ export const SOURCES = {
 	 * routes, used before, may not be republished without their compiler's leave.)
 	 */
 	route: (callsign) => `https://vrs-standing-data.adsb.lol/routes/${callsign.slice(0, 2)}/${callsign}.json`,
+	/**
+	 * A second word on where a callsign flies, asked only when VRS has nothing usable: adsbdb (no key; it blocks a
+	 * caller for 60 s after 512 requests in a minute). Its terms were read on 30 Nov 2026 as not allowing its data to
+	 * be republished without its compiler's leave: local use only until that is settled (docs/ROUTES.md §6). What
+	 * comes from it is marked `src: 'adsbdb'`.
+	 */
+	route2: (callsign) => `https://api.adsbdb.com/v0/callsign/${callsign}`,
 	/** The aircraft whose transponder addresses start with a three-digit prefix: VRS standing data (CC0) on GitHub. */
 	aircraft: (prefix) => `https://raw.githubusercontent.com/vradarserver/standing-data/main/aircraft/schema-01/${prefix[0]}/${prefix.slice(0, 2)}/${prefix}.csv`,
 	/**
