@@ -18,9 +18,10 @@ export function makeMover() {
 
 	/**
 	 * Advances to time `t` (server seconds) over `dt` seconds of wall clock. Returns { pos, hdg, speed, pitch, roll,
-	 * gear: 0 up to 1 down, tau }. `wheelbase` is how far the main wheels trail the nose wheel, in metres.
+	 * gear: 0 up to 1 down, tau }. `wheelbase` is how far the main wheels trail the nose wheel, in metres. `rate` is how
+	 * fast the line is being played (separation.js: 0 while it waits for another aircraft, above 1 while it catches up).
 	 */
-	m.step = (ac, t, dt, { wheelbase = 12 } = {}) => {
+	m.step = (ac, t, dt, { wheelbase = 12, rate = 1 } = {}) => {
 		const on = at(ac.path, t, 1)
 		const raw = on.p
 		// The line should never move under the aircraft. If it has (a page that slept, a missed update), the gap is
@@ -40,7 +41,7 @@ export function makeMover() {
 		}
 		const first = !m.pos
 		const vel = on.vel
-		const speed = on.v
+		const speed = on.v * rate
 		const blend = (tc) => (first ? 1 : 1 - Math.exp(-dt / tc))
 		const before = m.speed
 		m.speed += (speed - m.speed) * blend(0.15)

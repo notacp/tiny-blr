@@ -11,9 +11,11 @@
 // is drawn never jumps, never slides over the grass and never runs backwards.
 import { makeGraph, RUNWAY } from './graph.mjs'
 import { aboveField } from './feeds.mjs'
-import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at } from './paths.mjs'
+import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at, pointAt } from './paths.mjs'
 import { dist, unit, bearing, angDiff, clamp } from '../public/shared/geo.js'
 import { flightNumber, dims } from '../public/shared/types.js'
+import { footprint, overlap } from '../public/shared/footprint.js'
+export { footprint, overlap }
 import { readFileSync } from 'node:fs'
 
 /**
@@ -68,6 +70,8 @@ export function calibrateStands(airport, fixes = {}) {
 	return moved
 }
 
+/** The wingspan (m) below which an aircraft fits a stand of each ICAO size letter. */
+const SIZE_SPAN_M = { A: 15, B: 24, C: 36, D: 52, E: 65, F: 80 }
 /** Wingspan (m) from which an aircraft is code D or wider, a widebody in the stand rules. */
 const CODE_D_M = 36
 const wide = (type, cat) => dims(type, cat)[0] > CODE_D_M
@@ -79,6 +83,16 @@ const FREEZE_MS = 3_500
 const TAXI_MS = 10
 const RUNWAY_MS = 15
 const EXIT_MS = 13
+/**
+ * Departures from one runway go at least this far apart, in ms (BLR sends one about every two minutes at its busiest).
+ * The next lines up while the one before is rolling.
+ */
+const DEP_GAP_MS = 90_000
+/** A departure waiting its turn stops this far short of the runway's edge, and those behind it this far apart, in m. */
+const HOLD_SHORT_M = 20
+const QUEUE_M = 60
+/** How close (m) an aircraft on a stand may come to a taxiway's centreline before the stand counts as too small for it. */
+const STAND_CLEAR_M = 15
 /** The fastest an aircraft on the ground is hurried along to where it has just been heard, in m/s. */
 const CATCH_UP_MS = 16
 /** How much of each aircraft's past is kept and sent to the page, in ms. */
@@ -125,6 +139,7 @@ export class World {
 		this.airport = airport
 		this.g = makeGraph(airport.graph)
 		this.stands = airport.stands.filter((s) => s.node !== undefined)
+		this.taxiways = airport.taxiways ?? []
 		this.ends = airport.runways.flatMap((r) => r.ends.map((e, i) => ({ ...e, runway: r.ref, width: r.width, far: r.ends[1 - i].pos, length: dist(e.pos, r.ends[1 - i].pos) })))
 		this.terminals = airport.buildings.filter((b) => b.kind === 'terminal' && b.name).map((b) => ({ name: b.name, at: [b.poly.reduce((s, p) => s + p[0], 0) / b.poly.length, b.poly.reduce((s, p) => s + p[1], 0) / b.poly.length] }))
 		/** hex -> track */
@@ -153,7 +168,14 @@ export class World {
 	}
 
 	setMetar(m) {
+		// `since`: when this report was first read (it is fetched again every few minutes, mostly unchanged).
+		if (m) m.since = this.metar?.raw === m.raw ? (this.metar.since ?? m.at) : m.at
 		this.metar = m
+	}
+
+	/** Open-Meteo's estimate (feeds.nowcast): only for what the page draws between two METARs. */
+	setNowcast(n) {
+		this.nowcast = n
 	}
 
 	setFlights(list) {
@@ -399,6 +421,67 @@ export class World {
 		return false
 	}
 
+	/**
+	 * Every aircraft standing on a stand or bound for one, other than `except`: { id, stand, p, hdg, type, cat, parked }.
+	 * One bound for a stand is counted as on it, nose wheel on the mark.
+	 */
+	occupants(except) {
+		const out = []
+		for (const [id, pk] of this.parked) if (pk.hex !== except?.hex && !(except?.reg && pk.reg === except.reg)) out.push({ id, stand: pk.stand, p: [pk.x, pk.y], hdg: pk.hdg, type: pk.type, cat: pk.cat, parked: pk })
+		for (const t of this.tracks.values()) {
+			if (t.hex === except?.hex) continue
+			const ref = t.stand ?? t.target
+			const s = ref && this.stands.find((x) => x.ref === ref)
+			if (s) out.push({ id: t.hex, stand: ref, p: s.pos, hdg: s.hdg, type: t.type, cat: t.cat })
+		}
+		return out
+	}
+
+	/** Whether `tr` standing on stand `s` would overlap an aircraft on a stand beside it (wingtips included). */
+	clashes(tr, s, occupants = this.occupants(tr)) {
+		const mine = footprint(s.pos, s.hdg, tr.type, tr.cat)
+		return occupants.some((o) => o.stand !== s.ref && dist(o.p, s.pos) < 120 && overlap(mine, footprint(o.p, o.hdg, o.type, o.cat)))
+	}
+
+	/**
+	 * Takes off the stands the parked aircraft that `tr`, now on stand `s`, shows cannot still be there: any on the same
+	 * stand, and any whose wing would overlap its own. What is known of `tr` is newer than what is known of them.
+	 */
+	evict(tr, s) {
+		const mine = footprint(s.pos, s.hdg, tr.type, tr.cat)
+		for (const [id, pk] of this.parked) {
+			if (pk.hex === tr.hex || (tr.reg && pk.reg === tr.reg)) continue
+			if (pk.stand === s.ref || (dist([pk.x, pk.y], s.pos) < 120 && overlap(mine, footprint([pk.x, pk.y], pk.hdg, pk.type, pk.cat)))) this.parked.delete(id)
+		}
+	}
+
+	/**
+	 * Whether stand `s` is too small for an aircraft of `type`/`cat`: a widebody whose outline there would reach a
+	 * taxiway that an A320's would not. (OpenStreetMap does not say which stands take widebodies; where even an A320
+	 * seems to reach a taxiway, the map's lines run through the stand and it is not judged.) Worked out once per pair.
+	 */
+	tooSmall(s, type, cat) {
+		// Where the stand's size letter is known (src/xplane.mjs), that decides: it takes no wingspan above its letter's.
+		if (SIZE_SPAN_M[s.size]) return dims(type, cat)[0] >= SIZE_SPAN_M[s.size]
+		if (!wide(type, cat) || s.hdg === undefined) return false
+		const key = `${s.ref} ${type ?? cat}`
+		this.smallFor ??= new Map()
+		if (this.smallFor.has(key)) return this.smallFor.get(key)
+		const near = (this.taxiPts ??= this.taxiways.flatMap((t) => t.line.flatMap((b, i) => {
+			if (!i) return [b]
+			const a = t.line[i - 1]
+			const n = Math.ceil(dist(a, b) / 4)
+			return Array.from({ length: n }, (_, k) => [a[0] + ((b[0] - a[0]) * (k + 1)) / n, a[1] + ((b[1] - a[1]) * (k + 1)) / n])
+		}))).filter((p) => dist(p, s.pos) < 120)
+		const reaches = (fp) => near.some((p) => fp.some((q) => {
+			const d = [p[0] - q.o[0], p[1] - q.o[1]]
+			return Math.abs(dot(d, q.f)) < q.a + STAND_CLEAR_M && Math.abs(dot(d, q.r)) < q.b + STAND_CLEAR_M
+		}))
+		const small = reaches(footprint(s.pos, s.hdg, type, cat)) && !reaches(footprint(s.pos, s.hdg, 'A320'))
+		this.smallFor.set(key, small)
+		return small
+	}
+
 	occupied(except) {
 		const out = new Set()
 		for (const p of this.parked.values()) out.add(p.stand)
@@ -439,9 +522,11 @@ export class World {
 		// Free, not closed by a neighbour's use, and not one whose own use would need a taken neighbour emptied.
 		const closedByRules = this.closedStands(tr)
 		const meWide = wide(tr.type, tr.cat)
+		const others = this.occupants(tr)
+		// ...and not so close to an aircraft on the next stand that the wings would overlap.
 		const fits = (s) => {
 			const r = this.standRules.get(s.ref)
-			return !(r && (r.when === 'any' || meWide) && r.blocks.some((b) => taken.has(b)))
+			return !(r && (r.when === 'any' || meWide) && r.blocks.some((b) => taken.has(b))) && !this.clashes(tr, s, others) && !this.tooSmall(s, tr.type, tr.cat)
 		}
 		const open = this.stands.filter((s) => !taken.has(s.ref) && !closedByRules.has(s.ref) && fits(s) && !s.ref.startsWith('#'))
 		const most = open.reduce((m, s) => Math.max(m, closed(s)), -Infinity)
@@ -466,7 +551,11 @@ export class World {
 		}
 		let h = 0
 		for (const c of tr.hex) h = (h * 31 + c.charCodeAt(0)) >>> 0
-		const pick = free[h % free.length]
+		// Among these, the stands its airline is known to use (src/xplane.mjs), where any are.
+		const airline = (tr.callsign ?? '').slice(0, 3).toLowerCase()
+		const own = free.filter((s) => s.airlines?.includes(airline))
+		const pool = own.length ? own : free
+		const pick = pool[h % pool.length]
 		tr.target = pick.ref
 		return pick
 	}
@@ -785,6 +874,8 @@ export class World {
 				tr.obs.aobt = last.t
 			}
 			tr.stand = s?.ref
+			// Heard standing there: whatever was thought to stand there, or too close beside it, has gone unheard.
+			if (s && still) this.evict(tr, s)
 			if (s && flight?.kind === 'arr' && flight.gate && !tr.taught) {
 				tr.taught = true
 				const seen = (this.learned[flight.gate] ??= {})
@@ -867,6 +958,7 @@ export class World {
 			phases.push([last.t, 'take-off'], [lift, 'climb'])
 			pts.push(...run)
 			info.rw = end.id
+			Object.assign(info, { go: last.t, holdAt: -Infinity, leave: -Infinity })
 		} else this.taxiOut(tr, p, t0, out, now)
 		return out
 	}
@@ -936,6 +1028,7 @@ export class World {
 				const lineUp = this.turnFirst([p, spot, [spot[0] + unit(on.hdg)[0] * 30, spot[1] + unit(on.hdg)[1] * 30]], dir ?? unit(on.hdg))
 				const taxi = drive(lineUp, t0, { v0: last.gs, v1: 0, cap: () => 5 }).slice(1)
 				out.pts.push(...taxi)
+				Object.assign(out.info, { holdAt: -Infinity, leave: -Infinity })
 				this.depart({ ...on, pos: lineUp.at(-1) }, taxi.at(-1)?.[0] ?? t0, tr.flight?.ms.atot, out)
 				return
 			}
@@ -947,16 +1040,96 @@ export class World {
 			if (last.gs > 1.2) out.pts.push(...this.rollOn(p, dir, last.gs, t0))
 			return
 		}
-		const taxi = drive(this.taxiFrom(p, dir, r.path), t0, { v0: last.gs, cap: this.cap }).slice(1)
-		out.pts.push(...taxi)
 		if (near) out.phases.push([t0 + 60_000, 'taxi-out'])
-		this.depart(end, taxi.at(-1)?.[0] ?? t0, tr.flight?.ms.atot, out)
+		this.inTurn(tr, end, this.taxiFrom(p, dir, r.path), t0, last.gs, out)
 		out.info.via = r.via.filter((v) => !v.includes('/'))
 	}
 
-	/** Lines up at `end` at `ready`, holds, and takes off: at the airport's own take-off time where it is known. */
-	depart(end, ready, atot, out) {
-		const go = Math.max(ready + 20_000, (atot ?? ready + 60_000) - 40_000)
+	/**
+	 * Taxis `tr` along `pts` (untimed, metres) from `t0`, going `v0` m/s, to runway end `end`, and takes off in its turn.
+	 * Departures are taken in the order they would reach the runway's holding point. One that would line up less than
+	 * DEP_GAP_MS after the one ahead takes off waits: at the holding point, or further back in the queue behind those
+	 * still waiting there, moving up when the one ahead moves on. Each plan records { holdAt, leave, go } for the rest.
+	 */
+	inTurn(tr, end, pts, t0, v0, out) {
+		const atot = tr.flight?.ms.atot
+		const total = length(pts)
+		// The holding point: short of where the path first comes onto this runway's pavement.
+		let edge = total
+		for (let d = 0; d < total; d += 5) {
+			if (this.onPavement(pointAt(pts, d))?.includes(end)) {
+				edge = d
+				break
+			}
+		}
+		const dH = Math.max(0, edge - HOLD_SHORT_M)
+		const taxi = drive(pts, t0, { v0, cap: this.cap }).slice(1)
+		const ready = taxi.at(-1)?.[0] ?? t0
+		const H = pointAt(pts, dH)
+		const A = taxi.reduce((b, q) => (dist([q[1], q[2]], H) < dist([b[1], b[2]], H) ? q : b), [t0, ...pts[0]])[0]
+		out.info.holdAt = A
+		const before = (t) => {
+			const i = t.plan?.info
+			return t !== tr && i?.rw === end.id && i.go !== undefined && (i.holdAt < A || (i.holdAt === A && t.hex < tr.hex))
+		}
+		const ahead = [...this.tracks.values()].filter(before).map((t) => t.plan.info)
+		const prevGo = Math.max(-Infinity, ...ahead.map((i) => i.go))
+		const free = Math.max(ready + 20_000, (atot ?? ready + 60_000) - 40_000)
+		if (prevGo + DEP_GAP_MS <= free) {
+			out.pts.push(...taxi)
+			out.info.leave = A
+			this.depart(end, ready, atot, out)
+			return
+		}
+		// Its place in the queue: behind each one ahead that will still be waiting when it gets there.
+		const waiting = ahead.filter((i) => i.leave > A)
+		const dS = Math.max(0, dH - waiting.length * QUEUE_M)
+		const cut = (d0, d1) => {
+			const out = [pointAt(pts, d0)]
+			let run = 0
+			for (let i = 1; i < pts.length; i++) {
+				run += dist(pts[i - 1], pts[i])
+				if (run > d0 + 0.5 && run < d1 - 0.5) out.push(pts[i])
+			}
+			out.push(pointAt(pts, d1))
+			return out
+		}
+		const leg = (from, to, t, speed) => (to - from > 2 ? drive(cut(from, to), t, { v0: speed, v1: 0, cap: this.cap }).slice(1) : [])
+		const toSlot = leg(0, dS, t0, v0)
+		out.pts.push(...toSlot)
+		const tS = toSlot.at(-1)?.[0] ?? t0
+		const S = pointAt(pts, dS)
+		let tH = tS
+		if (dH - dS > 2) {
+			// Moves up once the one ahead of it has gone on from the holding point.
+			const up = Math.max(tS, Math.max(...waiting.map((i) => i.leave)) + 5000)
+			if (up - tS > 5000) out.phases.push([tS, 'holding'], [up, 'taxi-out'])
+			out.pts.push([up, S[0], S[1], 0])
+			const toHold = leg(dS, dH, up, 0)
+			out.pts.push(...toHold)
+			tH = toHold.at(-1)?.[0] ?? up
+		}
+		const lineUp = cut(dH, total)
+		const takes = total - dH > 2 ? drive(lineUp, 0, { v0: 0, v1: 0, cap: this.cap }).at(-1)[0] : 0
+		const go = Math.max(prevGo + DEP_GAP_MS, tH + takes + 20_000, (atot ?? 0) - 40_000)
+		const leave = Math.max(tH, go - 20_000 - takes)
+		if (leave - tH > 5000) out.phases.push([tH, 'holding'], [leave, 'taxi-out'])
+		out.pts.push([leave, H[0], H[1], 0])
+		const run = leg(dH, total, leave, 0)
+		out.pts.push(...run)
+		out.info.leave = leave
+		this.depart(end, run.at(-1)?.[0] ?? leave, atot, out, go)
+	}
+
+	/**
+	 * Lines up at `end` at `ready`, holds, and takes off: at the airport's own take-off time where it is known, or at
+	 * `turn` when it has had to wait for others (inTurn).
+	 */
+	depart(end, ready, atot, out, turn) {
+		const go = turn ?? Math.max(ready + 20_000, (atot ?? ready + 60_000) - 40_000)
+		out.info.go = go
+		out.info.holdAt ??= ready
+		out.info.leave ??= ready
 		const [run, lift] = takeoff(end.pos, unit(end.hdg), go)
 		out.pts.push([go, end.pos[0], end.pos[1], 0], ...run)
 		out.phases.push([ready, 'lined up'], [go, 'take-off'], [lift, 'climb'])
@@ -1318,6 +1491,8 @@ export class World {
 	}
 
 	settle(tr, stand, pos, hdg, assumed, now) {
+		const s = this.stands.find((x) => x.ref === stand)
+		if (s) this.evict(tr, { ...s, pos, hdg: hdg ?? s.hdg })
 		// Kept by its registration, or its transponder address when it has none (it would otherwise vanish on landing).
 		this.parked.set(tr.reg ?? tr.hex, { reg: tr.reg, hex: tr.hex, callsign: tr.callsign, type: tr.type, cat: tr.cat, role: tr.role, obs: tr.obs, stand, x: pos[0], y: pos[1], hdg: hdg ?? 0, since: now, until: parkedUntil(now, assumed, tr.type, tr.cat), assumed, flight: tr.flight?.id })
 		return true
@@ -1389,7 +1564,7 @@ export class World {
 			})
 		}
 		const parked = [...this.parked.values()].map((p) => ({ ...p, x: r1(p.x), y: r1(p.y), flight: flight(this.flights.get(p.flight)) }))
-		return { now, delay: DELAY_MS / 1000, aircraft, parked, runways: { dir: this.activeDir(now), arr: this.rwUse.arr, dep: this.rwUse.dep }, metar: this.metar, stats: this.stats(now), events: this.events.slice(-12) }
+		return { now, delay: DELAY_MS / 1000, aircraft, parked, runways: { dir: this.activeDir(now), arr: this.rwUse.arr, dep: this.rwUse.dep }, metar: this.metar, nowcast: this.nowcast, stats: this.stats(now), events: this.events.slice(-12) }
 	}
 
 	stats(now) {

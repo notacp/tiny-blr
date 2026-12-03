@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { convert } from '../src/osm.mjs'
 import { World, DELAY_MS, calibrateStands, parkedUntil } from '../src/world.mjs'
+import { slim } from '../src/live.mjs'
+import { applyXplane } from '../src/xplane.mjs'
 import { at as on } from '../public/shared/line.js'
 import { toLatLon, dist, angDiff } from '../public/shared/geo.js'
 
@@ -224,5 +226,127 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.deepEqual(map.graph.nodes[0], [10, 0], 'its graph node moved with it')
 	assert.deepEqual(map.stands[1].pos, [100, 0], 'two aircraft are not enough')
 	assert.deepEqual(map.stands[2].pos, [200, 0], 'aircraft that disagree do not move it')
+}
+// Departures take turns: three heard taxiing west on A together line up one at a time, at least 90 s apart, and are
+// never drawn on top of each other while they wait.
+{
+	const w = new World(airport)
+	const T = Date.UTC(2026, 10, 30, 6, 0)
+	const ids = ['801001', '801002', '801003']
+	ids.forEach((hex, i) => w.routes.set(`IGO${i + 1}`, { from: { code: 'BLR' }, to: { code: 'DEL' } }))
+	const heard = (now) => ids.map((hex, i) => ({ hex, callsign: `IGO${i + 1}`, reg: `VTQ${i}`, type: 'A20N', cat: 'A3', t: now, x: 300 + i * 220, y: 200, ground: true, gs: 6, trk: 270, vs: 0, src: 'test' }))
+	for (let k = 0; k < 3; k++) w.ingest(heard(T + k * 1000), T + k * 1000)
+	const tracks = ids.map((h) => w.tracks.get(h))
+	const gos = tracks.map((t) => t.plan.info.go).sort((a, b) => a - b)
+	assert.ok(tracks.every((t) => t.plan.info.rw === '09'), 'all leave from 09')
+	for (let i = 1; i < gos.length; i++) assert.ok(gos[i] - gos[i - 1] >= 90_000 - 1, `take-offs ${((gos[i] - gos[i - 1]) / 1000).toFixed(0)} s apart`)
+	for (let t = T + 15_000; t < gos.at(-1); t += 2000) {
+		const ps = tracks.map((tr) => on(tr.line, t).p)
+		for (let i = 0; i < ps.length; i++)
+			for (let j = i + 1; j < ps.length; j++) if (ps[i][2] < 1 && ps[j][2] < 1) assert.ok(Math.hypot(ps[i][0] - ps[j][0], ps[i][1] - ps[j][1]) > 38, `apart at +${((t - T) / 1000).toFixed(0)} s`)
+	}
+}
+// A stand holds one aircraft: one heard standing on a stand, or left there by its plan, takes off it whatever was
+// thought to be parked there before.
+{
+	const w = new World(airport)
+	const T = Date.UTC(2026, 10, 30, 6, 0)
+	const bay = airport.stands[2]
+	w.settle({ hex: 'aaa001', reg: 'VTOLD', type: 'A20N', cat: 'A3' }, bay.ref, bay.pos, bay.hdg, false, T)
+	w.settle({ hex: 'aaa003', reg: 'VTNXT', type: 'A20N', cat: 'A3' }, airport.stands[3].ref, airport.stands[3].pos, airport.stands[3].hdg, true, T)
+	w.settle({ hex: 'aaa002', reg: 'VTNEW', type: 'A21N', cat: 'A3' }, bay.ref, bay.pos, bay.hdg, true, T + 3600_000)
+	assert.ok(!w.parked.has('VTOLD'), 'the older one on the same stand is gone')
+	assert.ok(w.parked.has('VTNEW') && w.parked.has('VTNXT'), 'the newer one, and the one next door, stay')
+}
+// The separation guard: one taxiing up behind another standing on its line slows, stops short of it, never rolls
+// backwards, and once the other has gone on, moves off again behind it.
+{
+	const { separate } = await import('../public/separation.js')
+	const { makeMover } = await import('../public/motion.js')
+	const { footprint, overlap } = await import('../public/shared/footprint.js')
+	const phases = [[0, 'taxi-in']]
+	// Seconds, metres, m/s: the one ahead stands at x = 0 facing east until 60 s, then taxis on east; the other taxis
+	// east from x = -300 at 8 m/s and would reach x = 0 at 37.5 s.
+	const lead = { id: 'A', type: 'A20N', cat: 'A3', phases, path: [[0, 0, 0, 0, 0, 0, 0, 90], [60, 0, 0, 0, 0, 0, 0, 90], [80, 80, 0, 0, 8, 0, 0], [200, 1040, 0, 0, 8, 0, 0]] }
+	const back = { id: 'B', type: 'A20N', cat: 'A3', phases, path: [[0, -300, 0, 0, 8, 0, 0], [37.5, 0, 0, 0, 8, 0, 0], [200, 1300, 0, 0, 8, 0, 0]] }
+	const list = [lead, back].map((ac) => ({ id: ac.id, ac, mover: makeMover() }))
+	const phaseOf = (ac, t) => phases[0][1]
+	let wasX = -Infinity
+	let touched = false
+	let waited = false
+	const dt = 1 / 30
+	for (let t = 0; t < 160; t += dt) {
+		separate(list, t, dt, phaseOf)
+		for (const e of list) {
+			const m = e.mover.step(e.ac, e.tau, dt, { wheelbase: 12.6, rate: e.rate })
+			e.pose = { p: m.pos, hdg: m.hdg }
+		}
+		const [a, b] = list
+		if (t > 1 && overlap(footprint(a.pose.p, a.pose.hdg, 'A20N'), footprint(b.pose.p, b.pose.hdg, 'A20N'))) touched = true
+		assert.ok(b.pose.p[0] >= wasX - 0.01, `never backwards (at ${t.toFixed(1)} s)`)
+		wasX = b.pose.p[0]
+		if (b.rate === 0) waited = true
+	}
+	assert.ok(waited, 'it stopped and waited')
+	assert.ok(!touched, 'the two never overlap')
+	assert.ok(list[1].pose.p[0] > 500 && list[1].lag < 60, `it moved off again and follows (x ${list[1].pose.p[0].toFixed(0)} m, ${list[1].lag.toFixed(0)} s behind its line)`)
+}
+// Head-on: one taxis east along y = 0; the other comes south down x = 100, turns west onto y = 0 and meets it. The
+// second (later by name, of equal rank) gives way: it backs off up the side taxiway, the first goes by, then it goes on.
+{
+	const { separate } = await import('../public/separation.js')
+	const { makeMover } = await import('../public/motion.js')
+	const { footprint, overlap } = await import('../public/shared/footprint.js')
+	const phases = [[0, 'taxi-in']]
+	const east = { id: 'A', type: 'A20N', cat: 'A3', phases, path: [[0, -400, 0, 0, 8, 0, 0], [125, 600, 0, 0, 8, 0, 0], [300, 2000, 0, 0, 8, 0, 0]] }
+	const west = { id: 'B', type: 'A20N', cat: 'A3', phases, path: [[0, 100, 300, 0, 0, -8, 0], [33, 100, 36, 0, 0, -8, 0], [40, 64, 0, 0, -8, 0, 0], [125, -616, 0, 0, -8, 0, 0], [300, -2016, 0, 0, -8, 0, 0]] }
+	const list = [east, west].map((ac) => ({ id: ac.id, ac, mover: makeMover() }))
+	let touched
+	let backed = false
+	const dt = 1 / 30
+	for (let t = 0; t < 260; t += dt) {
+		separate(list, t, dt, () => 'taxi-in')
+		for (const e of list) {
+			const m = e.mover.step(e.ac, e.tau, dt, { wheelbase: 12.6, rate: e.rate })
+			e.pose = { p: m.pos, hdg: m.hdg }
+		}
+		if (list[1].rate < 0) backed = true
+		if (t > 1 && !touched && overlap(footprint(list[0].pose.p, list[0].pose.hdg, 'A20N'), footprint(list[1].pose.p, list[1].pose.hdg, 'A20N'))) touched = t
+	}
+	assert.ok(backed, 'the one giving way backed off')
+	assert.equal(touched, undefined, `the two never overlap (they did at ${touched?.toFixed(1)} s)`)
+	assert.ok(list[0].pose.p[0] > 400 && list[1].pose.p[0] < -300, `both went on their way (${list.map((e) => e.pose.p[0].toFixed(0)).join(', ')})`)
+}
+
+// A line the page already has is not sent again; one it has not, or has an older one of, is.
+{
+	const snap = () => ({ aircraft: [{ id: 'A', path: [[0, 1, 2]] }, { id: 'B', path: [[0, 5, 6]] }] })
+	const first = slim(snap())
+	assert.ok(first.aircraft.every((a) => a.path && a.pv), 'a page with nothing is sent every line')
+	const again = slim(snap(), `A:${first.aircraft[0].pv},B:older`)
+	assert.equal(again.aircraft[0].path, undefined, 'a line already held is left out')
+	assert.ok(again.aircraft[1].path, 'a line that has changed is sent')
+}
+// The X-Plane layout over the map: an unnamed stand takes the nearest unclaimed name and the nose wheel's point, a
+// stand whose heading is off is turned and entered along its axis, and a stand the map lacks is added and linked in.
+{
+	const map = {
+		stands: [{ ref: '1', pos: [0, 0], hdg: 90, node: 2 }, { ref: '#2', pos: [50, 5], hdg: 0, node: 3 }],
+		taxiways: [{ ref: '', line: [[-100, -100], [200, -100]] }],
+		graph: { nodes: [[-100, -100], [200, -100], [0, 0], [50, 5]], edges: [[0, 1, 0, -1], [0, 2, 2, -1], [1, 3, 2, -1]], refs: [] },
+	}
+	const did = applyXplane(map, {
+		stands: [{ ref: '01', pos: [0, 10], hdg: 0, size: 'C' }, { ref: '2A', pos: [50, 20], hdg: 0, size: 'E', airlines: ['igo'] }, { ref: '9', pos: [100, 20], hdg: 0, size: 'B' }],
+		taxi: { edges: [{ a: [0, -100], b: [40, -100], kind: 'taxiway_E', name: 'Z' }] }, roads: [], vehicleParking: [], vehicleDestinations: [],
+	})
+	assert.deepEqual([did.named, did.added, did.turned, did.unnamed.length, did.taxiways], [1, 1, 1, 0, ['Z']])
+	const [one, two, nine] = ['1', '2A', '9'].map((r) => map.stands.find((s) => s.ref === r))
+	assert.deepEqual([one.pos, one.hdg, two.size, two.airlines], [[0, 10], 0, 'E', ['igo']], 'named stands take the layout\'s point, heading and size')
+	assert.deepEqual(map.graph.nodes[one.node], [0, 10], 'its node in the graph moves with it')
+	for (const s of [one, nine]) {
+		const into = map.graph.edges.find((e) => e[2] === 2 && e[1] === s.node)
+		assert.deepEqual(map.graph.nodes[into[0]], [s.pos[0], s.pos[1] - 30], `stand ${s.ref} is entered along its heading`)
+	}
+	assert.equal(map.graph.edges[0][3], map.graph.refs.indexOf('Z'), 'the graph\'s edge takes the new taxiway name')
 }
 console.log('ok')

@@ -1,19 +1,27 @@
 // Replays recorded position reports through the model and the page's motion code at 30 frames a second, and measures
-// how each aircraft is drawn moving: speed changes, turn rates, sideways push, frames rolling backwards, jumps.
-// usage: node tools/replay.mjs [--worst] [--dump out.json]
+// how each aircraft is drawn moving: speed changes, turn rates, sideways push, frames rolling backwards, jumps, and how
+// long aircraft on the ground are drawn overlapping each other (parked ones included).
+// usage: node tools/replay.mjs [--worst] [--dump out.json] [--no-separate]
 // --worst lists the moments with the most faults (aircraft, kind, 20 s window); compare totals before and after a change.
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const rest = process.argv.slice(2)
-const { World, VOBL_STAND_RULES } = await import(path.join(project, 'src/world.mjs'))
+const { World, VOBL_STAND_RULES, footprint, overlap } = await import(path.join(project, 'src/world.mjs'))
 const { makeMover } = await import(path.join(project, 'public/motion.js'))
+const { separate, clearOfLive } = await import(path.join(project, 'public/separation.js'))
 const { dims } = await import(path.join(project, 'public/shared/types.js'))
 const fixtures = path.join(project, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
 const polls = readFileSync(path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
+// XPLANE=1: with the X-Plane layout laid over the map, as the server has it (src/xplane.mjs). Off by default, so
+// that the figures stay comparable with the baseline's.
+if (process.env.XPLANE === '1') {
+	const { readXplane, applyXplane } = await import('../src/xplane.mjs')
+	console.error('X-Plane layout:', JSON.stringify(applyXplane(airport, readXplane())))
+}
 const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const FPS = 30, DT = 1 / FPS, DELAY = 12
@@ -24,6 +32,12 @@ const phaseAt = (ac, t) => { let n; for (const [at, name] of ac.phases ?? []) if
 let pi = 0
 let now = polls[0].now
 const stepMs = 1000 * DT
+/** Overlaps are looked for every this many frames; each found counts that long. */
+const OVERLAP_EVERY = 6
+let frame = 0
+let overlapFrames = 0
+let backingFrames = 0
+const overlapping = new Map() // pair -> frames
 while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	while (pi < polls.length && polls[pi].now <= now) {
 		const p = polls[pi++]
@@ -37,11 +51,34 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; continue } // the recording paused here
 	if (next === undefined && now > polls.at(-1).now + 6000) break
 	const t = now / 1000 - DELAY
-	for (const { ac, mover } of movers.values()) {
+	const ground = []
+	const list = [...movers.values()]
+	for (const e of list) e.id = e.ac.id
+	if (!rest.includes('--no-separate')) separate(list, t, DT, phaseAt)
+	for (const e of list) {
+		const { ac, mover } = e
 		const [S, L] = dims(ac.type, ac.cat)
-		const m = mover.step(ac, t, DT, { wheelbase: L * 0.34 })
+		const m = mover.step(ac, e.tau ?? t, DT, { wheelbase: L * 0.34, rate: e.rate ?? 1 })
+		e.pose = { p: m.pos, hdg: m.hdg }
+		if (m.pos[2] < 2) ground.push({ id: ac.id, p: m.pos, hdg: m.hdg, type: ac.type, cat: ac.cat })
 		let s = series.get(ac.id); if (!s) series.set(ac.id, (s = []))
-		s.push([now / 1000, m.pos[0], m.pos[1], m.pos[2], m.hdg, m.stated ? 'pushback' : phaseAt(ac, m.tau), m.pitch ?? 0, m.roll ?? 0])
+		// Backing off to give way (separation.js) is meant, as a pushback is: counted apart, not as rolling backwards.
+		if ((e.rate ?? 1) < 0) backingFrames++
+		s.push([now / 1000, m.pos[0], m.pos[1], m.pos[2], m.hdg, m.stated || (e.rate ?? 1) < 0 ? 'pushback' : phaseAt(ac, m.tau), m.pitch ?? 0, m.roll ?? 0])
+	}
+	if (frame++ % OVERLAP_EVERY === 0) {
+		// Parked ones as the page draws them: left out where a live one is (clearOfLive).
+		const shown = rest.includes('--no-separate') ? (data?.parked ?? []) : clearOfLive(data?.parked ?? [], ground)
+		for (const p of shown) if (!movers.has(p.reg ?? p.hex)) ground.push({ id: p.reg ?? p.hex, p: [p.x, p.y], hdg: p.hdg, type: p.type, cat: p.cat })
+		for (const g of ground) g.fp = footprint(g.p, g.hdg, g.type, g.cat)
+		for (let i = 0; i < ground.length; i++)
+			for (let j = i + 1; j < ground.length; j++) {
+				const [a, b] = [ground[i], ground[j]]
+				if (Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]) > 160 || !overlap(a.fp, b.fp)) continue
+				overlapFrames += OVERLAP_EVERY
+				const k = [a.id, b.id].sort().join('+')
+				overlapping.set(k, (overlapping.get(k) ?? 0) + OVERLAP_EVERY)
+			}
 	}
 	now += stepMs
 }
@@ -83,9 +120,10 @@ for (const [id, s] of series) {
 const r = (v, d = 1) => Number(v.toFixed(d))
 console.log(JSON.stringify({
 	aircraft: series.size,
-	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0) },
+	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0), overlap_seconds: r(overlapFrames / FPS, 0), seconds_backing_off: r(backingFrames / FPS, 0) },
 	air: { seconds: r(A.frames / FPS, 0), yaw_p99: r(pct(A.yaw, 0.99)), yaw_max: r(pct(A.yaw, 1)), accel_p99: r(pct(A.acc, 0.99), 1), speed_jumps: A.jumps },
 }, null, 1))
+if (rest.includes('--worst')) console.log([...overlapping].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, n]) => `${k} overlap ${r(n / FPS, 0)} s`).join('\n'))
 if (rest.includes('--worst')) console.log([...bad].sort((a, b) => b[1] - a[1]).slice(0, 400).map(([k, n]) => k + ' x' + n).join('\n'))
 const di = rest.indexOf('--dump')
 if (di >= 0) writeFileSync(rest[di + 1], JSON.stringify([...series].map(([id, s]) => [id, s.filter((_, i) => i % 3 === 0).map((q) => [r(q[0], 2), r(q[1]), r(q[2]), r(q[3]), r(q[4]), q[5]])])))

@@ -143,6 +143,22 @@ Write our own.
   - marshallers only at gates without docking guidance;
   - wing walkers, trucks, fire units;
   - road vehicles baked to sprites per pose and batched onto a bitmap layer.
+- **Movement follows the feed closely, with a separation guard on screen** (read 1 Dec 2026):
+  - It polls every 2 s and draws 5 s behind. It interpolates with Hermite curves through the last fixes, and it decays
+    corrections instead of snapping. On the ground it waits rather than reversing, and it extrapolates for 3 s at
+    most, then fades out.
+  - The nose-gear point is pulled onto taxiway centrelines and stand lead-in lines. The best line is chosen by a
+    sticky, heading-aware score, and progress along it only goes forward. The body trails the nose gear as a bicycle
+    model.
+  - Routes come from the server, partly from transcribed ATC audio. They only bias which line is chosen.
+  - `surface-queue.js` orders ground aircraft front to back, with footprint circles of max(length, span)/2 + 4 m. An
+    aircraft that would overlap the one ahead holds where it is, or is walked back along its line to a free spot.
+  - `hold-short.js` freezes aircraft 6 m behind runway hold bars until a clearance is heard or the aircraft clearly
+    moves.
+  - Parked aircraft without live data are drawn only where no live aircraft is (`clearOfLive`). Stands are sticky, and
+    each type stops at its own stop mark.
+  - It relies on dense ADS-B on the ground at SFO. BLR's ground reports are often a minute or more apart, so here the
+    plan carries an aircraft for minutes and must know about the others.
 - **The rendering is cheap where it can be.** The base map is drawn larger than the window and only moved during a
   drag. Live layers redraw only when their picture would change, about 30 times a second at most.
 
@@ -371,15 +387,38 @@ correctness, not speed.
 30 fps and prints the figures below. The baseline on 30 Nov 2026, before which the same figures were 14.4 / 38 / 5.45
 / 349 / 475 / 1,454 / 121:
 
-| Measure | Now (since the eAIP stand rules, 30 Nov 2026) | Before them |
-|---|---|---|
-| ground accel p99 | 1.87 m/s² | 1.88 |
-| ground yaw p99 | 13.0 °/s | 12.8 |
-| lateral p99 | 1.17 m/s² | 1.12 |
-| one-frame speed steps | 47 | 44 |
-| pivots on the spot | 36 frames | 36 |
-| backwards frames | 370 | 518 |
-| air speed jumps | 27 | 27 |
+| Measure | Now (since the separation work, 1 Dec 2026) | Before it | Before the eAIP stand rules |
+|---|---|---|---|
+| ground accel p99 | 1.92 m/s² | 1.87 | 1.88 |
+| ground yaw p99 | 12.5 °/s | 13.0 | 12.8 |
+| lateral p99 | 1.15 m/s² | 1.17 | 1.12 |
+| one-frame speed steps | 49 | 47 | 44 |
+| pivots on the spot | 36 frames | 36 | 36 |
+| backwards frames | 362 | 370 | 518 |
+| air speed jumps | 25 | 27 | 27 |
+| ground overlap | 0 s | about 456 | not measured |
+
+"Ground overlap" is how long aircraft on the ground, parked ones included, are drawn overlapping. Each aircraft is
+counted as two rectangles, its fuselage and its wing (`public/shared/footprint.js`). On the server's own recording of
+30 Nov to 1 Dec (35 h), it fell from 3,702 s to 173 s with the separation work:
+- **Stand clearance** (server): an aircraft heard or left on a stand takes off it whatever was thought to stand there,
+  or too close beside it. A stand is guessed only where the wings clear the aircraft next door, and a widebody is not
+  guessed onto a stand where its tail or wings would reach a taxiway that an A320's would not.
+- **Departure queue** (server, `inTurn`): departures from one runway go at least 90 s apart. Later ones wait at the
+  holding point, or in a queue behind it.
+- **Separation guard** (page, `public/separation.js`; also run by the replay, `--no-separate` turns it off):
+  - Each aircraft on the ground looks up to 10 s ahead along its line. It checks against where the others are now and
+    where they will be then. If it would run into one, it brakes, waits, then moves off and plays its line up to 35 %
+    faster until it has caught up.
+  - When two are each in the other's way (head-on, or at a crossing), the lower ranked gives way. It holds where it
+    is if that is clear of the other's next 20 s. Otherwise it backs off along the way it came at 3 m/s, as if pushed
+    back, for 300 m at most. The other waits until it is out of the way.
+  - Backing off is counted in `seconds_backing_off`, not as frames rolling backwards.
+  - It waits 90 s at most.
+  - A parked aircraft not heard for a while is not drawn where a live one is.
+
+What remains is mostly two live transponders on one stand (VT-ICT and VT-IOX on stand 20, 97 s) and plans that
+start two aircraft already overlapping.
 
 A graphics change must leave these within 10 %. `--worst` lists the worst moments if something regresses. `npm test`
 also checks that what has been drawn is never changed and that a taxiing aircraft stays on paved ground.
