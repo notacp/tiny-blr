@@ -284,11 +284,7 @@ is a guess by kind** (246 plain `building=yes` at 7 m, 17 industrial, 12 roofs, 
 6 warehouses, 5 greenhouses, the 4 terminals, and a few others). The 25,526 village houses outside the fence are all
 guesses too: `tools/ground/plots.py` gives each 3.2 to 3.8 m or 6.4 to 7.0 m at random.
 
-Not done, and a decision for the owner first: the tiles show each building as the image model painted it, at the
-height it had then. A new height moves the roof in the mask but not in the painting, so every building whose height
-changes needs repainting (model calls, as `docs/SEAMS.md` §3.3), not only masks and `compose.py`. The same holds for
-§3.4: a tree moved or added has no painting where its mask is. Overture's download also needs `pip install
-overturemaps`.
+(What came of it is under "§3.3, 3 Dec 2026: Overture read" below.)
 
 ### §3.2, 3 Dec 2026: done
 
@@ -333,9 +329,45 @@ To change either: edit `plots.py`, run it, bake, `compose.py`.
 Left: the dry and wet pictures are written but not used (the map shows one season); WorldCover's other classes
 (shrub, grass, bare, built) change nothing; outside the fence the plots keep the dry-season scene's colours.
 
-### §3.4: not started
+### §3.3, 3 Dec 2026: Overture read; it adds no heights
 
-See the note under §3.3.
+`overturemaps` 0.18.0 was installed and the box downloaded (release 2026-11-18.0; 38,931 buildings: 31,949 from
+Google Open Buildings, 4,032 from Microsoft, 2,950 from OpenStreetMap; kept in `out/overture/`). Of them 80 carry a
+height and 491 a number of floors, nearly all OpenStreetMap's own. Matched by footprint to the map's 323 buildings:
+308 match, and **6 of those carry a height or floors, every one from OpenStreetMap's tags, which `osm.mjs` already
+reads**. So Overture takes no building off the list of 315 guesses, `public/ground/heights.json` was not written,
+and no building changed (no masks or repainting needed for this).
+
+What is left for heights is Google Open Buildings 2.5D, which needs an Earth Engine account (§6.4, the owner's).
+Overture does have 17,975 footprints outside the fence within the ground's extent, against the 25,526 houses
+`plots.py` places by the scene's brightness. Using them was not done: the houses in the tiles are the image
+model's paintings of the placed ones, and with no model calls every replaced house would show the plain bake's.
+
+### §3.4, 3 Dec 2026: done
+
+- **`python3 tools/ground/trees.py`** (new) reads Meta and WRI's canopy height (tiles 123303312 and 123303310, 1.2 m)
+  for the ground within 1,500 m of the airport's box (9.6 by 6.1 km), kept in `out/canopy/`. Peaks of 3 m and over,
+  at least 4 m apart: 34,754 trees; the tallest 26,000 are written to `public/ground/trees.json` with height and
+  crown radius. Canopy over 3 m covers 4.6 % of that ground.
+- **The picture's year:** the set's date layer reads `20` at the airport's middle, which is taken to mean 2020 (not
+  confirmed against the set's documentation). So Terminal 2's garden, opened later, is not in it.
+- **`public/props.js`:** outside the fence the mapped trees replace the scatter; inside it the placed trees stay
+  where no mapped tree is within 10 m. No tree is drawn above 22 m (the map reads up to 51 m, on masts and roof
+  edges), none on a building or road, and 24,500 in all.
+
+  | | Before | After |
+  |---|---|---|
+  | Trees | 24,411 placed by rule | 24,500: 5,441 placed ones kept inside the fence, 19,059 from the canopy map |
+  | Inside the fence | 5,681 | 5,884 |
+
+- **No model calls, so the trees in the tiles are now the bake's own**, not the image model's paintings: the
+  mask (`mask.mjs`) leaves trees out, and `compose.py` takes whatever is not in the mask from the bake. A painted
+  tree that overlapped a roof can still show on that roof's edge.
+- Baked, masked and composed with §3.5 of `docs/SEAMS.md` in one run; `seamcheck.py` exits 0 (see there).
+- Speed (`docs/SMOOTHNESS.md` §4): at the opening view 75 draw calls and 0.79 M triangles (74 and 0.78 M in its §6;
+  trees are not drawn that far out, the difference is the aircraft in view); the apron at 4 px/m 46 calls. `perf.mjs
+  --real` was not run again.
+- The page credits "Trees: canopy height Meta and WRI".
 
 ### §3.5, 3 Dec 2026: done
 

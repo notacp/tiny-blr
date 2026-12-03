@@ -173,3 +173,22 @@ ahead; `docs/DATA.md` §3.2 gives the bake the land cover it needs for the lawns
 2. **§3.5, a richer bake:** ink lines at pavement edges, grass and earth texture, road markings, and whether the
    forecourt lawns should be lawns (in `public/ground`'s land cover). Then a full bake (1,456 tiles), masks and
    `compose.py` again; no model calls.
+
+### §3.5, the richer bake, 3 Dec 2026: done (no model calls)
+
+In `public/basemap.js` and `public/textures.js`, from 1.5 px/m up (the bake is at 8):
+- an ink line 0.3 m wide along the edges of roads, taxiway shoulders, runways and aprons, as the painted buildings
+  have (under the roads, so it does not cross a junction);
+- dry tufts, low scrub and stones scattered on open ground (one repeating tile of 56 m, not in the car parks);
+- the patches of ground inside the fence run softly into each other: they are drawn on a canvas a margin wider than
+  the tile and laid back blurred by 1.5 m, so both sides of a tile's edge blur alike;
+- lane dashes on the roads 0.25 m wide (0.15 before).
+The lawns are from data now (`docs/DATA.md` §3.2).
+
+All 1,456 tiles baked again with these, the land cover and the trees of `docs/DATA.md` §3.4, then masks and
+`compose.py`. `seamcheck.py` exits 0: 2.1 between blocks, 2.2 inside, 14 % over 6 (plain bake 2.1, 13 to 14 %). By
+eye at 1 and 4 px/m over the 09L threshold, the A8 crossing, the Terminal 1 forecourt and at the opening view: no
+straight line of changing tone. Pictures: `docs/reference/rich-bake-*.jpg`, `rich-bake-opening.png`. The bake before
+is in `out/data/bake-before-rich/`.
+
+Not done of the owner's list: arrows and crossings on the roads (only the dashes are bolder).

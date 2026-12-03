@@ -64,6 +64,19 @@ const RUBBER_STREAKS = 60
 const HATCH_M = [14, 7, 12]
 /** Road lane lines: dash and gap in metres. */
 const LANE_DASH_M = [3, 6]
+/**
+ * The richer ground of docs/SEAMS.md §3.5, close up (from these scales, CSS px/m; the bake is at 8): a thin ink line
+ * along the edges of pavement and roads, as the painted buildings have; dry tufts and stones scattered on open
+ * ground; and the patches of ground inside the fence run softly into each other rather than meeting at a cut edge.
+ */
+const INK = 'rgb(42 48 58 / 0.55)'
+const INK_M = 0.3
+const INK_FROM = 1.5
+const SCATTER_FROM = 1.5
+const SCATTER_ALPHA = 0.8
+/** The patches are blurred by this (m, the blur's standard deviation). */
+const SOFT_M = 1.5
+const SOFT_FROM = 1.5
 /** A stand's red equipment boxes: side (m), how far ahead of the nose wheel's stop (m) and out to each side (m). */
 const EQUIPMENT_BOX_M = [3.5, 6, 9]
 const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
@@ -95,6 +108,7 @@ export function prepare(airport) {
 	withBox(airport.buildings, 'poly')
 	withBox(airport.taxiways, 'line')
 	withBox(airport.roads, 'line')
+	withBox(airport.parking ?? [], 'poly')
 	for (const b of airport.buildings) b.mid = [(b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2]
 	const lead = new Map()
 	for (const [a, b, kind] of airport.graph.edges) if (kind === 2) lead.set(b, a)
@@ -246,6 +260,18 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			// patch. Each zone is stroked in its own colour to close the hairline gaps antialiasing leaves.
 			if (plots.infield) {
 				const grassFill = ground('grass', C.green)
+				// Close up the zones are drawn on a canvas of their own, a margin wider than this one all round, and
+				// laid back blurred: patches then run softly into each other, and alike on both sides of a tile's
+				// edge (the margin holds what the blur reaches for beyond it).
+				const soft = s >= SOFT_FROM ? SOFT_M * s * k : 0
+				const margin = Math.ceil(soft * 3)
+				const main = ctx
+				if (soft) {
+					const off = Object.assign(document.createElement('canvas'), { width: main.canvas.width + 2 * margin, height: main.canvas.height + 2 * margin })
+					ctx = off.getContext('2d')
+					ctx.setTransform(m[0], m[1], m[2], m[3], m[4] + margin, m[5] + margin)
+					ctx.lineJoin = 'round'
+				}
 				ctx.lineWidth = Math.max(px(0.6), 0.5)
 				for (let i = Math.floor((seen[0] - pad) / size); i <= Math.floor((seen[2] + pad) / size); i++)
 					for (let j = Math.floor((seen[1] - pad) / size); j <= Math.floor((seen[3] + pad) / size); j++)
@@ -259,6 +285,14 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 							ctx.fill()
 							ctx.stroke()
 						}
+				if (soft) {
+					main.save()
+					main.setTransform(1, 0, 0, 1, 0, 0)
+					main.filter = `blur(${soft}px)`
+					main.drawImage(ctx.canvas, -margin, -margin)
+					main.restore()
+					ctx = main
+				}
 			}
 		}
 		// Close up, a fine grain of grass and earth over it, so that it reads as ground and not as a blurred photograph.
@@ -267,6 +301,19 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			ctx.fillStyle = ground('grass', '#8a8060')
 			ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
 			ctx.globalAlpha = 1
+			// Closer still, what lies on open ground: dry tufts, low scrub and stones (pavement is drawn over it).
+			if (s >= SCATTER_FROM) {
+				// (Not in the car parks: everything but them is the clip, by the even-odd rule.)
+				ctx.save()
+				ctx.beginPath()
+				ctx.rect(x0, y0, x1 - x0, y1 - y0)
+				for (const f of airport.parking ?? []) if (hits(f.box, seen)) trace(ctx, f.poly, true)
+				ctx.clip('evenodd')
+				ctx.globalAlpha = SCATTER_ALPHA
+				ctx.fillStyle = groundPattern(ctx, 'scatter', '#6f6a4a', along)
+				ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+				ctx.restore()
+			}
 		}
 		// The runway strips: level, evenly mown grass either side of each runway and past its ends, as a strip is kept
 		// (no ditches, mounds or bare patches near a runway).
@@ -300,6 +347,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 
 	// Roads and the railway.
 	if (s > 0.05) {
+		// An ink line along every road's edge, under them all, so that it does not cross a junction.
+		if (s >= INK_FROM) for (const cls of Object.keys(ROAD_WIDTH)) strokeAll(airport.roads, INK, ROAD_WIDTH[cls] + px(1.2) + 2 * INK_M, (f) => f.cls === cls)
 		for (const cls of ['service', 'residential', 'unclassified', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']) {
 			if (s < 0.12 && (cls === 'service' || cls === 'residential')) continue
 			const w = Math.max(ROAD_WIDTH[cls], px(cls === 'service' ? 0.8 : 1.4))
@@ -310,7 +359,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		// dashed line between the lanes each way. Lines are offset per segment, which is close enough for dashes.
 		if (s > 0.8) {
 			ctx.strokeStyle = 'rgb(255 255 255 / 0.85)'
-			ctx.lineWidth = 0.15
+			ctx.lineWidth = 0.25
 			ctx.setLineDash(LANE_DASH_M)
 			ctx.beginPath()
 			for (const r of airport.roads) {
@@ -340,6 +389,14 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	// Pavement: aprons, a pad round every stand, and the taxiways with their shoulders.
 	const concrete = ground('concrete', C.apron)
 	fillAll(airport.aprons, concrete)
+	// An ink line round the aprons (the taxiways and stand pads drawn after cover it where they cross).
+	if (s >= INK_FROM) {
+		ctx.strokeStyle = INK
+		ctx.lineWidth = INK_M
+		ctx.beginPath()
+		for (const f of airport.aprons) if (hits(f.box, seen)) trace(ctx, f.poly, true)
+		ctx.stroke()
+	}
 	ctx.strokeStyle = concrete
 	ctx.lineWidth = 78
 	// Square-ended: round ends left a row of half-discs along the apron's edge.
@@ -353,8 +410,9 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	}
 	ctx.stroke()
 	ctx.lineCap = 'round'
-	for (const [extra, colour] of s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
-		ctx.strokeStyle = ground('asphalt', colour)
+	// Shoulders, then the taxiways; close up, an ink line outside the shoulders first.
+	for (const [extra, colour] of s >= INK_FROM ? [[9 + 2 * INK_M, INK], [9, C.shoulder], [0, C.taxiway]] : s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
+		ctx.strokeStyle = colour === INK ? INK : ground('asphalt', colour)
 		for (const t of airport.taxiways) if (hits(t.box, seen, 40)) {
 			ctx.lineWidth = t.width + extra
 			ctx.beginPath()
@@ -375,10 +433,15 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	// Runways and their paint.
 	ctx.lineCap = 'butt'
 	for (const r of airport.runways) {
-		ctx.strokeStyle = C.runwayEdge
-		ctx.lineWidth = r.width + 15
 		ctx.beginPath()
 		trace(ctx, r.line)
+		if (s >= INK_FROM) {
+			ctx.strokeStyle = INK
+			ctx.lineWidth = r.width + 15 + 2 * INK_M
+			ctx.stroke()
+		}
+		ctx.strokeStyle = C.runwayEdge
+		ctx.lineWidth = r.width + 15
 		ctx.stroke()
 		ctx.strokeStyle = ground('asphalt', C.runway)
 		ctx.lineWidth = r.width

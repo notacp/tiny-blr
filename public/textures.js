@@ -11,6 +11,8 @@ const SLABS = 6
 /** Asphalt and grass tiles, in metres square. */
 const ASPHALT_M = 40
 const GRASS_M = 48
+/** The tile of scattered tufts and stones, in metres square (not a multiple of the others, so repeats do not line up). */
+const SCATTER_M = 56
 /** The width of one mown stripe on the grass, in metres. */
 const MOWN_M = 12
 
@@ -117,14 +119,56 @@ function grass(colour, seed) {
 	return c
 }
 
+/**
+ * What lies scattered on open ground, on a clear tile: dry tufts and low scrub in `colour` (a few strokes each, some
+ * with a soft shadow), and pale stones. Laid over earth and grass alike.
+ */
+function scatter(colour, seed) {
+	const base = hex(colour)
+	const size = SCATTER_M * TEXTURE_PPM
+	const [c, g] = canvas(size)
+	const rnd = seeded(seed)
+	g.lineCap = 'round'
+	// Tufts: about one to every 60 m², in loose groups.
+	for (let k = 0; k < (SCATTER_M * SCATTER_M) / 60; k++) {
+		const [x, y] = [rnd() * size, rnd() * size]
+		for (let n = 1 + Math.floor(rnd() * 3); n > 0; n--) {
+			const [tx, ty] = [x + (rnd() - 0.5) * 3 * TEXTURE_PPM, y + (rnd() - 0.5) * 3 * TEXTURE_PPM]
+			const r = (0.25 + rnd() * 0.45) * TEXTURE_PPM
+			g.fillStyle = 'rgb(60 50 40 / 0.12)'
+			g.beginPath()
+			g.ellipse(tx + r * 0.5, ty + r * 0.6, r * 1.2, r * 0.6, 0, 0, 7)
+			g.fill()
+			g.strokeStyle = rgb(base, (rnd() - 0.5) * 0.3, 0.75)
+			g.lineWidth = Math.max(1, 0.1 * TEXTURE_PPM)
+			g.beginPath()
+			for (let b = 0; b < 5; b++) {
+				const a = -Math.PI / 2 + (rnd() - 0.5) * 2.2
+				g.moveTo(tx, ty)
+				g.lineTo(tx + Math.cos(a) * r * (0.7 + rnd() * 0.6), ty + Math.sin(a) * r * (0.7 + rnd() * 0.6))
+			}
+			g.stroke()
+		}
+	}
+	// Stones, fewer and paler.
+	for (let k = 0; k < (SCATTER_M * SCATTER_M) / 150; k++) {
+		const r = (0.1 + rnd() * 0.2) * TEXTURE_PPM
+		g.fillStyle = 'rgb(232 222 200 / 0.7)'
+		g.beginPath()
+		g.ellipse(rnd() * size, rnd() * size, r, r * 0.7, rnd() * Math.PI, 0, 7)
+		g.fill()
+	}
+	return c
+}
+
 const made = new Map()
 /**
- * A pattern for `ctx` of ground `kind` ('concrete', 'asphalt' or 'grass') in `colour`, laid in metres along compass
+ * A pattern for `ctx` of ground `kind` ('concrete', 'asphalt', 'grass' or 'scatter') in `colour`, laid in metres along compass
  * bearing `grainDeg` (the slabs and mown stripes run that way). For use under a transform in ground metres.
  */
 export function groundPattern(ctx, kind, colour, grainDeg = 0) {
 	const key = `${kind}|${colour}`
-	if (!made.has(key)) made.set(key, { concrete, asphalt, grass }[kind](colour, [...key].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7)))
+	if (!made.has(key)) made.set(key, { concrete, asphalt, grass, scatter }[kind](colour, [...key].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7)))
 	const p = ctx.createPattern(made.get(key), 'repeat')
 	// Ground metres are x east and y north; the tile's x runs along the grain.
 	p.setTransform(new DOMMatrix().rotate(90 - grainDeg).scale(1 / TEXTURE_PPM))

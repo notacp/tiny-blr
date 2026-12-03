@@ -26,6 +26,11 @@ const LAMP_OFF_M = 1.5
 /** Roads that get lamp posts, and how wide each class is (m), as basemap.js draws them. */
 const LIT = new Set(['motorway', 'trunk', 'primary', 'secondary'])
 export const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
+/** With mapped trees (tools/ground/trees.py): a placed tree is kept if no mapped one is within this (m, to a cell either way). */
+const MAPPED_NEAR_M = 10
+/** ...at most this many trees in all (the 3D layer's budget, docs/SMOOTHNESS.md §3.4), and none taller than this (m). */
+const TREES_MAX = 24500
+const TREE_MAX_M = 22
 /** How far round the airfield (m) trees and lamps are placed; further out the map is only seen from afar. */
 const REACH_M = 1500
 
@@ -189,6 +194,28 @@ export function propsFor(airport) {
 			if (inside(c.poly, x, y) && !blocked(x, y, 3) && near(x, y)) tree(rnd, x, y)
 		}
 	})
+	// Where the canopy height map has found the trees themselves (tools/ground/trees.py): outside the fence they
+	// replace the scatter above; inside it the placed trees stay wherever the canopy map shows none within
+	// MAPPED_NEAR_M (its picture is some years old: what was planted since is not in it). The shortest mapped trees
+	// are left out beyond TREES_MAX in all.
+	const mapped = airport.ground?.trees
+	if (mapped?.length) {
+		const fence = airport.airfield ?? []
+		const within = (x, y) => fence.some((poly) => inside(poly, x, y))
+		const cells = new Set(mapped.map((t) => `${Math.floor(t[0] / MAPPED_NEAR_M)},${Math.floor(t[1] / MAPPED_NEAR_M)}`))
+		const seen = (x, y) => [-1, 0, 1].some((a) => [-1, 0, 1].some((b) => cells.has(`${Math.floor(x / MAPPED_NEAR_M) + a},${Math.floor(y / MAPPED_NEAR_M) + b}`)))
+		const placed = trees.filter((t) => within(t.x, t.y) && !seen(t.x, t.y))
+		const rnd = seeded(4711)
+		trees.length = 0
+		trees.push(...placed)
+		for (const [x, y, h, r] of mapped) {
+			if (trees.length >= TREES_MAX) break
+			if (!near(x, y) || blocked(x, y, 1)) continue
+			const kind = kindOf(rnd, false)
+			// (The canopy map also sees masts and roofs' edges as tall canopy: nothing here is drawn above TREE_MAX_M.)
+			trees.push({ x, y, h: Math.min(h, TREE_MAX_M), r: Math.min(r, TREE_MAX_M * 0.45), tone: rnd(), kind })
+		}
+	}
 	const out = { trees, lamps }
 	cache.set(airport, out)
 	return out

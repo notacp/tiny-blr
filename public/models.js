@@ -463,6 +463,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let onTiles = false
 	/** Whether a scene has had something added or moved since its matrices were last worked out. */
 	let moved = true
+	/** Drawing the bake's mask (see shadows()). */
+	let masking = false
 	let last = ''
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
@@ -985,7 +987,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// Far out over the tiles, the tiles show the trees, houses and lamp posts. (The trees and posts beyond the
 			// tiles' edge, a pixel or two each there and mostly under the clouds, are left out with them.)
 			const far = onTiles && s < PROPS_FROM
-			trees.on.visible = trees.off.visible = !far && s > 0.15
+			trees.on.visible = trees.off.visible = !far && !masking && s > 0.15
 			lampPosts.on.visible = lampPosts.off.visible = !far && s > 0.3
 			houses.on.visible = !far && s > 0.15
 			houses.off.visible = s > 0.15
@@ -1133,9 +1135,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			dress()
 		},
 
-		/** Whether the shadows are laid on the ground. Off for the bake's mask, which is of what stands on the ground. */
+		/**
+		 * Whether the shadows are laid on the ground. Off for the bake's mask, which is of what stands on the ground and
+		 * was painted by the image model: so the trees are left out of it too (they stand where the canopy map puts them
+		 * now, not where they were painted: tools/bake/compose.py takes them from the bake).
+		 */
 		shadows(on) {
 			composite.visible = on
+			masking = !on
 			last = ''
 		},
 
