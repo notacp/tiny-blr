@@ -16,8 +16,8 @@
 	#stage.dragging { cursor: grabbing; }
 	#stage.pointing { cursor: pointer; }
 	canvas { position: absolute; display: block; }
-	#base { transform-origin: 50% 50%; will-change: transform; }
-	#live, #models { inset: 0; width: 100%; height: 100%; }
+	#base, #over { transform-origin: 50% 50%; will-change: transform; }
+	#live, #models, #tiles { inset: 0; width: 100%; height: 100%; }
 	#models { pointer-events: none; }
 	.card { position: fixed; background: var(--paper); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px rgb(15 25 40 / 0.12); }
 	#hud { top: 12px; left: 12px; width: 268px; padding: 12px 14px; }
@@ -86,7 +86,7 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="base"></canvas><canvas id="models"></canvas><canvas id="live"></canvas></div>
+<div id="stage"><canvas id="base"></canvas><canvas id="tiles"></canvas><canvas id="over"></canvas><canvas id="models"></canvas><canvas id="live"></canvas></div>
 
 <div id="hud" class="card">
 	<h1>Tiny BLR <span id="clock"></span></h1>
@@ -112,7 +112,7 @@
 	<div id="rows"></div>
 </div>
 
-<div id="credit">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Ground: contains modified Copernicus Sentinel data 2026 · Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Routes and aircraft <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> · Flights bengaluruairport.com · Weather aviationweather.gov</div>
+<div id="credit">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Ground: contains modified Copernicus Sentinel data 2026, <a href="https://esa-worldcover.org/" target="_blank" rel="noopener">ESA WorldCover</a> 2021 · Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Routes and aircraft <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a> · Flights bengaluruairport.com · Weather aviationweather.gov</div>
 <div id="msg"></div>
 <!-- While the airport loads: an aircraft cruising over the clouds, then the clouds part. -->
 <div id="intro">

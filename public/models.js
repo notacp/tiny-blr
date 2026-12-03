@@ -21,6 +21,7 @@ import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
+import { serviceWays } from './service.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
@@ -57,7 +58,10 @@ const MARSHAL_FROM_M = 250
 const MARSHAL_AFTER_MS = 60_000
 const MARSHAL_AHEAD_M = 14
 /** A turnaround's vehicles are all in place this long after it parks (ms); until then the picture keeps changing. */
-const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + SERVICE_DRIVE_S) * 1000
+/** Along the service roads (service.js) they drive at this speed (m/s), for at most this long (s; service.js WAY_MAX_M). */
+const SERVICE_MS = 8
+const SERVICE_WAY_S = 45
+const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + Math.max(SERVICE_DRIVE_S, SERVICE_WAY_S)) * 1000
 
 /** The parts of an aircraft model, each moved by its own matrix. Crew layouts take the numbers from `crew` up. */
 const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGear: 5 + CREWS, reverser: 6 + CREWS, panel: 7 + CREWS }
@@ -72,6 +76,13 @@ const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
 const BRIDGE_STAND_M = 45
 /** Trees are drawn in patches this many metres square, each left out when out of view. */
 const TREE_CELL_M = 500
+/** Houses and lamp posts are grouped by patches of ground this size (m), likewise. */
+const HOUSE_CELL_M = 1000
+/**
+ * Over the baked tiles, the trees, houses and lamp posts are drawn (into the depth buffer only) from this scale up
+ * (CSS px/m). Further out the tiles show them and nothing small enough to matter passes behind one.
+ */
+const PROPS_FROM = 0.5
 /** How fast a bridge's cab moves (m/s) and rises (m/s), and how far it stands off the fuselage (m, cab centre). */
 const BRIDGE_SPEED = 1.0
 const BRIDGE_RISE = 0.25
@@ -343,6 +354,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const scene = new THREE.Scene()
 	const shadowScene = new THREE.Scene()
 	const groundScene = new THREE.Scene()
+	// Nothing in the scenes moves by its own transform (instances move by their matrices): the scenes' matrices are
+	// worked out only when something is added (`moved`), not on every one of a frame's three renders.
+	for (const sc of [scene, shadowScene, groundScene]) sc.matrixWorldAutoUpdate = false
 	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 40_000)
 	const sun = new THREE.DirectionalLight(0xffffff, 2.2)
 	scene.add(sun, sun.target)
@@ -405,6 +419,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				shadowScene.add(b.shade)
 			}
 			for (const m of [b.mesh, b.edge, b.shade]) if (m) m.frustumCulled = false
+			moved = true
 		}
 		/** Shows the first `n` instances, their matrices and parts as written since. */
 		b.show = (n) => {
@@ -446,6 +461,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// hide what stands behind them.
 	const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false })
 	let onTiles = false
+	/** Whether a scene has had something added or moved since its matrices were last worked out. */
+	let moved = true
+	let last = ''
 	const edges = new THREE.LineSegments(new THREE.EdgesGeometry(buildingGeometry, 35), new THREE.LineBasicMaterial({ color: '#46505e', transparent: true, opacity: 0.55 }))
 	scene.add(buildings, edges)
 	// The jet bridges: fixed walkways out from the terminal (one model), and on each a rotunda with a tunnel and cab
@@ -540,74 +558,75 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		new THREE.LineBasicMaterial({ color: BAY_PAINT, transparent: true, opacity: 0.8 }),
 	)
 	scene.add(bayLines)
-	// Trees and street lamps round the airfield (props.js), one draw each.
+	// Trees and street lamps round the airfield (props.js) and village houses round the airport
+	// (tools/ground/plots.py): instanced meshes per kind and per patch of ground, so that a patch out of view is not
+	// drawn at all. Those standing where the baked tiles show them (`on`) are kept apart from the rest (`off`): over
+	// the tiles the first are drawn into the depth buffer only, or not at all from far out. They are made by
+	// `baked()`, once the page knows where the tiles reach.
 	const { trees: treeList, lamps: postList } = propsFor(airport)
-	// The trees in one instanced mesh per kind (aircraft3d.js TREE_KINDS) and per patch of ground TREE_CELL_M square,
-	// so that a patch out of view is not drawn at all.
-	const trees = new THREE.Group()
+	const houseList = airport.ground?.plots?.houses ?? []
 	const kindShapes = Object.fromEntries(TREE_KINDS.map(({ kind }) => [kind, treeKindShape(kind)]))
-	const cellOf = (t) => `${Math.floor(t.x / TREE_CELL_M)},${Math.floor(t.y / TREE_CELL_M)},${t.kind ?? 'neem'}`
-	const counts = new Map()
-	for (const t of treeList) counts.set(cellOf(t), (counts.get(cellOf(t)) ?? 0) + 1)
-	const cells = new Map()
-	const meshFor = (t) => {
-		const key = cellOf(t)
-		if (!cells.has(key)) {
-			const mesh = new THREE.InstancedMesh(kindShapes[t.kind ?? 'neem'], painted, counts.get(key))
-			mesh.count = 0
-			cells.set(key, mesh)
-			trees.add(mesh)
+	const pair = () => ({ on: new THREE.Group(), off: new THREE.Group() })
+	const trees = pair()
+	const lampPosts = pair()
+	const houses = pair()
+	for (const g of [trees, lampPosts, houses]) scene.add(g.on, g.off)
+	/**
+	 * Puts `list` into `groups` as instanced meshes, one per patch of ground `cell` metres square, shape and side of
+	 * the tiles' edge. `at(item)` is its place [x, y], `shape(item)` its [name, geometry], `put(item, mesh, i)` sets
+	 * its matrix and colour, and `on(x, y)` says whether the tiles show that ground.
+	 */
+	const scatter = (list, cell, at, shape, groups, put, on) => {
+		const patches = new Map()
+		for (const it of list) {
+			const [x, y] = at(it)
+			const where = on(x, y) ? 'on' : 'off'
+			const [name, geometry] = shape(it)
+			const key = `${Math.floor(x / cell)},${Math.floor(y / cell)},${name},${where}`
+			if (!patches.has(key)) patches.set(key, { geometry, where, items: [] })
+			patches.get(key).items.push(it)
 		}
-		return cells.get(key)
-	}
-	const lampPosts = new THREE.InstancedMesh(lampPostShape(), painted, Math.max(1, postList.length))
-	{
-		const m = new THREE.Matrix4()
-		const q = new THREE.Quaternion()
-		const c = new THREE.Color()
-		const yAxis = new THREE.Vector3(0, 1, 0)
-		treeList.forEach((t) => {
-			const mesh = meshFor(t)
-			const crown = TREE_KINDS.find((k) => k.kind === (t.kind ?? 'neem')).crown
-			const spread = t.r / crown / t.h
-			m.compose(new THREE.Vector3(t.x, 0, -t.y), q.setFromAxisAngle(yAxis, t.tone * 6.28), new THREE.Vector3(t.h * spread, t.h, t.h * spread))
-			mesh.setMatrixAt(mesh.count, m)
-			// Each a slightly different shade.
-			const k = 0.88 + 0.24 * t.tone
-			mesh.setColorAt(mesh.count++, c.setRGB(k * (0.97 + 0.06 * ((t.tone * 7) % 1)), k, k * 0.96))
-		})
-		postList.forEach((p, i) => {
-			m.compose(new THREE.Vector3(p.x, 0, -p.y), q.setFromAxisAngle(yAxis, ((90 - p.hdg) * Math.PI) / 180), new THREE.Vector3(1, 1, 1))
-			lampPosts.setMatrixAt(i, m)
-		})
-		lampPosts.count = postList.length
-		for (const mesh of [...trees.children, lampPosts]) {
+		for (const p of patches.values()) {
+			const mesh = new THREE.InstancedMesh(p.geometry, painted, p.items.length)
+			p.items.forEach((it, i) => put(it, mesh, i))
 			mesh.instanceMatrix.needsUpdate = true
 			if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+			// Bounds round the patch, for culling.
+			mesh.computeBoundingSphere()
+			groups[p.where].add(mesh)
 		}
-		// Bounds round each patch's trees, for culling.
-		for (const mesh of trees.children) mesh.computeBoundingSphere()
 	}
-	scene.add(trees, lampPosts)
-	// Village houses round the airport (tools/ground/plots.py), one draw for all.
-	const houseList = airport.ground?.plots?.houses ?? []
-	const houses = new THREE.InstancedMesh(houseShape(), painted, Math.max(1, houseList.length))
-	{
+	const placeProps = (on) => {
 		const m = new THREE.Matrix4()
 		const q = new THREE.Quaternion()
 		const c = new THREE.Color()
 		const yAxis = new THREE.Vector3(0, 1, 0)
-		const tones = airport.ground?.plots?.houseColours ?? ['#e9e6df']
-		houseList.forEach(([x, y, w, l, h, deg, colour], i) => {
-			m.compose(new THREE.Vector3(x, 0, -y), q.setFromAxisAngle(yAxis, (deg * Math.PI) / 180), new THREE.Vector3(l, h, w))
-			houses.setMatrixAt(i, m)
-			houses.setColorAt(i, c.setStyle(tones[colour]))
-		})
-		houses.count = houseList.length
-		houses.instanceMatrix.needsUpdate = true
-		if (houses.instanceColor) houses.instanceColor.needsUpdate = true
+		scatter(treeList, TREE_CELL_M, (t) => [t.x, t.y], (t) => [t.kind ?? 'neem', kindShapes[t.kind ?? 'neem']], trees, (t, mesh, i) => {
+			const crown = TREE_KINDS.find((k) => k.kind === (t.kind ?? 'neem')).crown
+			const spread = t.r / crown / t.h
+			mesh.setMatrixAt(i, m.compose(new THREE.Vector3(t.x, 0, -t.y), q.setFromAxisAngle(yAxis, t.tone * 6.28), new THREE.Vector3(t.h * spread, t.h, t.h * spread)))
+			// Each a slightly different shade.
+			const k = 0.88 + 0.24 * t.tone
+			mesh.setColorAt(i, c.setRGB(k * (0.97 + 0.06 * ((t.tone * 7) % 1)), k, k * 0.96))
+		}, on)
+		const post = lampPostShape()
+		scatter(postList, HOUSE_CELL_M, (p) => [p.x, p.y], () => ['post', post], lampPosts, (p, mesh, i) => mesh.setMatrixAt(i, m.compose(new THREE.Vector3(p.x, 0, -p.y), q.setFromAxisAngle(yAxis, ((90 - p.hdg) * Math.PI) / 180), new THREE.Vector3(1, 1, 1))), on)
+		const house = houseShape()
+		const houseTones = airport.ground?.plots?.houseColours ?? ['#e9e6df']
+		scatter(houseList, HOUSE_CELL_M, (h) => [h[0], h[1]], () => ['house', house], houses, ([x, y, w, l, h, deg, colour], mesh, i) => {
+			mesh.setMatrixAt(i, m.compose(new THREE.Vector3(x, 0, -y), q.setFromAxisAngle(yAxis, (deg * Math.PI) / 180), new THREE.Vector3(l, h, w)))
+			mesh.setColorAt(i, c.setStyle(houseTones[colour]))
+		}, on)
 	}
-	scene.add(houses)
+	/** Over the tiles, what stands up in their picture is drawn into the depth buffer only, first. */
+	const dress = () => {
+		for (const mesh of [buildings, mastMesh, ...trees.on.children, ...houses.on.children, ...lampPosts.on.children]) {
+			mesh.material = onTiles ? depthOnly : painted
+			mesh.renderOrder = onTiles ? -1 : 0
+		}
+		moved = true
+		last = ''
+	}
 
 	// Road traffic (traffic.js) on the roads that can be seen through the clouds: one instanced draw per kind.
 	const fence = (airport.airfield ?? []).flat()
@@ -668,6 +687,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			g.mesh = new THREE.InstancedMesh(geometry, material, g.cap)
 			g.mesh.frustumCulled = false
 			scene.add(g.mesh)
+			moved = true
 		}
 		g.fit(1)
 		return g
@@ -687,6 +707,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	composite.frustumCulled = false
 	groundScene.add(composite)
 
+	/** The road each turnaround vehicle takes to a stand, where the map has the service roads. */
+	const serviceWay = serviceWays(airport.service)
 	const tugGeometry = buildTug()
 	const kinds = new Map()
 	/** Kinds still being built, a step at a time; those on screen now go first. */
@@ -762,7 +784,6 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let W = 1
 	let H = 1
 	let dpr = 1
-	let last = ''
 	let renders = 0
 	let shownCount = 0
 
@@ -961,9 +982,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			bayLines.visible = !onTiles && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
-			trees.visible = s > 0.15
-			lampPosts.visible = s > 0.3
-			houses.visible = s > 0.15
+			// Far out over the tiles, the tiles show the trees, houses and lamp posts. (The trees and posts beyond the
+			// tiles' edge, a pixel or two each there and mostly under the clouds, are left out with them.)
+			const far = onTiles && s < PROPS_FROM
+			trees.on.visible = trees.off.visible = !far && s > 0.15
+			lampPosts.on.visible = lampPosts.off.visible = !far && s > 0.3
+			houses.on.visible = !far && s > 0.15
+			houses.off.visible = s > 0.15
 			lamps.material.uniforms.uPx.value = s * dpr
 
 			// The aircraft, kind by kind.
@@ -1021,8 +1046,31 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				SERVICE.forEach((name, c) => {
 					const spot = kind.crewAt[c]
 					const comes = spot && since !== undefined && s > 0.45 && ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c]
-					const p = comes ? Math.min(1, ((tick - since) / 1000 - SERVICE_DUE_S[c]) / SERVICE_DRIVE_S) : -1
-					if (p < 0) return kind.part(n, PART.crew + c, undefined)
+					const due = comes ? (tick - since) / 1000 - SERVICE_DUE_S[c] : -1
+					if (due < 0) return kind.part(n, PART.crew + c, undefined)
+					const way = serviceWay([it.x, it.y], c)
+					if (way) {
+						// Along the service road, then straight to its place by the aircraft. The road is in map metres;
+						// the vehicle is a part of the aircraft's model, so its way is put in the aircraft's own frame
+						// (x forward, z right, from the nose wheel).
+						const f = [Math.sin(it.hdg * D), Math.cos(it.hdg * D)]
+						const pts = way.map((q) => [(q[0] - it.x) * f[0] + (q[1] - it.y) * f[1], (q[0] - it.x) * f[1] - (q[1] - it.y) * f[0]])
+						pts.push(spot)
+						let left = due * SERVICE_MS
+						let k = 1
+						const stretch = (i) => Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+						while (k < pts.length - 1 && left > stretch(k)) {
+							left -= stretch(k)
+							k++
+						}
+						const [a, b] = [pts[k - 1], pts[k]]
+						const share = Math.min(1, left / (stretch(k) || 1))
+						// Facing the way it drives; on the last stretch, straightening up to how it stands at work.
+						const yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]) * (k === pts.length - 1 ? 1 - Math.min(1, Math.max(0, (share - 0.55) / 0.45)) : 1)
+						m.makeTranslation(a[0] + (b[0] - a[0]) * share, 0, a[1] + (b[1] - a[1]) * share).multiply(m2.makeRotationY(yaw))
+						return kind.part(n, PART.crew + c, m)
+					}
+					const p = Math.min(1, due / SERVICE_DRIVE_S)
 					const e = p * p * (3 - 2 * p)
 					// Facing the way it drives, straightening up over the last part of the way in.
 					const yaw = Math.atan2(SERVICE_FROM[1], -SERVICE_FROM[0]) * (1 - Math.min(1, Math.max(0, (p - 0.55) / 0.45)))
@@ -1058,6 +1106,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			lamps.geometry.setDrawRange(0, nLamps)
 			lamps.visible = nLamps > 0
 
+			if (moved) {
+				for (const sc of [scene, shadowScene, groundScene]) sc.updateMatrixWorld(true)
+				moved = false
+			}
+			sun.updateMatrixWorld()
+			sun.target.updateMatrixWorld()
 			renderer.info.reset()
 			renderer.setRenderTarget(shadowTarget)
 			renderer.clear()
@@ -1076,13 +1130,22 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		tiled(on) {
 			if (on === onTiles) return
 			onTiles = on
-			// Over the tiles, what stands up in the picture (buildings, trees, houses, masts, lamp posts) is drawn into the
-			// depth buffer only, first: cars and aircraft then pass behind a painted tree or building, not over it.
-			for (const mesh of [buildings, ...trees.children, houses, mastMesh, lampPosts]) {
-				mesh.material = on ? depthOnly : painted
-				mesh.renderOrder = on ? -1 : 0
-			}
+			dress()
+		},
+
+		/** Whether the shadows are laid on the ground. Off for the bake's mask, which is of what stands on the ground. */
+		shadows(on) {
+			composite.visible = on
 			last = ''
+		},
+
+		/**
+		 * Tells the layer where the baked tiles reach: `on(x, y)` is whether they show the ground at map metres x, y.
+		 * The trees, houses and lamp posts are made then, those the tiles show apart from the rest. Call it once.
+		 */
+		baked(on) {
+			placeProps(on)
+			dress()
 		},
 
 		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),

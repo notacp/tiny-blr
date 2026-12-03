@@ -7,6 +7,8 @@ import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World, VOBL_STAND_RULES, VOBL_DOCKING, calibrateStands } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
+import { slim, packed } from './src/live.mjs'
+import { readXplane, applyXplane } from './src/xplane.mjs'
 
 await mkdir(DATA, { recursive: true })
 const file = (name) => path.join(DATA, name)
@@ -42,6 +44,12 @@ async function loadAirport() {
 }
 
 const airport = await loadAirport()
+// What the X-Plane Gateway's layout adds (stand names, nose-wheel points, sizes, service roads), where it has been
+// fetched (node tools/data/xplane.mjs).
+if (airport) {
+	const x = applyXplane(airport, readXplane())
+	if (x.moved) log(`map: X-Plane layout: ${x.named} stands named, ${x.added} added, ${x.moved} moved to the nose wheel's point, ${x.turned} turned${x.unnamed.length ? `; still unnamed: ${x.unnamed.join(', ')}` : ''}`)
+}
 // Stands moved to where aircraft have been seen to stop, before the model and the page see them.
 const standFixes = (await readJson('stand-fixes.json')) ?? {}
 if (airport) log(`map: ${calibrateStands(airport, standFixes)} stands moved to where aircraft stop`)
@@ -73,6 +81,23 @@ const guarded = (name, job) => async () => {
 	}
 }
 
+/**
+ * What each source gave in the hour so far (UTC): answers, and the aircraft and those on the ground in them. One line
+ * goes to the log when the hour turns, so that who hears Bengaluru's ground is known over days (docs/DATA.md §3.6).
+ */
+const heard = { hour: '', by: {} }
+function tally(name, reports, now) {
+	const hour = new Date(now).toISOString().slice(0, 13)
+	if (heard.hour && heard.hour !== hour) {
+		log(`heard in ${heard.hour}Z: ${Object.entries(heard.by).map(([n, c]) => `${n} ${c.answers} answers, ${(c.all / c.answers).toFixed(1)} aircraft and ${(c.ground / c.answers).toFixed(1)} on the ground on average (at most ${c.most} and ${c.mostGround})`).join('; ')}`)
+		heard.by = {}
+	}
+	heard.hour = hour
+	const c = (heard.by[name] ??= { answers: 0, all: 0, ground: 0, most: 0, mostGround: 0 })
+	const ground = reports.filter((r) => r.ground).length
+	Object.assign(c, { answers: c.answers + 1, all: c.all + reports.length, ground: c.ground + ground, most: Math.max(c.most, reports.length), mostGround: Math.max(c.mostGround, ground) })
+}
+
 let recorded = 0
 /**
  * adsb.lol's use today (the UTC day its quota counts), kept across restarts: requests made, when it was last asked,
@@ -95,6 +120,7 @@ const positions = guarded('positions', async () => {
 		writeFile(file('adsb-lol.json'), JSON.stringify(lol)).catch(() => {})
 	}
 	const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
+	results.forEach((r, i) => r.status === 'fulfilled' && tally(names[i], r.value, now0))
 	const reports = []
 	results.forEach((r, i) => {
 		if (r.status === 'fulfilled') {
@@ -180,6 +206,19 @@ const schedule = guarded('flights', async () => {
 	}
 })
 
+/** Open-Meteo's estimate, kept on disk and asked for again only when the kept one is older than EVERY.nowcast. */
+const nowcast = guarded('nowcast', async () => {
+	const kept = world.nowcast ?? (await readJson('nowcast.json'))
+	if (kept && Date.now() - kept.at < EVERY.nowcast - 5000) return world.setNowcast(kept)
+	try {
+		world.setNowcast(await feeds.nowcast())
+		writeFile(file('nowcast.json'), JSON.stringify(world.nowcast)).catch(() => {})
+		mark('nowcast', true, {})
+	} catch (e) {
+		mark('nowcast', false, { error: e.message })
+	}
+})
+
 const weather = guarded('weather', async () => {
 	try {
 		world.setMetar(await feeds.metar())
@@ -203,14 +242,19 @@ if (world) {
 	setInterval(identify, 1500)
 	setInterval(schedule, EVERY.flights)
 	setInterval(weather, EVERY.metar)
+	nowcast()
+	setInterval(nowcast, 60_000)
 	setInterval(() => writeFile(file('state.json'), JSON.stringify(world.dump(Date.now()))).catch(() => {}), 15_000)
 	setInterval(() => wanted() && writeFile(file('debug-live.json'), JSON.stringify({ status, ...world.snapshot(Date.now()) })).catch(() => {}), 20_000)
 }
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' }
-const send = (res, code, body, type = 'application/json') => {
-	res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' })
-	res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.glb': 'model/gltf-binary' }
+const send = (res, code, body, type = 'application/json', headers = { 'Cache-Control': 'no-store' }) => {
+	// What is made for each asker (JSON) is compressed on its way; files go as they are (the pictures already are).
+	const json = !(typeof body === 'string' || Buffer.isBuffer(body))
+	const out = json ? packed(res.req, JSON.stringify(body)) : { body, headers: {} }
+	res.writeHead(code, { 'Content-Type': type, ...headers, ...out.headers })
+	res.end(out.body)
 }
 
 http
@@ -220,16 +264,21 @@ http
 			if (url.pathname === '/api/live') {
 				const idle = !wanted()
 				lastAsked = Date.now()
-				if (idle) for (const job of [positions, schedule, weather]) job()
-				return send(res, world ? 200 : 503, world ? { feeds: status, ...world.snapshot(Date.now()) } : { error: 'The airport map could not be loaded. See data/server.log.' })
+				if (idle) for (const job of [positions, schedule, weather, nowcast]) job()
+				return send(res, world ? 200 : 503, world ? { feeds: status, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? '') } : { error: 'The airport map could not be loaded. See data/server.log.' })
 			}
 			if (url.pathname === '/api/airport') return send(res, airport ? 200 : 503, airport ?? { error: 'no map' })
 			if (url.pathname === '/api/board') return send(res, world ? 200 : 503, world ? world.board(Date.now()) : {})
 			if (url.pathname === '/api/health') return send(res, 200, { feeds: status, tracks: world?.tracks.size, parked: world?.parked.size, flights: world?.flights.size })
 			const rel = path.normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname))
 			const full = path.join(PUBLIC, rel)
-			if (!full.startsWith(PUBLIC) || !(await stat(full).catch(() => undefined))?.isFile()) return send(res, 404, 'Not found', 'text/plain')
-			send(res, 200, await readFile(full), TYPES[path.extname(full)] ?? 'application/octet-stream')
+			const st = full.startsWith(PUBLIC) ? await stat(full).catch(() => undefined) : undefined
+			if (!st?.isFile()) return send(res, 404, 'Not found', 'text/plain')
+			// Files are kept by the browser: for good where the address carries a version (?v=, the tiles), else
+			// until they change (asked each time, answered "not changed" by the file's size and time).
+			const headers = { ETag: `"${st.size}-${Math.round(st.mtimeMs)}"`, 'Cache-Control': url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache' }
+			if (req.headers['if-none-match'] === headers.ETag) return res.writeHead(304, headers).end()
+			send(res, 200, await readFile(full), TYPES[path.extname(full)] ?? 'application/octet-stream', headers)
 		} catch (e) {
 			log('request failed:', e.stack ?? e)
 			send(res, 500, { error: String(e.message ?? e) })

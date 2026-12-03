@@ -10,6 +10,8 @@ const FOG_ALPHA = 0.78
 const RAIN_DROPS = 900
 const RAIN_LEN_PX = 22
 const RAIN_SPEED = 1.6
+/** Rain in 15 minutes (mm) from which Open-Meteo's estimate counts as light, steady and heavy rain. */
+const RAIN_MM = [0.1, 1, 4]
 /** How dark the ground looks wet (0 to 1). */
 const WET = 0.16
 /** Cloud shadows: how many lie on the ground at full cover, how big (m), how dark, and how fast they drift (m/s per kt). */
@@ -23,8 +25,17 @@ const WRAP_M = 2800
 /**
  * What the weather is, as numbers the drawing uses: { haze 0..1, fog: bool, rain 0..1, storm: bool, cover 0..1, wind:
  * { dir (degrees the wind blows from), kt } }. `force` (the ?wx= text) replaces the METAR's weather and cloud.
+ * `est` is Open-Meteo's estimate ({ at, wind, cover, rainMm }, the server's `nowcast`): a model's guess, used only
+ * while it is newer than the METAR `m` (than when that report first came), and only for rain starting or stopping, the cloud and the wind that are
+ * drawn. A fresh METAR takes over at once.
  */
-export function weatherFrom(m, force) {
+export function weatherFrom(m, force, est) {
+	if (!force && est && m && est.at > (m.since ?? m.at)) {
+		const w = weatherFrom(m)
+		// Rain by how much fell in the last quarter of an hour: none, light, steady, heavy.
+		const rain = est.rainMm < RAIN_MM[0] ? 0 : est.rainMm < RAIN_MM[1] ? 0.35 : est.rainMm < RAIN_MM[2] ? 0.65 : 1
+		return { ...w, rain, cover: Math.max(est.cover ?? w.cover, rain ? 0.8 : 0), wind: { dir: est.wind?.dir ?? w.wind.dir, kt: est.wind?.kt ?? w.wind.kt } }
+	}
 	const codes = force ? force.toUpperCase().split(/[\s,]+/) : (m?.wx ?? [])
 	const clouds = force ? codes.filter((c) => /^(FEW|SCT|BKN|OVC)/.test(c)) : (m?.cloud ?? [])
 	const has = (re) => codes.some((c) => re.test(c))
@@ -54,6 +65,12 @@ const clouds = Array.from({ length: SHADOWS }, () => ({ x: (rnd() - 0.5) * 2 * W
 
 /** Whether anything in `w` moves, so that the page should keep drawing it. */
 export const weatherMoves = (w) => w.rain > 0 || w.cover > 0.05 || w.storm
+
+/**
+ * A value that changes when weather `w` drawn over view `v` at page time `ts` (ms) would look different: every time
+ * for rain and lightning, each half pixel the cloud shadows drift, never for haze alone.
+ */
+export const weatherStep = (w, v, ts) => (w.rain > 0 || w.storm ? ts : w.cover > 0.05 ? Math.round(w.wind.kt * DRIFT_PER_KT * (ts / 1000) * v.scale * 2) : 0)
 
 /**
  * Draws weather `w` over the view `v` on `ctx` (CSS pixels, W × H), at page time `ts` (ms), `night` 0 by day to 1.

@@ -2,12 +2,14 @@
 import { makeView, sunPosition, shadowOf, nightness, TILT } from './view.js'
 import { prepare, drawBase, drawBuilding, drawNames, drawSigns, drawLights } from './basemap.js'
 import { drawPlane, wheelbase } from './plane.js'
+import { separate, clearOfLive } from './separation.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
 import { createModels, shapeOf } from './models.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
-import { weatherFrom, drawWeather } from './weather.js'
+import { weatherFrom, drawWeather, weatherStep } from './weather.js'
+import { createTiles } from './tiles.js'
 
 /**
  * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
@@ -33,6 +35,9 @@ const stage = $('stage')
 const base = $('base')
 const live = $('live')
 const bctx = base.getContext('2d')
+/** What lies on the map but under the aircraft: taxiway signs, and the airfield's lights at night. */
+const over = $('over')
+const octx = over.getContext('2d')
 const ctx = live.getContext('2d')
 const view = makeView()
 
@@ -60,6 +65,8 @@ let selected
 let hovered
 let labels = params.get('labels') === '1'
 let baseDrawn
+/** How the painted map's canvas was last painted: { cx, cy, scale, night, shadow, whole: the whole area at once }. */
+let vectorDrawn
 let baseDue = 0
 let viewChangedAt = 0
 let fly
@@ -85,97 +92,89 @@ function resize() {
 	live.width = W * dpr
 	live.height = H * dpr
 	models?.resize(W, H, dpr)
-	baseDrawn = undefined
+	baseDrawn = vectorDrawn = undefined
 }
 
-function paintBase() {
+/** The painted map under the tiles is kept as one picture of the whole area, at most this many device pixels a side. */
+const VECTOR_PX = 4096
+/** Whether a kept picture was painted for a different night or sun than now. */
+const stale = (d) => !d || Math.abs(d.night - night) > 0.03 || Math.hypot(d.shadow.v[0] - shadow.v[0], d.shadow.v[1] - shadow.v[1]) > 0.04
+/** Makes canvas `c` w × h CSS px, centred on the window. */
+function fit(c, w, h) {
+	if (c.width !== w * dpr || c.height !== h * dpr) {
+		c.width = w * dpr
+		c.height = h * dpr
+	}
+	Object.assign(c.style, { left: `${(W - w) / 2}px`, top: `${(H - h) / 2}px`, width: `${w}px`, height: `${h}px` })
+}
+/** Moves and scales canvas `c`, painted as `d` records ({ cx, cy, scale }), to where the view now shows that ground. */
+function place(c, d) {
+	const k = view.scale / d.scale
+	const dx = (d.cx - view.cx) * view.scale
+	const dy = -(d.cy - view.cy) * view.scale * TILT
+	c.style.transform = dx || dy || k !== 1 ? `translate(${dx}px, ${dy}px) scale(${k})` : ''
+}
+
+/**
+ * Paints the kept pictures for the view as it is now: the painted map (only where the baked tiles do not cover the
+ * view, `covered`), and over the tiles the signs and the night's lights. The tiles themselves are drawn by tiles.js.
+ */
+function paintBase(covered) {
 	const padX = Math.round(W * PAD)
 	const padY = Math.round(H * PAD)
 	const bw = W + 2 * padX
 	const bh = H + 2 * padY
-	if (base.width !== bw * dpr || base.height !== bh * dpr) {
-		base.width = bw * dpr
-		base.height = bh * dpr
-		Object.assign(base.style, { left: `${-padX}px`, top: `${-padY}px`, width: `${bw}px`, height: `${bh}px` })
-	}
 	const v = view.clone({ W: bw, H: bh })
-	const tileable = !bake && tiles.manifest?.up === view.up
-	drawBase(bctx, v, airport, { k: dpr, night, shadow, bridges: !models, solids: !models, text: !bake && !tileable })
+	const tileable = tilesOn()
+	const look = { k: dpr, night, shadow, bridges: !models, solids: !models, text: !bake && !tileable }
+	if (!covered && !tileable) {
+		fit(base, bw, bh)
+		drawBase(bctx, v, airport, look)
+		vectorDrawn = { cx: view.cx, cy: view.cy, scale: view.scale, night, shadow }
+	} else if (!covered && (!vectorDrawn?.whole || stale(vectorDrawn))) {
+		// Beyond the tiles' edge (mostly under the clouds) the painted map shows. It is painted once, the whole area
+		// in one picture, and only moved after that: painting it for every view was the slowest thing the page did.
+		const [r0, r1, u0, u1] = areaOnView()
+		const scale = Math.min(VECTOR_PX / dpr / (r1 - r0), VECTOR_PX / dpr / ((u1 - u0) * TILT))
+		const [w, h] = [Math.ceil((r1 - r0) * scale), Math.ceil((u1 - u0) * TILT * scale)]
+		fit(base, w, h)
+		vectorDrawn = { cx: (r0 + r1) / 2, cy: (u0 + u1) / 2, scale, night, shadow, whole: true }
+		drawBase(bctx, view.clone({ ...vectorDrawn, W: w, H: h }), airport, look)
+	}
+	base.style.visibility = covered ? 'hidden' : ''
+	if (vectorDrawn) place(base, vectorDrawn)
+	fit(over, bw, bh)
+	octx.setTransform(1, 0, 0, 1, 0, 0)
+	octx.clearRect(0, 0, over.width, over.height)
 	if (tileable) {
-		// The baked tiles over the painted map, where they are loaded; the signs on top of them.
-		models?.tiled(drawTiles(bctx, v))
-		// At night the daytime tiles are darkened and the airfield's lights laid over them (the 3D layer lights the
-		// windows), rather than giving up the painting for the plain map.
-		if (night > 0.05) drawLights(bctx, v, airport, { k: dpr, night })
-		bctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-		drawSigns(bctx, v, airport)
-		bctx.setTransform(1, 0, 0, 1, 0, 0)
-	} else models?.tiled(false)
-	baseDrawn = { cx: view.cx, cy: view.cy, scale: view.scale, up: view.up, padX, padY, night, shadow }
-	base.style.transform = ''
+		// At night the daytime tiles are darkened (tiles.js) and the airfield's lights laid over them (the 3D layer
+		// lights the windows), rather than giving up the painting for the plain map.
+		if (night > 0.05) drawLights(octx, v, airport, { k: dpr, night, dark: false })
+		octx.setTransform(dpr, 0, 0, dpr, 0, 0)
+		drawSigns(octx, v, airport)
+		octx.setTransform(1, 0, 0, 1, 0, 0)
+	}
+	baseDrawn = { cx: view.cx, cy: view.cy, scale: view.scale, up: view.up, padX, padY, night, shadow, covered }
+	over.style.transform = ''
 }
 
-/** The baked tiles: their manifest (tools/bake), which exist, and the pictures loaded so far. */
-const tiles = { manifest: undefined, sets: [], images: new Map() }
+/** The baked tiles: their manifest (tools/bake), which exist, and the layer that draws them (tiles.js). */
+const tiles = { manifest: undefined, sets: [], layer: undefined, settled: Promise.resolve() }
+/** Whether the tiles are drawn: they are pictures of the view from one side only. */
+const tilesOn = () => !!tiles.layer && tiles.manifest.up === view.up
 // Tile by tile, the restyled picture where there is one, else the plain bake; `?paint=bake` asks for the plain bake
 // alone, `?paint=vector` for none (the painted map alone).
 const tileDirs = { bake: ['tiles'], vector: [] }[params.get('paint')] ?? ['tiles-styled', 'tiles']
 if (!bake)
-	Promise.all(tileDirs.map((dir) => fetch(`/${dir}/manifest.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)))
+	tiles.settled = Promise.all(tileDirs.map((dir) => fetch(`/${dir}/manifest.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)))
 		.then((found) => {
 			tiles.sets = found.flatMap((m, i) => (m ? [{ dir: tileDirs[i], m, have: new Set(m.tiles.flatMap((list, z) => list.map((t) => `${z}/${t}`))) }] : []))
 			// The levels and camera come from the fullest set (the plain bake).
 			tiles.manifest = tiles.sets.at(-1)?.m
+			if (tiles.manifest) tiles.layer = createTiles($('tiles'), tiles.sets)
 			baseDrawn = undefined
 		})
 		.catch(() => {})
-
-/**
- * Draws the baked tiles the view `v` shows into `ctx`, from the coarsest level that is still as sharp as the screen.
- * Returns whether they covered it all (then the 3D layer leaves the buildings to them).
- */
-function drawTiles(ctx, v) {
-	const m = tiles.manifest
-	const need = v.scale * dpr
-	let z = 0
-	while (z + 1 < m.tiles.length && m.ppm / 2 ** (z + 1) >= need) z++
-	const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
-	const x0 = v.cx - v.W / 2 / v.scale
-	const x1 = v.cx + v.W / 2 / v.scale
-	const y0 = v.cy - v.H / 2 / (v.scale * TILT)
-	const y1 = v.cy + v.H / 2 / (v.scale * TILT)
-	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-	let all = true
-	for (let i = Math.floor(x0 / mx); i <= Math.floor(x1 / mx); i++)
-		for (let j = Math.floor(y0 / my); j <= Math.floor(y1 / my); j++) {
-			const key = `${z}/${i}_${j}`
-			const set = tiles.sets.find((t) => t.have.has(key))
-			const plain = tiles.sets.at(-1)
-			if (!set) {
-				all = false
-				continue
-			}
-			const img = tileImage(set.dir, key)
-			if (!img) {
-				all = false
-				continue
-			}
-			// A hair over size, so that no seam shows between neighbours.
-			const sx = v.W / 2 + (i * mx - v.cx) * v.scale
-			const sy = v.H / 2 - ((j + 1) * my - v.cy) * v.scale * TILT
-			const [w, h] = [mx * v.scale + 1 / dpr, my * v.scale * TILT + 1 / dpr]
-			// A restyled tile beside plain ones fades into the plain tile under it on those sides, so that the edge of
-			// what has been restyled is not a hard line.
-			const open = set !== plain && plain?.have.has(key) ? [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => !set.have.has(`${z}/${i + a}_${j + b}`)) : []
-			const under = open.length && tileImage(plain.dir, key)
-			if (under) {
-				ctx.drawImage(under, sx, sy, w, h)
-				ctx.drawImage(feathered(img, set.dir + key, open), sx, sy, w, h)
-			} else ctx.drawImage(img, sx, sy, w, h)
-		}
-	ctx.setTransform(1, 0, 0, 1, 0, 0)
-	return all
-}
 
 /** The intro shows at least this long (ms), and at most this long while pictures still load (ms). */
 const INTRO_MIN_MS = 2200
@@ -216,17 +215,10 @@ async function introUntilReady() {
 			for (let i = Math.floor(Math.min(...vx) / mx); i <= Math.floor(Math.max(...vx) / mx); i++)
 				for (let j = Math.floor(Math.min(...vy) / my); j <= Math.floor(Math.max(...vy) / my); j++) {
 					const key = `${z}/${i}_${j}`
-					const set = tiles.sets.find((t) => t.have.has(key))
-					if (set) want.add([set.dir, key])
-					const plain = tiles.sets.at(-1)
-					if (plain && set !== plain && plain.have.has(key)) want.add([plain.dir, key])
+					if (tiles.sets.some((t) => t.have.has(key))) want.add(key)
 				}
 		}
-		await Promise.all([...want].map(([dir, key]) => {
-			tileImage(dir, key)
-			const img = tiles.images.get(`/${dir}/${key}.webp`)
-			return img.decode().catch(() => {})
-		}))
+		await Promise.all([...want].map((key) => tiles.layer?.load(key)))
 	})()
 	const modelsReady = (async () => {
 		for (let k = 0; k < 90; k++) {
@@ -242,62 +234,26 @@ async function introUntilReady() {
 	setTimeout(() => intro.remove(), 1200)
 }
 
-/** A tile's picture once it has loaded (asking for it the first time), else undefined. */
-function tileImage(dir, key) {
-	const src = `/${dir}/${key}.webp`
-	let img = tiles.images.get(src)
-	if (!img) {
-		img = new Image()
-		img.onload = () => (baseDrawn = undefined)
-		img.src = src
-		tiles.images.set(src, img)
-	}
-	return img.complete && img.naturalWidth ? img : undefined
-}
-
-/** How far into a restyled tile it fades into the plain one beside unrestyled neighbours, as a share of the tile. */
-const FEATHER = 0.4
-const featheredCache = new Map()
-/**
- * Tile picture `img` made transparent towards its `open` sides ([dx, dy] each; +y is up the view, the picture's top),
- * fading over FEATHER of the tile. Kept, by `id`.
- */
-function feathered(img, id, open) {
-	const k = id + open.join(';')
-	if (featheredCache.has(k)) return featheredCache.get(k)
-	const c = document.createElement('canvas')
-	c.width = img.naturalWidth
-	c.height = img.naturalHeight
-	const g = c.getContext('2d')
-	g.drawImage(img, 0, 0)
-	g.globalCompositeOperation = 'destination-in'
-	for (const [dx, dy] of open) {
-		// From the open side (transparent) to FEATHER in (opaque); the rest of the tile stays as it is.
-		const [x0, y0, x1, y1] = dx > 0 ? [c.width, 0, c.width * (1 - FEATHER), 0] : dx < 0 ? [0, 0, c.width * FEATHER, 0] : dy > 0 ? [0, 0, 0, c.height * FEATHER] : [0, c.height, 0, c.height * (1 - FEATHER)]
-		const grad = g.createLinearGradient(x0, y0, x1, y1)
-		grad.addColorStop(0, 'rgba(0,0,0,0)')
-		grad.addColorStop(1, 'rgba(0,0,0,1)')
-		g.fillStyle = grad
-		g.fillRect(0, 0, c.width, c.height)
-	}
-	featheredCache.set(k, c)
-	return c
-}
-
 /** Moves and scales the kept picture to fit the view, and says whether it must be drawn again. */
 function placeBase(now) {
-	if (!baseDrawn || baseDrawn.up !== view.up) return paintBase()
+	// The tiles follow the view by themselves; they say whether the painted map is needed under them.
+	const on = tilesOn()
+	$('tiles').style.visibility = on ? '' : 'hidden'
+	const covered = on && tiles.layer.draw(view, W, H, dpr, night)
+	models?.tiled(on)
+	if (!baseDrawn || baseDrawn.up !== view.up || baseDrawn.covered !== covered) return paintBase(covered)
 	const k = view.scale / baseDrawn.scale
 	const dx = (baseDrawn.cx - view.cx) * view.scale
 	const dy = -(baseDrawn.cy - view.cy) * view.scale * TILT
-	base.style.transform = dx || dy || k !== 1 ? `translate(${dx}px, ${dy}px) scale(${k})` : ''
+	place(over, baseDrawn)
+	if (vectorDrawn) place(base, vectorDrawn)
 	const uncovered = Math.abs(dx) > (W / 2 + baseDrawn.padX) * k - W / 2 - 2 || Math.abs(dy) > (H / 2 + baseDrawn.padY) * k - H / 2 - 2
 	const moved = dx || dy || k !== 1
 	const settled = now - viewChangedAt > 140
 	if (moved && (settled || ((uncovered || k > 1.7) && now > baseDue))) {
-		paintBase()
+		paintBase(covered)
 		baseDue = now + 220
-	} else if ((Math.abs(baseDrawn.night - night) > 0.03 || Math.hypot(baseDrawn.shadow.v[0] - shadow.v[0], baseDrawn.shadow.v[1] - shadow.v[1]) > 0.04) && settled) paintBase()
+	} else if (stale(baseDrawn) && settled) paintBase(covered)
 }
 
 function home() {
@@ -314,7 +270,40 @@ function home() {
 	view.cy = c[0] * view.u[0] + c[1] * view.u[1]
 	touch()
 }
-const touch = () => (viewChangedAt = performance.now())
+const touch = () => {
+	viewChangedAt = performance.now()
+	wake()
+}
+
+// Drawing on demand: while the view moves, a frame for every one the display shows; with the view still, the model
+// is stepped STILL_FPS times a second, and each layer draws again only when what it shows has changed.
+/** Steps a second with the view still: zoomed in (from STILL_NEAR px/m), and zoomed out. */
+const STILL_FPS = [30, 20]
+const STILL_NEAR = 1
+/** The view counts as moving for this long (ms) after it last changed. */
+const MOVING_MS = 200
+let frameTimer = 0
+let frameAsked = false
+/** Asks for the next frame: the display's next while the view moves, else after the still view's interval. */
+function next() {
+	if (frameAsked || frameTimer) return
+	if (performance.now() - viewChangedAt < MOVING_MS) {
+		frameAsked = true
+		requestAnimationFrame(frame)
+	} else
+		frameTimer = setTimeout(() => {
+			frameTimer = 0
+			frameAsked = true
+			requestAnimationFrame(frame)
+		}, 1000 / STILL_FPS[view.scale >= STILL_NEAR ? 0 : 1])
+}
+/** The view has changed: the next frame is drawn at once, not at the still view's next step. */
+function wake() {
+	if (!frameTimer) return
+	clearTimeout(frameTimer)
+	frameTimer = 0
+	next()
+}
 
 /**
  * The model is the airport in its clearing in the clouds: the aerodrome's fence and AREA_M round it. The view may not
@@ -373,17 +362,22 @@ function zoomAt(sx, sy, factor) {
 
 async function poll() {
 	try {
-		const res = await fetch('/api/live', { cache: 'no-store' })
+		// The server leaves out the lines this page already has: it is told which, by each line's mark.
+		const have = [...movers.values()].filter((e) => e.ac.pv && e.ac.path).map((e) => `${e.ac.id}:${e.ac.pv}`).join(',')
+		const res = await fetch(`/api/live${have ? `?have=${encodeURIComponent(have)}` : ''}`, { cache: 'no-store' })
 		const d = await res.json()
 		if (!res.ok) throw new Error(d.error ?? res.status)
 		offsets.push(d.now - Date.now())
 		if (offsets.length > 7) offsets.shift()
 		offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
 		data = d
+		// Open-Meteo is credited from the first time its estimate reaches the page.
+		if (d.nowcast && !$('credit-meteo')) $('credit').append(' · Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
 		const seen = new Set()
 		for (const ac of d.aircraft) {
 			seen.add(ac.id)
 			const had = movers.get(ac.id)
+			if (!ac.path && had) ac.path = had.ac.path
 			if (had) had.ac = ac
 			else movers.set(ac.id, { ac, mover: makeMover() })
 		}
@@ -393,9 +387,17 @@ async function poll() {
 		console.error(e)
 		if (!data) show(`Waiting for the server… (${e.message})`)
 	}
-	if (!document.hidden) setTimeout(poll, POLL_MS)
+	// Not while the tab is hidden; back in view, at once (and only one round of polls ever runs).
+	clearTimeout(pollTimer)
+	if (!document.hidden) pollTimer = setTimeout(poll, POLL_MS)
 }
-document.addEventListener('visibilitychange', () => !document.hidden && poll())
+let pollTimer = 0
+document.addEventListener('visibilitychange', () => {
+	if (document.hidden) return
+	clearTimeout(pollTimer)
+	poll()
+	wake()
+})
 const show = (text) => Object.assign($('msg'), { textContent: text }).style.setProperty('display', 'flex')
 
 let board
@@ -467,7 +469,11 @@ const phaseAt = (ac, t) => {
 	return name ?? (ac.role === 'over' ? 'overflight' : ac.ground ? 'on the ground' : 'in the air')
 }
 
+/** What the live canvas last showed (see `frame`); it is drawn again only when this changes. */
+let liveShown
+
 function frame(ts) {
+	frameAsked = false
 	const dt = Math.min(3, (ts - (frame.last ?? ts)) / 1000)
 	frame.last = ts
 	if (meter) {
@@ -492,9 +498,14 @@ function frame(ts) {
 	const t = serverNow() / 1000 - delay()
 
 	items = []
-	for (const entry of movers.values()) {
+	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
+	const list = [...movers.values()]
+	for (const e of list) e.id = e.ac.id
+	separate(list, t, dt, phaseAt)
+	for (const entry of list) {
 		const { ac, mover } = entry
-		const m = mover.step(ac, t, dt, { wheelbase: wheelbase(ac.type, ac.cat) })
+		const m = mover.step(ac, entry.tau ?? t, dt, { wheelbase: wheelbase(ac.type, ac.cat), rate: entry.rate ?? 1 })
+		entry.pose = { p: m.pos, hdg: m.hdg }
 		const phase = phaseAt(ac, m.tau)
 		const it = { id: ac.id, ac, x: m.pos[0], y: m.pos[1], z: m.pos[2], hdg: m.hdg, speed: m.speed, pitch: m.pitch, roll: m.roll, gear: m.gear, tau: m.tau, phase, towed: phase === 'pushback' && m.stated }
 		// The moment its wheels meet the runway, a puff of smoke from each main gear.
@@ -524,9 +535,11 @@ function frame(ts) {
 		items.push(it)
 	}
 	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
-	for (const p of data?.parked ?? []) {
+	// A parked aircraft not heard for a while is left out where a live one is drawn in its place.
+	const live = list.map((e) => ({ p: e.pose.p, hdg: e.pose.hdg, type: e.ac.type, cat: e.ac.cat }))
+	for (const p of clearOfLive((data?.parked ?? []).filter((p) => !movers.has(p.reg ?? p.hex)), live)) {
 		const id = p.reg ?? p.hex
-		if (!movers.has(id)) items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
+		items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
 	}
 
 	// Following the selected aircraft, the view glides along with it.
@@ -540,18 +553,21 @@ function frame(ts) {
 	} else if (follow && !followed) follow = false
 	keepInArea()
 	placeBase(ts)
-	ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-	ctx.clearRect(0, 0, W, H)
-	// The weather over everything but the labels (weather.js), from the METAR or ?wx=.
-	if (!bake && params.get('wx') !== 'off') drawWeather(ctx, view, weatherFrom(data?.metar, params.get('wx')), ts, night, W, H)
-	drawRabbit(ts)
-	drawPuffs(ts)
-	drawTrails(ts)
+	const wx = !bake && params.get('wx') !== 'off' ? weatherFrom(data?.metar, params.get('wx'), data?.nowcast) : undefined
+	puffs = puffs.filter((q) => ts - q.born < 3200)
+	/** Clears the live canvas and draws what lies under the aircraft's labels: weather (weather.js), lights, smoke. */
+	const under = () => {
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+		ctx.clearRect(0, 0, W, H)
+		if (wx) drawWeather(ctx, view, wx, ts, night, W, H)
+		drawRabbit(ts)
+		drawPuffs(ts)
+		drawTrails(ts)
+	}
 
 	const sel = items.find((it) => it.id === selected)
 	if (models) {
 		// The 3D layer draws them, hidden by the buildings in its depth buffer.
-		if (sel?.ac.path) drawRoute(sel)
 		const drawn = []
 		for (const it of items) {
 			const s = view.project(it.x, it.y, it.z)
@@ -572,11 +588,24 @@ function frame(ts) {
 			})
 		}
 		models.update(drawn, { view, night, sun, shadow })
-		drawNames(ctx, view, airport, night)
-		for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
-		requestAnimationFrame(frame)
+		// The live canvas is drawn again only when something on it has changed: the view, the weather's step, a
+		// flashing light, smoke or a contrail fading, a label or the selected aircraft's route moving (to a quarter of
+		// a pixel), or the server's latest word.
+		const named = items.filter((it) => it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered))
+		const flashing = night >= 0.3 || (data?.metar?.visM ?? 10_000) < RABBIT_VIS_M || /FG|BR/.test(params.get('wx') ?? '')
+		const fading = puffs.length || [...trails.values()].some((t) => t.length && inArea(t.at(-1)[0], t.at(-1)[1]))
+		const showing = `${view.cx} ${view.cy} ${view.scale} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(2)} ${selected} ${wx ? weatherStep(wx, view, ts) : ''} ${flashing ? Math.floor(ts / 12) : ''} ${fading ? Math.floor(ts / 33) : ''} ${sel?.ac.path ? data.now : ''}` + named.map((it) => `|${it.id} ${Math.round(it.hit.x * 4)} ${Math.round(it.hit.y * 4)} ${Math.round(it.hit.r * 4)}`).join('')
+		if (showing !== liveShown) {
+			liveShown = showing
+			under()
+			if (sel?.ac.path) drawRoute(sel)
+			drawNames(ctx, view, airport, night)
+			for (const it of named) label(it)
+		}
+		next()
 		return
 	}
+	under()
 
 	// A building h metres tall hides the ground up to h metres behind it. Those that hide an aircraft are drawn
 	// again over it, so that it passes behind them.
@@ -624,7 +653,7 @@ function frame(ts) {
 		})
 	}
 	for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
-	requestAnimationFrame(frame)
+	next()
 }
 
 /** The approach lights' sequenced flashers ("the rabbit"): from this far out (m) to this near the threshold, this far
@@ -669,7 +698,6 @@ function drawRabbit(ts) {
 
 /** Tyre smoke: puffs that swell, drift a little and fade over a few seconds. */
 function drawPuffs(ts) {
-	puffs = puffs.filter((q) => ts - q.born < 3200)
 	for (const q of puffs) {
 		const age = (ts - q.born) / 1000
 		for (let i = 0; i < 3; i++) {
@@ -1014,6 +1042,8 @@ try {
 	const res = await fetch('/api/airport')
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
+	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
+	if (airport.xplane) $('credit').append(' · Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
 	// The ground's true colours from Sentinel-2 (tools/ground/sentinel.py), under the painted map where it reaches.
 	const ground = await fetch('/ground/sentinel.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 	if (ground) {
@@ -1025,12 +1055,14 @@ try {
 		if (plots && airport.ground) airport.ground.plots = plots
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
+	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
+	tiles.settled.then(() => models?.baked((x, y) => !!tiles.layer?.has(x, y)))
 	resize()
 	sky()
 	home()
 	if (bake) {
 		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live, #intro { display: none !important }' }))
-		window.tiny = { view, airport, models, tileRange, bakeTile, joinTiles, block, unblock, drift, matchColour, featherSeam, TILE_M }
+		window.tiny = { view, airport, models, tileRange, bakeTile, maskTile, joinTiles, block, unblock, drift, matchColour, featherSeam, TILE_M }
 		throw 'baking'
 	}
 	introUntilReady()
@@ -1042,9 +1074,9 @@ try {
 		renderCard()
 		if ($('board').style.display === 'flex') renderBoard()
 	}, 1000)
-	requestAnimationFrame(frame)
+	next()
 	// For looking at the model from the console.
-	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, select, zoomAt, touch }
+	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, get tiles() { return tiles.layer }, select, zoomAt, touch }
 } catch (e) {
 	if (e !== 'baking') show(`Tiny BLR could not start: ${e.message}`)
 }
@@ -1074,6 +1106,33 @@ function bakeTile(i, j) {
 	g.drawImage(base, 0, 0, TILE_PX, TILE_PX)
 	if (models) g.drawImage($('models'), 0, 0, TILE_PX, TILE_PX)
 	return out.toDataURL('image/webp', 0.9)
+}
+
+/**
+ * The mask of tile (i, j), as a PNG data URL the tile's size: white where something stands on the ground (a
+ * building, tree, house, mast, lamp post or parked car, all drawn by the 3D layer), black where the ground shows.
+ * tools/bake/compose.py takes the ground from the bake and only what stands on it from the restyle (docs/SEAMS.md).
+ */
+function maskTile(i, j) {
+	view.scale = BAKE_PPM
+	view.cx = (i + 0.5) * TILE_M[0]
+	view.cy = (j + 0.5) * TILE_M[1]
+	models.shadows(false)
+	models.update([], { view, night, sun, shadow })
+	models.shadows(true)
+	const out = document.createElement('canvas')
+	out.width = out.height = TILE_PX
+	const g = out.getContext('2d')
+	g.imageSmoothingQuality = 'high'
+	// The 3D layer's picture is clear where it drew nothing: whatever it drew, however faintly, is made white.
+	g.drawImage($('models'), 0, 0, TILE_PX, TILE_PX)
+	g.globalCompositeOperation = 'source-in'
+	g.fillStyle = '#fff'
+	g.fillRect(0, 0, TILE_PX, TILE_PX)
+	g.globalCompositeOperation = 'destination-over'
+	g.fillStyle = '#000'
+	g.fillRect(0, 0, TILE_PX, TILE_PX)
+	return out.toDataURL('image/png')
 }
 
 /**

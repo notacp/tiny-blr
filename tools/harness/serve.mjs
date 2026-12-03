@@ -1,7 +1,9 @@
 // Serves the page with recorded traffic instead of the live feeds, for screenshots and looking at changes offline.
 // usage: node tools/harness/serve.mjs [seconds into the recording, default 3700] [port, default 8899]
 // /api/live is the model's picture at that moment of tools/fixtures/positions.ndjson; its clock runs on from there,
-// so aircraft carry on along their planned paths for a few minutes.
+// so aircraft carry on along their planned paths for a few minutes. RECORDING=, ROUTES= and AIRPORT= replace the
+// fixture files, e.g. RECORDING=data/positions.ndjson AIRPORT=data/airport.json for the server's own recording.
+// The X-Plane layout in data/xplane-vobl.json is laid over the map when it is there (XPLANE=0: not).
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -13,10 +15,16 @@ const fixtures = path.join(root, 'tools/fixtures')
 const at = +(process.argv[2] ?? 3700)
 const port = +(process.argv[3] ?? 8899)
 const { World, VOBL_STAND_RULES, VOBL_DOCKING } = await import(path.join(root, 'src/world.mjs'))
+const { slim, packed } = await import(path.join(root, 'src/live.mjs'))
 const airport = JSON.parse(readFileSync(process.env.AIRPORT ?? path.join(fixtures, 'airport.json'), 'utf8'))
 airport.dockingGuidance = VOBL_DOCKING
-const polls = readFileSync(path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
+// As server.mjs: the X-Plane layout over the map, where it has been fetched (XPLANE=0 leaves it out).
+if (process.env.XPLANE !== '0') {
+	const { readXplane, applyXplane } = await import(path.join(root, 'src/xplane.mjs'))
+	applyXplane(airport, readXplane())
+}
+const polls = readFileSync(process.env.RECORDING ?? path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+const routes = process.env.ROUTES === '' ? {} : JSON.parse(readFileSync(process.env.ROUTES ?? path.join(fixtures, 'routes.json'), 'utf8'))
 const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const T0 = polls[0].now
@@ -32,16 +40,21 @@ http
 	.createServer(async (req, res) => {
 		const url = new URL(req.url, 'http://x')
 		const send = (code, body, type = 'application/json') => {
-			res.writeHead(code, { 'content-type': type })
-			res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
+			// As server.mjs: JSON goes compressed.
+			const out = typeof body === 'string' || Buffer.isBuffer(body) ? { body, headers: {} } : packed(req, JSON.stringify(body))
+			res.writeHead(code, { 'content-type': type, ...out.headers })
+			res.end(out.body)
 		}
 		if (url.pathname === '/api/airport') return send(200, airport)
-		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...world.snapshot(last), now: last + (Date.now() - started) })
+		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)
 		if (!file.startsWith(path.join(root, 'public'))) return send(404, 'no')
 		try {
-			send(200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream')
+			// As server.mjs: what is asked for with a version (the tiles) is kept by the browser.
+			const body = await readFile(file)
+			res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'no-cache' })
+			res.end(body)
 		} catch {
 			send(404, 'no')
 		}
