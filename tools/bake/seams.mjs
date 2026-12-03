@@ -1,3 +1,5 @@
+// NOT USED ANY MORE (docs/SEAMS.md §3.4): compose.py takes the ground from the bake, so the blocks' joins need no
+// repair, and what this pass added was part of the problem. It refuses to run; kept for the record of what was done.
 // The seam pass: where two restyled blocks meet, the image model painted each on its own, so tones and textures can
 // change abruptly at the join. For each join between two restyled blocks this takes the window centred on it (a tile
 // either side, two tiles along it), asks the model to make it one continuous picture without moving anything, checks
@@ -5,9 +7,11 @@
 // own detail away from the join is kept. Vertical joins first, then horizontal ones.
 //
 // usage: with the bake server running, after restyle.mjs
-//   node tools/bake/seams.mjs [--only bi_bj,...] [--port 8899]
-// --only limits it to joins between blocks in that list. A copy of public/tiles-styled/0 is kept in
+//   node tools/bake/seams.mjs [--only bi_bj,...] [--joins file] [--port 8899]
+// --only limits it to joins between blocks in that list; --joins to the joins named in the file, one a line, as
+// seams-done.txt names them (bi_bj|bi+1_bj or bi_bj/bi_bj+1). A copy of public/tiles-styled/0 is kept in
 // out/seams-before/ first. Costs one fal call per join.
+throw new Error('This pass is retired: see docs/SEAMS.md §3.4. The tiles are made by restyle.mjs and compose.py.')
 import { chromium } from 'playwright'
 import { readFile, writeFile, access, mkdir, cp } from 'node:fs/promises'
 import path from 'node:path'
@@ -61,6 +65,10 @@ for (const b of blocks) {
 	const [bi, bj] = b.split('_').map(Number)
 	if (inScope(b) && inScope(`${bi + 1}_${bj}`)) joins.push({ name: `${b}|${bi + 1}_${bj}`, i: 2 * bi + 1, j: 2 * bj, vertical: true })
 	if (inScope(b) && inScope(`${bi}_${bj + 1}`)) joins.push({ name: `${b}/${bi}_${bj + 1}`, i: 2 * bi, j: 2 * bj + 1, vertical: false })
+}
+if (opt('joins')) {
+	const named = new Set((await readFile(opt('joins'), 'utf8')).split('\n').filter(Boolean))
+	joins.splice(0, joins.length, ...joins.filter((j) => named.has(j.name)))
 }
 joins.sort((a, b) => Number(b.vertical) - Number(a.vertical))
 // Joins already done (kept or rejected) are not sent again, so that a run stopped part way can be resumed.

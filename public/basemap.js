@@ -98,7 +98,12 @@ export function prepare(airport) {
 	for (const b of airport.buildings) b.mid = [(b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2]
 	const lead = new Map()
 	for (const [a, b, kind] of airport.graph.edges) if (kind === 2) lead.set(b, a)
-	for (const s of airport.stands) if (s.node !== undefined) s.from = airport.graph.nodes[lead.get(s.node)]
+	// A stand's link comes from `from`; where that is a lead-in point behind the stand (src/xplane.mjs), from `far`,
+	// the taxiway node, through it.
+	for (const s of airport.stands) if (s.node !== undefined) {
+		s.from = airport.graph.nodes[lead.get(s.node)]
+		s.far = airport.graph.nodes[lead.get(lead.get(s.node))]
+	}
 	airport.box = box(airport.airfield[0] ?? airport.runways.flatMap((r) => r.line))
 	return airport
 }
@@ -240,6 +245,7 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			// Inside the fence: ground zones, a class each, with no line between them, so that one class reads as one
 			// patch. Each zone is stroked in its own colour to close the hairline gaps antialiasing leaves.
 			if (plots.infield) {
+				const grassFill = ground('grass', C.green)
 				ctx.lineWidth = Math.max(px(0.6), 0.5)
 				for (let i = Math.floor((seen[0] - pad) / size); i <= Math.floor((seen[2] + pad) / size); i++)
 					for (let j = Math.floor((seen[1] - pad) / size); j <= Math.floor((seen[3] + pad) / size); j++)
@@ -248,7 +254,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 							ctx.moveTo(p[1], p[2])
 							for (let k = 3; k < p.length; k += 2) ctx.lineTo(p[k], p[k + 1])
 							ctx.closePath()
-							ctx.fillStyle = ctx.strokeStyle = plots.infieldPalette[p[0]]
+							// Grass (by the map, or by how green Sentinel-2 sees it: tools/ground/plots.py) is drawn as mapped grass is.
+							ctx.fillStyle = ctx.strokeStyle = p[0] === plots.infieldGrass ? grassFill : plots.infieldPalette[p[0]]
 							ctx.fill()
 							ctx.stroke()
 						}
@@ -340,7 +347,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	ctx.beginPath()
 	for (const st of airport.stands) if (st.from) {
 		const back = [st.pos[0] + (st.pos[0] - st.from[0]) * 0.25, st.pos[1] + (st.pos[1] - st.from[1]) * 0.25]
-		ctx.moveTo(st.from[0], st.from[1])
+		if (st.far) ctx.moveTo(st.far[0], st.far[1])
+		ctx[st.far ? 'lineTo' : 'moveTo'](st.from[0], st.from[1])
 		ctx.lineTo(back[0], back[1])
 	}
 	ctx.stroke()
@@ -463,7 +471,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		strokeAll(airport.taxiways, C.yellow, Math.max(0.35, px(0.8)))
 		ctx.beginPath()
 		for (const st of airport.stands) if (st.from) {
-			ctx.moveTo(st.from[0], st.from[1])
+			if (st.far) ctx.moveTo(st.far[0], st.far[1])
+			ctx[st.far ? 'lineTo' : 'moveTo'](st.from[0], st.from[1])
 			ctx.lineTo(st.pos[0], st.pos[1])
 		}
 		ctx.stroke()
@@ -520,7 +529,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 			}
 		}
 	}
-	if (s > 0.9) for (const st of airport.stands) if (st.from && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen)) painted(ctx, v, st.ref, st.pos[0] + (st.pos[0] - st.from[0]) * 0.08, st.pos[1] + (st.pos[1] - st.from[1]) * 0.08, st.hdg + 90, 5, C.yellow)
+	// (A stand with no number in the map has a made-up name, '#…': nothing is painted on it.)
+	if (s > 0.9) for (const st of airport.stands) if (st.from && !st.ref.startsWith('#') && hits([st.pos[0], st.pos[1], st.pos[0], st.pos[1]], seen)) painted(ctx, v, st.ref, st.pos[0] + (st.pos[0] - st.from[0]) * 0.08, st.pos[1] + (st.pos[1] - st.from[1]) * 0.08, st.hdg + 90, 5, C.yellow)
 
 	// Lights, under the buildings so that a terminal hides those behind it.
 	drawLights(ctx, v, airport, { k, night, seen })
@@ -632,14 +642,17 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 
 /**
  * The night over the map: the ground darkened, and the airfield's lights (runway edges, thresholds, approach lights,
- * taxiway centrelines, floodlit stands) on it. Drawn by drawBase, and over the baked tiles at night.
+ * taxiway centrelines, floodlit stands) on it. Drawn by drawBase, and over the baked tiles at night (with `dark`
+ * false: tiles.js darkens them itself).
  */
-export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(40) } = {}) {
+export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(40), dark = true } = {}) {
 	const s = v.scale
 	ctx.setTransform(k, 0, 0, k, 0, 0)
 	if (night > 0.05) {
-		ctx.fillStyle = `rgb(10 17 40 / ${0.72 * night})`
-		ctx.fillRect(0, 0, ctx.canvas.width / k, ctx.canvas.height / k)
+		if (dark) {
+			ctx.fillStyle = `rgb(10 17 40 / ${0.72 * night})`
+			ctx.fillRect(0, 0, ctx.canvas.width / k, ctx.canvas.height / k)
+		}
 		const lamp = (x, y, colour, size, glow = 2.6) => {
 			const q = v.project(x, y, 0)
 			ctx.fillStyle = colour

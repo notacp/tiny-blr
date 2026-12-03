@@ -1,17 +1,20 @@
-// Restyles the baked tiles as a painted illustration with an image model on fal.ai (HANDOFF §5 Phase 3, §9.1), into
-// public/tiles-styled/, which the page prefers to the plain bake. Tiles go four at a time (a 2×2 block, one picture
-// twice a tile across), so that seams fall only between blocks. Each result is checked against its input for drift
+// Restyles the baked tiles as a painted illustration with an image model on fal.ai (HANDOFF §5 Phase 3, §9.1). Tiles
+// go four at a time (a 2×2 block, one picture twice a tile across). The paintings are kept as they come in
+// public/tiles-styled/painted/; the tiles the page shows are then made from them and the bake by compose.py, which
+// takes only what stands on the ground from the painting, so that the blocks' joins do not show (docs/SEAMS.md). Each result is checked against its input for drift
 // (buildings moved: the live aircraft would then pass through them) and kept only if it holds still. The prompt, model
 // and seed of every block are kept beside it, so that any block can be made again.
 //
 // usage: bake first (bake.mjs), keep its server running, then
 //   node tools/bake/restyle.mjs [--limit blocks] [--only bi_bj,...] [--parallel 4] [--port 8899]
 // Needs FAL_KEY in .env. Costs money per block: see MODEL's price on fal.ai. Blocks already styled are skipped.
+// Needs the masks too (node tools/bake/mask.mjs) and Python with Pillow and numpy, for compose.py.
 import { chromium } from 'playwright'
 import { readFile, writeFile, access, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { pyramid, save } from './pyramid.mjs'
+import { execFileSync } from 'node:child_process'
+import { save } from './pyramid.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const from = path.join(root, 'public/tiles')
@@ -111,7 +114,7 @@ let stop = false
 async function one(b) {
 	if (stop) return
 	const kids = kidsOf(b)
-	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, '0', `${k}.webp`))))).every(Boolean)) return
+	if ((await Promise.all(kids.filter((k) => have.has(k)).map((k) => exists(path.join(out, 'painted', `${k}.webp`))))).every(Boolean)) return
 	const input = await page.evaluate((urls) => window.tiny.block(urls), await Promise.all(kids.map((k) => (have.has(k) ? asURL(path.join(from, '0', `${k}.webp`)) : null))))
 	// A seed from the block's name, so the same block comes out the same.
 	// Open ground (few edges in the bake) gets a line forbidding new structures.
@@ -161,7 +164,7 @@ async function one(b) {
 		return
 	}
 	const four = await page.evaluate((url) => window.tiny.unblock(url), styled)
-	for (const [n, k] of kids.entries()) if (have.has(k)) await save(path.join(out, '0', `${k}.webp`), four[n])
+	for (const [n, k] of kids.entries()) if (have.has(k)) await save(path.join(out, 'painted', `${k}.webp`), four[n])
 }// A few blocks at a time: each call mostly waits on fal.
 const queue = [...todo]
 await Promise.all(Array.from({ length: Number(opt('parallel', 4)) }, async () => {
@@ -172,12 +175,14 @@ await Promise.all(Array.from({ length: Number(opt('parallel', 4)) }, async () =>
 	}
 }))
 
-// The styled tiles' pyramid and manifest: every level-0 tile styled so far.
-const styled = []
-for (const t of manifest.tiles[0]) if (await exists(path.join(out, '0', `${t}.webp`))) styled.push(t)
-if (styled.length) {
-	const levels = await pyramid(page, out, styled)
-	await writeFile(path.join(out, 'manifest.json'), JSON.stringify({ ...manifest, tiles: levels, styled: { model: MODEL }, made: new Date().toISOString() }))
-}
-console.log(`${spent} block(s) sent to ${MODEL}; ${styled.length} styled tiles in all`)
 await browser.close()
+// The tiles the page shows, their coarser levels and manifest, from every painting so far.
+execFileSync('python3', [path.join(root, 'tools/bake/compose.py'), '--out', out], { stdio: 'inherit' })
+// How well the blocks join (docs/SEAMS.md §4): it fails when the joins between blocks step harder than the picture does.
+try {
+	execFileSync('python3', [path.join(root, 'tools/bake/seamcheck.py'), '--styled', out], { stdio: 'inherit' })
+} catch {
+	console.log('SEAMS SHOW: the joins between blocks step harder than inside a block (see the table above)')
+	process.exitCode = 1
+}
+console.log(`${spent} block(s) sent to ${MODEL}`)
