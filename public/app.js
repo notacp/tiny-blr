@@ -913,7 +913,7 @@ function renderCard() {
 	// With no route, the line under the name says which end is not known.
 	const unknown = !f && !rt && (ac.role === 'dep' ? 'destination not known' : ac.role === 'arr' ? 'origin not known' : undefined)
 	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
-	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${ago(quiet)}: following its plan`
+	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${ago(quiet)}: ${it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
 	// In the air and quiet for 20 s the model's own speed can be 0: show the speed it last reported and say so, and
 	// no row at all sooner than "0 kt" for something that is flying.
 	const fresh = quiet !== undefined && quiet < 20
@@ -928,7 +928,8 @@ function renderCard() {
 		// A stand worked out from the aircraft's plan, not seen, is said to be a guess.
 		ac.stand && ['Stand', ac.standGuessed ? `${ac.stand} (guessed)` : ac.stand],
 		ac.rw && ['Runway', ac.rw],
-		!it.parked && it.phase !== 'parked' && ac.via?.length && ['Taxi via', ac.via.join(' ')],
+		// The taxiways it takes, until it is on the runway or flying.
+		!it.parked && it.z < 1 && !['parked', 'lined up', 'take-off', 'climb', 'landing', 'final', 'approach', 'overflight'].includes(it.phase) && ac.via?.length && ['Taxi via', ac.via.join(' ')],
 		taxi && [arriving ? 'Taxi in took' : 'Taxi out took', taxi],
 		!it.parked && it.z > 3 && ['Height', `${Math.round(it.z / FT / 50) * 50} ft above the field`],
 		!it.parked && it.phase !== 'parked' && !(it.z > 3 && kt === 0) && ['Speed', `${kt} kt${stale ? ', last heard' : ''}`],

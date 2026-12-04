@@ -245,8 +245,8 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.deepEqual(map.stands[1].pos, [100, 0], 'two aircraft are not enough')
 	assert.deepEqual(map.stands[2].pos, [200, 0], 'aircraft that disagree do not move it')
 }
-// Departures take turns: three heard taxiing west on A together line up one at a time, at least 90 s apart, and are
-// never drawn on top of each other while they wait.
+// Departures take turns: three heard taxiing west on A together queue for the runway, the first at the holding point
+// and the others behind it, are never drawn on top of each other, and none lines up or takes off on its plan alone.
 {
 	const w = new World(airport)
 	const T = Date.UTC(2026, 10, 30, 6, 0)
@@ -255,10 +255,11 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	const heard = (now) => ids.map((hex, i) => ({ hex, callsign: `IGO${i + 1}`, reg: `VTQ${i}`, type: 'A20N', cat: 'A3', t: now, x: 300 + i * 220, y: 200, ground: true, gs: 6, trk: 270, vs: 0, src: 'test' }))
 	for (let k = 0; k < 3; k++) w.ingest(heard(T + k * 1000), T + k * 1000)
 	const tracks = ids.map((h) => w.tracks.get(h))
-	const gos = tracks.map((t) => t.plan.info.go).sort((a, b) => a - b)
 	assert.ok(tracks.every((t) => t.plan.info.rw === '09'), 'all leave from 09')
-	for (let i = 1; i < gos.length; i++) assert.ok(gos[i] - gos[i - 1] >= 90_000 - 1, `take-offs ${((gos[i] - gos[i - 1]) / 1000).toFixed(0)} s apart`)
-	for (let t = T + 15_000; t < gos.at(-1); t += 2000) {
+	assert.ok(tracks.every((t) => t.plan.info.go === undefined && t.plan.phases.at(-1)[1] === 'holding'), 'all wait, none takes off')
+	const ends = tracks.map((t) => t.line.at(-1))
+	assert.ok(ends.every((q) => q[3] === 0 && q[2] > 50), 'all stop short of the runway')
+	for (let t = T + 15_000; t < T + 300_000; t += 2000) {
 		const ps = tracks.map((tr) => on(tr.line, t).p)
 		for (let i = 0; i < ps.length; i++)
 			for (let j = i + 1; j < ps.length; j++) if (ps[i][2] < 1 && ps[j][2] < 1) assert.ok(Math.hypot(ps[i][0] - ps[j][0], ps[i][1] - ps[j][1]) > 38, `apart at +${((t - T) / 1000).toFixed(0)} s`)

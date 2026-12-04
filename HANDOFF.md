@@ -404,12 +404,15 @@ counted as two rectangles, its fuselage and its wing (`public/shared/footprint.j
 - **Stand clearance** (server): an aircraft heard or left on a stand takes off it whatever was thought to stand there,
   or too close beside it. A stand is guessed only where the wings clear the aircraft next door, and a widebody is not
   guessed onto a stand where its tail or wings would reach a taxiway that an A320's would not.
-- **Departure queue** (server, `inTurn`): departures from one runway go at least 90 s apart. Later ones wait at the
-  holding point, or in a queue behind it.
+- **Departure queue** (server, `inTurn`, `stopShort`): a departure is never played lining up or taking off from its
+  plan alone. It waits at the holding point, or behind those last heard nearer to it, and stops short of any aircraft
+  heard standing on its way. It lines up (where its taxiway meets the runway, turning straight to the take-off heading)
+  only once a report shows it on the runway or in the air (`goFrom`). Test: `test/igo384l.mjs` (4 Dec 2026, 13:34 to
+  13:41 IST, `tools/fixtures/igo384l.ndjson`).
 - **Separation guard** (page, `public/separation.js`; also run by the replay, `--no-separate` turns it off):
   - Each aircraft on the ground looks up to 10 s ahead along its line. It checks against where the others are now and
     where they will be then. If it would run into one, it brakes, waits, then moves off and plays its line up to 35 %
-    faster until it has caught up.
+    faster until it has caught up (taxiing only: never on a run or in the air).
   - When two are each in the other's way (head-on, or at a crossing), the lower ranked gives way. It holds where it
     is if that is clear of the other's next 20 s. Otherwise it backs off along the way it came at 3 m/s, as if pushed
     back, for 300 m at most. The other waits until it is out of the way.

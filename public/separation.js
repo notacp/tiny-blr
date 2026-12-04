@@ -57,7 +57,11 @@ export function separate(entries, t, dt, phaseOf) {
 		const tau = t - e.lag
 		const now = at(e.ac.path, tau, 1)
 		const phase = phaseOf(e.ac, tau)
-		let want = e.lag > 0 ? 1 + CATCH_UP : 1
+		// It catches up only while taxiing, less as it gathers speed towards a run: a take-off or landing run, or a flight,
+		// played faster would be drawn faster than its line says it goes (215 kt on a run that is 82 m/s). There it keeps
+		// its lag.
+		const running = now.p[2] >= 1 || now.v >= RUN_MS
+		let want = e.lag > 0 && !running ? 1 + CATCH_UP * clamp((RUN_MS - now.v) / (RUN_MS / 2), 0, 1) : 1
 		e.blockedBy = undefined
 		// Held as long as it may be, or backed off as far as it may go, it goes on regardless until it has caught up.
 		if (e.lag >= LAG_MAX_S || (e.backed ?? 0) > BACK_MAX_M) e.gaveUp = true
@@ -125,7 +129,7 @@ export function separate(entries, t, dt, phaseOf) {
 		e.rate = clamp(e.rate + clamp(want - e.rate, (-BRAKE * dt) / v, (GATHER * dt) / v), Math.min(0, want), 1 + CATCH_UP)
 		if (e.rate < 0) e.backed = (e.backed ?? 0) - e.rate * v * dt
 		e.lag = clamp(e.lag + (1 - e.rate) * dt, 0, LAG_MAX_S)
-		if (e.lag === 0) e.rate = Math.min(e.rate, 1)
+		if (e.lag === 0 || running) e.rate = Math.min(e.rate, 1)
 		e.tau = t - e.lag
 		e.phase = phase
 	}

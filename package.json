@@ -7,7 +7,7 @@
 	"scripts": {
 		"start": "node scripts/dev.mjs",
 		"serve": "node server.mjs",
-		"test": "node test/sim.mjs"
+		"test": "node test/sim.mjs && node test/igo384l.mjs"
 	},
 	"engines": {
 		"node": ">=20"

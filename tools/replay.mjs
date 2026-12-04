@@ -1,7 +1,8 @@
 // Replays recorded position reports through the model and the page's motion code at 30 frames a second, and measures
 // how each aircraft is drawn moving: speed changes, turn rates, sideways push, frames rolling backwards, jumps, and how
 // long aircraft on the ground are drawn overlapping each other (parked ones included).
-// usage: node tools/replay.mjs [--worst] [--dump out.json] [--no-separate]
+// usage: node tools/replay.mjs [--worst] [--dump out.json] [--no-separate] [--polls file.ndjson]
+// --polls replays another recording than tools/fixtures/positions.ndjson (e.g. tools/fixtures/igo384l.ndjson).
 // --worst lists the moments with the most faults (aircraft, kind, 20 s window); compare totals before and after a change.
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -14,7 +15,8 @@ const { separate, clearOfLive } = await import(path.join(project, 'public/separa
 const { dims } = await import(path.join(project, 'public/shared/types.js'))
 const fixtures = path.join(project, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
-const polls = readFileSync(path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+const pollsAt = rest.indexOf('--polls')
+const polls = readFileSync(pollsAt >= 0 ? rest[pollsAt + 1] : path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
 // XPLANE=1: with the X-Plane layout laid over the map, as the server has it (src/xplane.mjs). Off by default, so
 // that the figures stay comparable with the baseline's.
