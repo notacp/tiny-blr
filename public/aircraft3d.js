@@ -1504,15 +1504,6 @@ export function houseShape() {
 	return merge([[g, '#ffffff'], [lip, '#d0ccc4']])
 }
 
-/** A bus, 12 m long: a tall body with a band of windows and a roof unit, nose along +x, sat on the ground. */
-export function busShape() {
-	return merge([
-		[beam([-6, 0, 1.75], [6, 0, 1.75], 2.5, 2.9), '#ffffff'],
-		[beam([-5.4, 0, 2.15], [5.85, 0, 2.15], 2.54, 0.9), '#2b3440'],
-		[beam([-3, 0, 3.32], [2, 0, 3.32], 1.6, 0.25), '#d8dde2'],
-	])
-}
-
 /**
  * A person standing, 1.75 m tall, facing +x: dark trousers, a high-visibility vest in `vest` colour, a head; arms out
  * to the sides when `signalling` (a marshaller's wands).
@@ -1524,14 +1515,6 @@ export function personShape(vest = '#ff7a1a', signalling = false) {
 	const parts = [[legs, '#2c3036'], [body, vest], [head, '#7a5a44']]
 	if (signalling) for (const side of [-1, 1]) parts.push([new THREE.BoxGeometry(0.1, 0.1, 0.75).translate(0.05, 1.45, side * 0.55), '#ff3b1f'])
 	return merge(parts)
-}
-
-/** One car: a body and a cabin, nose along +x, sat on the ground. */
-export function carShape() {
-	return merge([
-		[beam([-2.2, 0, 0.55], [2.2, 0, 0.55], 1.8, 0.75), '#ffffff'],
-		[beam([-1.2, 0, 1.15], [1.0, 0, 1.15], 1.6, 0.55), '#ffffff'],
-	])
 }
 
 /** The vehicles of a turnaround, in the order they usually arrive at the aircraft. */

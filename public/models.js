@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, carsFor, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
@@ -157,6 +157,9 @@ const TRAFFIC_REACH_M = 1400
 /** Traffic is drawn from this scale (CSS px per metre), and moves on in steps of this many ms (about 30 a second). */
 const TRAFFIC_FROM = 0.3
 const TRAFFIC_STEP_MS = 33
+/** The landside cars' shapes (tools/models/cars.py), and which of them a car is from any number of its own: half saloons, the rest hatchbacks and SUVs. */
+const CAR_KINDS = ['car_saloon', 'car_hatch', 'car_suv']
+const carKind = (n) => [0, 0, 1, 2][Math.floor(Math.abs(n) * 7.31) % 4]
 const CAB_COLOUR = '#f4f4f0'
 const BUS_COLOURS = ['#3d7a5a', '#c0392b', '#f2f2ee']
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
@@ -693,22 +696,25 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	)
 	scene.add(lampHeads)
 	const parked = carsFor(airport.parking ?? [])
-	const cars = grounded(new THREE.InstancedMesh(carShape(), livePainted, Math.max(1, parked.length)))
-	cars.count = parked.length
-	{
+	// One mesh for each kind of car (docs/MODELS.md §5); which kind a car is follows from where it stands.
+	const cars = CAR_KINDS.map((kind, k) => {
+		const mine = parked.filter((car) => carKind(car.x + car.y) === k)
+		const mesh = grounded(new THREE.InstancedMesh(vehicleShape(kind), livePainted, Math.max(1, mine.length)))
+		mesh.count = mine.length
 		const m = new THREE.Matrix4()
 		const q = new THREE.Quaternion()
 		const c = new THREE.Color()
-		parked.forEach((car, i) => {
+		mine.forEach((car, i) => {
 			q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), car.angle)
 			m.compose(new THREE.Vector3(car.x, 0, -car.y), q, new THREE.Vector3(1, 1, 1))
-			cars.setMatrixAt(i, m)
-			cars.setColorAt(i, c.setStyle(car.colour))
+			mesh.setMatrixAt(i, m)
+			mesh.setColorAt(i, c.setStyle(car.colour))
 		})
-		cars.instanceMatrix.needsUpdate = true
-		if (cars.instanceColor) cars.instanceColor.needsUpdate = true
-	}
-	scene.add(cars)
+		mesh.instanceMatrix.needsUpdate = true
+		if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+		scene.add(mesh)
+		return mesh
+	})
 	// The fire tenders, parked nose out before the fire station's long wall that faces the nearer runway. Not in the
 	// bake: the tiles were painted without them.
 	{
@@ -819,8 +825,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const reach = [Math.min(...fence.map((p) => p[0])) - TRAFFIC_REACH_M, Math.min(...fence.map((p) => p[1])) - TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[0])) + TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[1])) + TRAFFIC_REACH_M]
 	const traffic = trafficFor(airport, (x, y) => x > reach[0] && x < reach[2] && y > reach[1] && y < reach[3])
 	const fleets = {}
-	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()], ['ops', vehicleShape('ops_car')]]) {
-		const n = Math.max(1, traffic.vehicles.filter((c) => c.kind === kind).length)
+	/** The mesh a vehicle of the traffic is drawn with: a car is one of the three kinds, by its own random number. */
+	const fleetOf = (v) => (v.kind === 'car' ? CAR_KINDS[carKind(v.colour * 1000)] : v.kind)
+	for (const [kind, shape] of [...CAR_KINDS.map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_cab')], ['bus', vehicleShape('city_bus')], ['ops', vehicleShape('ops_car')]]) {
+		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind).length)
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
 		const mesh = grounded(new THREE.InstancedMesh(shape, liveFading, n))
 		mesh.frustumCulled = false
@@ -1097,7 +1105,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				for (const v of traffic.vehicles) {
 					const at = vehicleAt(traffic, v, nowMs / 1000, share)
 					if (!at || at.x < b[0] || at.x > b[2] || at.y < b[1] || at.y > b[3]) continue
-					const mesh = fleets[v.kind]
+					const mesh = fleets[fleetOf(v)]
 					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
 					mesh.setMatrixAt(mesh.count, m)
@@ -1207,8 +1215,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
-			cars.visible = cars.userData.shade.visible = !onTiles && s > 0.3
-			cars.userData.shade.count = cars.count
+			for (const mesh of cars) {
+				mesh.visible = mesh.userData.shade.visible = !onTiles && s > 0.3
+				mesh.userData.shade.count = mesh.count
+			}
 			bayLines.visible = !onTiles && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)

@@ -265,4 +265,37 @@ real map, `?night=0&tug=1&turnaround=1`).
 - **Checks.** `npm test` ok. 18 to 26 draw calls and 224,000 triangles at 8 px/m over the sheet's views.
   `tools/replay.mjs` not run: nothing the server sends has changed.
 
-**Left:** §5, §6, §7's before-and-after pictures.
+### Landside cars (§5), 4 Dec 2026
+
+- **Kenney's kit was tried and dropped.** Car Kit 3.1 (CC0) has a sedan, hatchback, SUV, van, pick-up and taxi, and
+  no bus. Its cars are 1.7 to 2.2 times as long as wide and about twice as long as tall (a real saloon: 2.5 and
+  3.1), about 2,050 triangles each (the hatchback, SUV and delivery van up to 2,480). At §5's real length the sedan
+  is 4.5 × 2.65 × 2.29 m with wheels a metre across:
+  a toy beside the measured aircraft. Squeezed to a real car's box its wheels are ovals, and cutting it to 300
+  triangles would leave little of it. `docs/reference/models-kit-trial.jpg`: the kit's sedan at a real length, the
+  same squeezed, and our operations car. Nothing of the kit is in the repository, and the README needs no credit.
+- **Made instead** (`tools/models/cars.py`, `tools/models/city_bus.py`; no one maker's type):
+
+| Model | Size | Triangles | Used for |
+|---|---|---|---|
+| `car_hatch` | 3.9 × 1.7 × 1.5 m | 260 | A quarter of the cars |
+| `car_saloon` | 4.5 × 1.8 × 1.45 m | 260 | Half of the cars |
+| `car_suv` | 4.7 × 1.9 × 1.75 m, roof rails | 284 | A quarter of the cars |
+| `car_cab` | The saloon with a yellow roof sign | 272 | Cabs |
+| `city_bus` | 12.0 × 2.55 × 3.1 m (3.3 with its roof unit), doors on the left | 352 | Buses |
+
+- **Colour.** Their bodies are pure white, and the page multiplies each by its own colour as before (the parked
+  cars' palette, the cabs' white, the buses' three fleets); glass, tyres and bumpers stay dark. On a red or green
+  bus the glass takes a little of the colour.
+- **Which car is which kind** follows from a number the car already has (a moving car's colour number, a parked
+  car's place), so no car changes its colour, its place or its road.
+- **Parked cars** use the same three shapes, but only where no baked tile is under them. In the tiles the parked
+  cars are the image model's painting of the old boxes; changing them needs that model, which is not to be called.
+- The old `carShape()` and `busShape()` are gone.
+- **Checks.** `npm test` ok. The pack is 305 KB, 39 KB gzipped (was 232 and 33). On the access road at 8 px/m: 44 draw
+  calls and 383,000 triangles (40 and 369,000 before): each kind of car is a mesh and its contact shade.
+  `docs/reference/models-landside-before-after.jpg`. `tools/replay.mjs` not run: nothing here touches motion.
+- **What still looks wrong.** A car is 36 px long at 8 px/m and its lamps and bumpers do not show; the glass and
+  the wheels do. No van or small truck was made (§5 asks for three cars and a bus once the kit is dropped).
+
+**Left:** §6, §7's remaining pictures.

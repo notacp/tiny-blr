@@ -13,7 +13,7 @@ const from = path.join(root, 'assets/models')
 const to = path.join(root, 'public/models/vehicles.json')
 /** Triangles a model may have (docs/MODELS.md §3: 800 for trucks and buses). */
 const MOST_TRIANGLES = 800
-const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly']
+const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_cab', 'city_bus']
 
 /** A glTF accessor's numbers as rows, read from the GLB's one binary chunk. */
 function rows(gltf, bin, index) {
@@ -56,7 +56,7 @@ function pack(file) {
 		}
 	}
 	// What the page relies on.
-	// A piece of a vehicle that the page moves on its own (a belt loader's boom) and what is towed carry no beacon.
+	// A piece of a vehicle that the page moves on its own (a belt loader's boom), what is towed and the landside cars carry no beacon.
 	assert.ok(out.beacon || NO_BEACON.includes(path.basename(file, '.glb')), `${file}: no beacon`)
 	assert.ok(out.i.length / 3 <= MOST_TRIANGLES, `${file}: ${out.i.length / 3} triangles`)
 	assert.ok(out.i.every((v) => v < out.c.length), `${file}: a triangle points past the vertices`)
