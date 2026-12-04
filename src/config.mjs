@@ -17,8 +17,12 @@ const local = (() => {
 const env = (name) => process.env[name] ?? local[name]
 
 export const PORT = Number(process.env.PORT) || 8787
-/** Sent with every upstream request, so each source can see who is asking. */
-export const UA = 'tiny-blr/0.1 (personal prototype; local use)'
+/**
+ * Sent with every upstream request, so each source can see who is asking, and whom to write to: the owner's contact
+ * is UA_CONTACT in .env (or the environment), kept out of the code.
+ */
+const UA_CONTACT = env('UA_CONTACT')
+export const UA = `tiny-blr/0.2 (Tiny BLR, a free live model of Bengaluru airport${UA_CONTACT ? `; contact ${UA_CONTACT}` : ''})`
 
 /** OpenStreetMap box around Kempegowda International: west, south, east, north. */
 export const BBOX = [77.675, 13.18, 77.74, 13.218]

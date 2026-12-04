@@ -251,11 +251,10 @@ Two drafts, both his to send, in his name; neither has been sent. The first asks
 asks only the technical one, for a place like their GitHub or Discord. Their address is on adsb.fi's own contact page;
 it is not copied here.
 
-Before sending, check what to say about the User-Agent:
-- **Today** the server sends `tiny-blr/0.1 (personal prototype; local use)` (`src/config.mjs` `UA`). That is no
-  longer true once the page is public.
-- **Change it** to name the page and give a contact, for example `tiny-blr/0.2 (+https://<the workers.dev address>)`,
-  and quote that one in the email.
+The User-Agent quoted below is the server's since 4 Dec 2026 (`src/config.mjs` `UA`): `tiny-blr/0.2 (Tiny BLR, a free
+live model of Bengaluru airport; contact <UA_CONTACT>)`, where `<UA_CONTACT>` is the owner's contact address, set as
+`UA_CONTACT` in `.env` and kept out of the code. Put the address in where the drafts quote it, and add the page's
+address to the User-Agent once there is one.
 
 **1. Permission, and the block on Cloudflare**
 
@@ -270,7 +269,7 @@ Before sending, check what to say about the User-Agent:
 >
 > However many people watch, the page has one server, and only that server asks you. It asks
 > `opendata.adsb.fi/api/v2/lat/13.1986/lon/77.7066/dist/40` once every 6 seconds while someone is watching, and
-> stops when nobody is. It identifies itself with the User-Agent `<the User-Agent>`.
+> stops when nobody is. It identifies itself with the User-Agent `tiny-blr/0.2 (Tiny BLR, a free live model of Bengaluru airport; contact <UA_CONTACT>)`.
 >
 > Two questions:
 >
@@ -293,7 +292,7 @@ Before sending, check what to say about the User-Agent:
 > Cloudflare's Marseille location.
 >
 > I am moving a small free, non-commercial page (a live model of Bengaluru airport, one poller asking every 6 s while
-> someone watches, User-Agent `<the User-Agent>`) onto Workers. Is this block intended? If not, could Workers, or
+> someone watches, User-Agent `tiny-blr/0.2 (Tiny BLR, a free live model of Bengaluru airport; contact <UA_CONTACT>)`) onto Workers. Is this block intended? If not, could Workers, or
 > this User-Agent, be let through? Or is there a way to identify ourselves, a key say, that you would prefer?
 
 ### 7.4 adsb.lol with its key, from Cloudflare (4 Dec 2026)
