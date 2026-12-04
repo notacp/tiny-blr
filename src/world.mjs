@@ -986,9 +986,10 @@ export class World {
 			} else {
 				phases.push([last.t, tr.role === 'dep' ? 'climb' : tr.role === 'arr' ? 'approach' : 'overflight'])
 				const dir = unit(last.trk ?? 0)
-				// On, along its track, for 45 s, and to at least half a minute past now however old the report: a truth that ended
-				// before what is being drawn would leave it hanging still in the air, and the line would turn round to it.
-				const reach = Math.max(45, (now - last.t) / 1000 + 30)
+				// On, along its track, for 45 s, and to at least half a minute past now however old the report (but no more than
+				// 5 min, whatever time a feed gives): a truth that ended before what is being drawn would leave it hanging still
+				// in the air, and the line would turn round to it.
+				const reach = clamp((now - last.t) / 1000 + 30, 45, 300)
 				for (let s = 15; s < reach + 15; s += 15) pts.push([last.t + s * 1000, p[0] + dir[0] * last.gs * s, p[1] + dir[1] * last.gs * s, Math.max(0, last.z + last.vs * s)])
 			}
 			return out
@@ -1709,8 +1710,9 @@ export class World {
 					drop = this.settle(tr, s.ref, s.pos, s.hdg, true, now)
 				}
 			} else if (last.ground) drop = quiet > 90_000 && now > lineEnd + DELAY_MS && ((planned && !tr.plan.info.waits) || quiet > 6 * MIN)
-			// In the air, before the page reaches the end of its line (rounds come every 6 s or so): it would hang there.
-			else drop = quiet > 70_000 && now > lineEnd + DELAY_MS - 8000
+			// In the air, heard or not, before the page reaches the end of its line (rounds come every 6 s or so): it would
+			// stop dead and hang there. (Heard, its line always reaches further.)
+			else drop = now > lineEnd + DELAY_MS - 8000
 			if (drop) this.tracks.delete(tr.hex)
 		}
 		for (const [reg, pk] of this.parked) {

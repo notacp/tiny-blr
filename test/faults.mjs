@@ -25,7 +25,7 @@ for (let i = 0; i < polls.length; i++) {
 	// (Where the recording pauses the page has nothing to draw.)
 	const until = Math.min(next, now + 20_000) - DELAY_MS
 	for (const ac of world.snapshot(now).aircraft) {
-		if (!first.has(ac.id)) first.set(ac.id, { path: ac.path, gs: ac.gs, ground: ac.ground })
+		if (!first.has(ac.id)) first.set(ac.id, { path: ac.path, gs: ac.gs, ground: ac.ground, cat: ac.cat })
 		let s = drawn.get(ac.id)
 		if (!s) drawn.set(ac.id, (s = []))
 		for (let t = now - DELAY_MS; t < until; t += 250) {
@@ -93,6 +93,18 @@ for (const [id, s] of drawn) {
 	for (let i = 1; i < s.length; i++) {
 		assert.ok(s[i].v > 40, `VU-MPZ flies at ${s[i].v.toFixed(0)} m/s at ${s[i].t.toFixed(2)} s`)
 		if (s[i].t - s[i - 1].t < 0.3) assert.ok(Math.abs(angDiff(deg(s[i - 1].dir), deg(s[i].dir))) < 10, `VU-MPZ turns ${angDiff(deg(s[i - 1].dir), deg(s[i].dir)).toFixed(0)}° in a quarter second at ${s[i].t.toFixed(2)} s`)
+	}
+}
+// 6. Air speed jumps: VT-IKS, VT-IOT, 9V-SFP, VT-NHL, VT-CIE (and KD718, its line laid on 46 s from a guessed speed,
+// then redrawn 9 km away) were unheard in the air until their lines ran out, and stopped dead there, hanging until
+// they had been quiet 70 s. In the air nothing but a helicopter is drawn slower than 30 m/s, nor moves further in a
+// quarter second than it could fly.
+for (const [id, s] of flown) {
+	if (first.get(id)?.cat === 'A7') continue
+	for (let i = 1; i < s.length; i++) {
+		if (s[i].t - s[i - 1].t > 0.3) continue
+		assert.ok(s[i].v > 30, `${id} hangs in the air (${s[i].v.toFixed(0)} m/s) at ${s[i].t.toFixed(2)} s`)
+		if (id === 'KD718') assert.ok(Math.hypot(s[i].p[0] - s[i - 1].p[0], s[i].p[1] - s[i - 1].p[1]) < 100, `KD718 jumps at ${s[i].t.toFixed(2)} s`)
 	}
 }
 console.log('ok')

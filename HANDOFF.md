@@ -395,7 +395,7 @@ correctness, not speed.
 | one-frame speed steps | 30 | 49 | 47 | 44 |
 | pivots on the spot | 0 frames | 36 | 36 | 36 |
 | backwards frames | 0 | 362 | 370 | 518 |
-| air speed jumps | 25 | 25 | 27 | 27 |
+| air speed jumps | 10 (air yaw max 84.2, was 391.8) | 25 | 27 | 27 |
 | ground overlap | 0 s | 0 | about 456 | not measured |
 
 Seconds over 25 kt on the ground rose from 204 to 266 on 4 Dec: a landing heard only well down 09R (VT-NCH) now
