@@ -16,6 +16,7 @@ const T0 = polls[0].now / 1000 // what tools/replay.mjs --worst counts its times
 
 // What the page draws of each aircraft on the ground, every quarter second, and the first line each was sent.
 const drawn = new Map() // id -> [{ t (s from T0), p, v, dir }]
+const flown = new Map() // the same, in the air
 const first = new Map() // id -> { path, gs }
 for (let i = 0; i < polls.length; i++) {
 	const { now, reports } = polls[i]
@@ -29,7 +30,12 @@ for (let i = 0; i < polls.length; i++) {
 		if (!s) drawn.set(ac.id, (s = []))
 		for (let t = now - DELAY_MS; t < until; t += 250) {
 			const q = at(ac.path, t / 1000, 1)
-			if (q.p[2] < 0.5) s.push({ t: t / 1000 - T0, p: q.p, v: q.v, dir: q.dir })
+			const sample = { t: t / 1000 - T0, p: q.p, v: q.v, dir: q.dir }
+			if (q.p[2] < 0.5) s.push(sample)
+			else if (q.p[2] > 30) {
+				if (!flown.has(ac.id)) flown.set(ac.id, [])
+				flown.get(ac.id).push(sample)
+			}
 		}
 	}
 }
@@ -77,5 +83,16 @@ for (const [id, s] of drawn) {
 {
 	const s = drawn.get('VTNCH').filter((q) => q.t > 80 && q.t < 200 && Math.abs(q.p[1] + 970) < 25)
 	for (let i = 1; i < s.length; i++) if (s[i].t - s[i - 1].t < 0.3) assert.ok(s[i].p[0] >= s[i - 1].p[0] - 0.05, `VTNCH moves west along 09R at ${s[i].t.toFixed(2)} s (x ${s[i - 1].p[0].toFixed(1)} -> ${s[i].p[0].toFixed(1)})`)
+}
+// 5. Air yaw 392 °/s: VU-MPZ, climbing out, was heard at 380 s at a place and time (324 s) it had long since left,
+// with no speed or track. Its truth, laid 45 s on from that report, ended before what was being drawn, and the line
+// turned round to it and stopped in mid-air. In the air it never stops nor turns more than 10° in a quarter second.
+{
+	const s = flown.get('VUMPZ').filter((q) => q.t > 330 && q.t < 420)
+	assert.ok(s.length > 100, 'VU-MPZ is drawn flying')
+	for (let i = 1; i < s.length; i++) {
+		assert.ok(s[i].v > 40, `VU-MPZ flies at ${s[i].v.toFixed(0)} m/s at ${s[i].t.toFixed(2)} s`)
+		if (s[i].t - s[i - 1].t < 0.3) assert.ok(Math.abs(angDiff(deg(s[i - 1].dir), deg(s[i].dir))) < 10, `VU-MPZ turns ${angDiff(deg(s[i - 1].dir), deg(s[i].dir)).toFixed(0)}° in a quarter second at ${s[i].t.toFixed(2)} s`)
+	}
 }
 console.log('ok')
