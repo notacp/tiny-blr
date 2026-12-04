@@ -182,3 +182,80 @@ measured. `npm test` ok. No cracked outline seen.
 **The strip has no parked cars:** the car parks are landside, out of any frame that holds a stand at these scales.
 
 **Left:** the owner's choice of strength; §3.4, §3.5, §3.6; then `docs/MODELS.md` §3.
+
+### The owner's choices and step 3, 4 Dec 2026
+
+Steps 1 and 2 are commit 5866539. Nothing after it is committed.
+
+**The strength chosen:** 0.5 by day, 1 by night (`GRADE_DAY`, `GRADE_NIGHT`; between them by how far the night has
+come). The outline keeps its 0.5 look at any strength (`OUTLINE_LOOK`). `?grade=` still fixes a strength by hand, and
+0 puts the old outlines and shadows back.
+
+**The contact shade** is no longer tied to the strength: 0.5 at most (was 0.18), blurred 1.0 m (was 0.6), fading
+out by 9 m up (was 6), so that a fuselage 2 to 6 m up still shades the apron. It now shows plainly under wings, tail
+and vehicles. `belong.py`'s contact measure hardly moves with it (0.034 to 0.040 on the pale apron): it reads a 3 px
+rim's median, which the near side of a model hides. Trust the picture here, not the number.
+
+**The measures at the chosen strength** (strip view, 8 px/m, by day): white over apron +0.057 (aim 0.05), saturation
+0.50, darkest 0.181 (aim 0.08), contact 0.040, edges 2.8 (aim 1.5). Three are over, as expected of half a grade: the
+aims were set for the full one. Kept as the owner chose.
+
+**The apron trial** (`docs/reference/blend-strip-apron.jpg`: left as it is, right the trial; day at 8 and 4 px/m,
+night at 8). Trial values in `public/basemap.js`: `apron` `#d6d2c9` (0.83) to `#bfbbb3` (0.73), `red` `#c8372d` to
+`#b4665c`. Only the 16 tiles round the strip's view were baked again, with no model call (the paintings' objects
+were laid over the new ground by `compose.py` as before). What it shows besides the look: on the darker apron the
+aircraft stand out more, not less (white over apron +0.154 against +0.057), because the grade's ceiling was set
+against 0.83; if the darker apron is chosen, `GRADE_CEILING` and `GRADE_KNEE` must come down with it by about 0.09.
+**The trial is not applied:** `basemap.js` and the tiles are back as they were; the trial's tiles are kept in
+`out/blend2/tiles-new` and `out/blend2/tiles-styled-new`. To apply: the two colours, then the whole bake and
+`compose.py` again (1,456 tiles, about 20 minutes).
+
+**§3.4, the choice: the zoom stops at 12 of the screen's pixels a metre** (`NEAREST_PX` in `app.js`): 6 px/m on a
+screen of density 2 (it was 7, which is 14), unchanged at 7 on a plain screen. Not the 16 px/m level: the paintings
+of buildings and bridges are 8 px/m and cannot be made again without a model call, so a finer level would sharpen
+the ground alone and leave them soft beside it. The grain is a layer of the page (`#grain`, over the models, under
+the labels): a 128 px picture repeated every 16 m of ground, at most 6 % and about 3 % on average, moved with the
+view only when the view moves, hidden below 1.5 px/m. It asks for no frames. It does not turn with the map.
+
+**§3.5:**
+
+- `public/pace.js` (tested in `npm test`): a line cut into even steps, the speed at each from the cruise, the bend
+  (sideways at most 1.5 m/s²), pulling away at 1.5 m/s² and braking at 2 m/s²; where a vehicle is at a time is then a
+  look-up. The heading is towards the line a few metres ahead.
+- Turnaround vehicles drive by it (cruise 8 m/s, 2 m steps), on the service road or straight in, and straighten up
+  over their last 9 m. The straight way in now takes about 11 s (it was a fixed 25 s); the longest road way under
+  75 s (it was 45 s). They set off at the same times, so the order holds.
+- The belt loader is now two pieces, the vehicle and its boom (`belt_loader.glb`, `belt_loader_boom.glb`;
+  `belt_loader_up.glb` is gone). It stops, waits 1 s, and the boom turns up about its rear end over 4 s (6.7°, to
+  the 2.1 m sill). The arms turn with the boom, their feet inside the chassis so that no gap opens.
+- Road traffic: no shrinking. Each lane has a pace (4 m steps, passing through at both ends), so vehicles slow for
+  bends, still a function of the time alone. They fade over a lane's first and last 20 m, by drawing fewer of
+  their pixels in a fine pattern (no blending). Not done: telling a map's edge or a car park's mouth from any
+  other end; every end fades. A vehicle's contact shade does not fade with it.
+- Frames: the picture is kept changing for 190 s after an aircraft parks (it was 155 s), since the ways take
+  longer. Not shown: that the page then stops drawing. With the recorded traffic the count of frames grows at about
+  11 a second at 200 s as it did before these changes, other aircraft being on the move.
+
+**§3.6:** `common.py` `sheet` puts the model on a piece of the real apron (`public/tiles-styled/0/-7_0.webp`),
+through the grade at 0.5, with a shade under it. Two things stand in: the shade is under the model's outline as
+seen, not its plan shape, and the cast shadow is not drawn. Workbench's outline hardly shows on a clear backdrop.
+Without baked tiles the backdrop is plain, with a warning.
+
+**Cost:** 28 to 30 draw calls on the strip's view (limit 60), 314,700 triangles. `npm test` ok. `tools/replay.mjs`
+was not run: it reads none of the files changed.
+
+**Left:** the owner's choice on the apron; then `docs/MODELS.md` §3.
+
+### The darker apron applied, 4 Dec 2026
+
+The owner chose it. `public/basemap.js`: `apron` `#bfbbb3` (0.73), `red` `#b4665c`. All 1,456 tiles baked again and
+composed over the paintings, no model call; `seamcheck.py` exits 0. `GRADE_CEILING` and `GRADE_KNEE` are left as
+they were, as he asked. The picture: `docs/reference/apron-darker-day.jpg` (day, 8 and 4 px/m).
+
+Measured on it (8 px/m, then 4): white over apron +0.157, +0.150 (aim 0.05; it was +0.057 on the pale apron);
+saturation 0.38, 0.23; darkest 0.208, 0.176; edges 2.7, 2.7. The aircraft are now the brightest thing on the apron
+by a clear step, which is the look chosen.
+
+**To undo:** the two colours back (`#d6d2c9`, `#c8372d`), and the old tiles from `out/apron-old/tiles` and
+`out/apron-old/tiles-styled` back over `public/tiles` and `public/tiles-styled`. The trial's partial tiles in
+`out/blend2/tiles-new` and `tiles-styled-new` are no longer needed.

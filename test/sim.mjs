@@ -202,7 +202,24 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	const b = vehicleAt(tr, east, 2, 1)
 	assert.ok(a.y > 0, 'driving east, it keeps left (north of the middle)')
 	assert.ok(Math.abs(b.x - a.x - east.v * 2) < 1e-6 || b.x < a.x, 'it moves on at its speed (or wraps round)')
+	assert.equal(a.hdg, 90, 'and points east')
 	assert.equal(vehicleAt(tr, { ...east, rank: 0.9 }, 0, 0.5), undefined, 'not out when the hour is quiet')
+}
+
+// A vehicle's pace (docs/BLEND.md §3.5): from rest to rest, never over the cruise, slower in the bend, within the limits.
+{
+	const { pace, reached, along, facing } = await import('../public/pace.js')
+	const p = pace([[0, 0], [100, 0], [100, 100]], { cruise: 8 })
+	assert.ok(Math.abs(p.length - 200) < 1e-9 && p.total > 200 / 8, 'the whole line, in more time than at one speed')
+	const speed = (t) => (reached(p, t + 0.05) - reached(p, t - 0.05)) / 0.1
+	assert.ok(speed(0.5) < 2 && speed(p.total - 0.5) < 2.5, 'slow just after the start and just before the stop')
+	const corner = p.time[50]
+	assert.ok(speed(corner) < 4 && speed(corner / 2) > 7, 'slower in the bend than on the straight')
+	for (let t = 1; t < p.total - 1; t += 0.5) assert.ok(speed(t) <= 8 + 1e-6 && speed(t + 0.5) - speed(t) < 1.5 * 0.5 + 0.6, `speeding up within the limit at ${t} s`)
+	assert.deepEqual(along(p, 1e9), [100, 100], 'it ends on the spot')
+	assert.equal(reached(p, 1e9), 200)
+	const f = facing(p, 98)
+	assert.ok(f[0] > 0 && f[1] > 0, 'turning into the bend before it')
 }
 
 // How long a parked aircraft is kept: seen to stop 16 h; assumed 3 h (narrowbody) or 6 h (widebody), or until 9 am

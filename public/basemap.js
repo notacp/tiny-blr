@@ -17,14 +17,14 @@ const C = {
 	road: '#8d9096',
 	roadEdge: '#d4d1c8',
 	rail: '#8d8a84',
-	apron: '#d6d2c9',
+	apron: '#bfbbb3',
 	taxiway: '#5a5d66',
 	shoulder: '#767880',
 	runway: '#4a4d55',
 	runwayEdge: '#3e4148',
 	white: '#f4f4ef',
 	yellow: '#d6a536',
-	red: '#c8372d',
+	red: '#b4665c',
 	ink: '#2a3442',
 }
 const BUILDING = {

@@ -3,6 +3,7 @@
 // at its own speed, its place a function of the time alone, so the traffic needs no state and every viewer sees the
 // same. How many are out follows the hour (Bengaluru's airport traffic peaks early morning and evening).
 // Ground metres: x east, y north. Shared by the 3D layer (models.js), which draws them.
+import { pace, reached, along, facing } from './pace.js'
 
 /** Vehicles per km in each direction, and speed in m/s, by road class. */
 const ROADS = {
@@ -18,8 +19,10 @@ const ROADS = {
 const WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
 /** Roads shorter than this (m) carry no traffic: stubs and car park aisles. */
 const MIN_ROAD_M = 120
-/** Near a road's ends a vehicle shrinks away (m), so that it does not jump from one end to the other. */
-const FADE_M = 18
+/** Over a road's first and last metres a vehicle fades in and out (m), so that it does not jump from one end to the other. */
+const FADE_M = 20
+/** A vehicle points at the road this far ahead of it (m). */
+const AHEAD_M = 6
 /** Share of vehicles out at each hour (IST, 0 to 23): night lows, the 5-8 am departures rush and the evening peak. */
 const BY_HOUR = [0.35, 0.3, 0.3, 0.35, 0.55, 0.8, 0.95, 1, 0.9, 0.8, 0.75, 0.7, 0.7, 0.7, 0.7, 0.75, 0.85, 0.95, 1, 0.95, 0.85, 0.7, 0.55, 0.45]
 /** What a vehicle is, with its share: car, airport cab, bus. */
@@ -42,7 +45,7 @@ function seeded(seed) {
 
 /**
  * The traffic on `airport`'s roads that lie within `near(x, y)` (the part of the map that can be seen): lanes, each a
- * polyline with its cumulative lengths, and vehicles: { lane, s0: start along it (m), v: speed (m/s), kind, rank: 0..1
+ * polyline with the pace a vehicle keeps along it (pace.js: slower in the bends), and vehicles: { lane, s0: start along it (m), v: speed (m/s), kind, rank: 0..1
  * (a vehicle is out when rank is below the hour's share) }.
  */
 export function trafficFor(airport, near = () => true) {
@@ -63,11 +66,11 @@ export function trafficFor(airport, near = () => true) {
 				const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
 				return [p[0] - ((b[1] - a[1]) / l) * half, p[1] + ((b[0] - a[0]) / l) * half]
 			})
-			const at = [0]
-			for (let i = 1; i < line.length; i++) at.push(at[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]))
-			const length = at.at(-1)
+			// Passing through at both ends: the road goes on beyond the part of it the map has.
+			const kept = pace(line, { cruise: spec.speed, step: 4, stops: false })
+			const length = kept.length
 			if (length < MIN_ROAD_M) continue
-			const lane = lanes.push({ line, at, length }) - 1
+			const lane = lanes.push({ line, length, speed: spec.speed, pace: kept }) - 1
 			const rnd = seeded(n * 7919 + (way > 0 ? 1 : 2))
 			const count = Math.max(1, Math.round((length / 1000) * spec.perKm))
 			for (let k = 0; k < count; k++) {
@@ -89,23 +92,16 @@ export function outShare(ms) {
 }
 
 /**
- * Where vehicle `c` is at time `t` (seconds): { x, y, hdg (compass degrees), scale (0 to 1, smaller near a lane's
- * ends) }, or undefined when it is not out at this hour (`share`, from outShare).
+ * Where vehicle `c` is at time `t` (seconds): { x, y, hdg (compass degrees), fade (0 to 1, fainter near a lane's
+ * ends) }, or undefined when it is not out at this hour (`share`, from outShare). A function of the time alone: the
+ * lane's pace is run through again and again, faster or slower by the vehicle's own speed against the road's.
  */
 export function vehicleAt(traffic, c, t, share) {
 	if (c.rank > share) return undefined
 	const lane = traffic.lanes[c.lane]
-	const s = (((c.s0 + c.v * t) % lane.length) + lane.length) % lane.length
-	// The segment holding s: a binary search over the lane's cumulative lengths.
-	let lo = 0
-	let hi = lane.at.length - 1
-	while (hi - lo > 1) {
-		const m = (lo + hi) >> 1
-		if (lane.at[m] <= s) lo = m
-		else hi = m
-	}
-	const [a, b] = [lane.line[lo], lane.line[hi]]
-	const k = (s - lane.at[lo]) / (lane.at[hi] - lane.at[lo] || 1)
-	const scale = Math.min(1, s / FADE_M, (lane.length - s) / FADE_M)
-	return { x: a[0] + (b[0] - a[0]) * k, y: a[1] + (b[1] - a[1]) * k, hdg: (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180) / Math.PI, scale }
+	const p = lane.pace
+	const s = reached(p, ((((c.s0 + c.v * t) / lane.speed) % p.total) + p.total) % p.total)
+	const [x, y] = along(p, s)
+	const f = facing(p, s, AHEAD_M)
+	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: Math.min(1, s / FADE_M, (lane.length - s) / FADE_M) }
 }

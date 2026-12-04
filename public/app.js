@@ -33,6 +33,36 @@ const TILE_M = [TILE_PX / BAKE_PPM, TILE_PX / (BAKE_PPM * TILT)]
 const BAKE_AT = Date.UTC(2026, 10, 30, 5, 0)
 
 const $ = (id) => document.getElementById(id)
+// A faint grain over ground and models alike, so that they share one surface (docs/BLEND.md §3.4): one small picture
+// repeated, fixed to the map. It is a layer of the page's own, moved only when the view moves: it asks for no frames.
+/** The ground one repeat of the grain covers (m): 128 px at the tiles' 8 px/m. */
+const GRAIN_M = 16
+/** How much the grain lightens or darkens at most (0 to 1); about half of it on average. */
+const GRAIN = 0.06
+/** Below this many px/m a repeat is too small to see; the layer is hidden. */
+const GRAIN_FROM = 1.5
+{
+	const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 })
+	const g = c.getContext('2d')
+	const d = g.createImageData(128, 128)
+	// The same grain every time (a screenshot can be taken again and compared): a small generator, not Math.random.
+	let seed = 12345
+	for (let i = 0; i < d.data.length; i += 4) {
+		seed = (seed * 1664525 + 1013904223) >>> 0
+		const v = seed / 2 ** 31 - 1
+		d.data[i] = d.data[i + 1] = d.data[i + 2] = v > 0 ? 255 : 0
+		d.data[i + 3] = Math.abs(v) * GRAIN * 255
+	}
+	g.putImageData(d, 0, 0)
+	$('grain').style.backgroundImage = `url(${c.toDataURL()})`
+}
+/** Lays the grain where the view now shows its ground. shortcut: it does not turn with the map, so it slides a little while the view is turned; draw it in the tile and model shaders if that shows. */
+function placeGrain() {
+	const s = $('grain').style
+	s.display = view.scale < GRAIN_FROM || bake ? 'none' : ''
+	s.backgroundSize = `${GRAIN_M * view.scale}px ${GRAIN_M * view.scale * TILT}px`
+	s.backgroundPosition = `${W / 2 - view.cx * view.scale}px ${H / 2 + view.cy * view.scale * TILT}px`
+}
 const stage = $('stage')
 const base = $('base')
 const live = $('live')
@@ -352,9 +382,12 @@ function keepInArea() {
 	view.cy = u1 - u0 > 2 * hh ? Math.max(u0 + hh, Math.min(u1 - hh, view.cy)) : (u0 + u1) / 2
 }
 
+/** The closest view, in the screen's own pixels a metre: beyond it the 8 px/m ground is plainly softer than the models (docs/BLEND.md §3.4). */
+const NEAREST_PX = 12
+
 function zoomAt(sx, sy, factor) {
 	const g = view.ground(sx, sy)
-	view.scale = Math.max(minScale(), Math.min(7, view.scale * factor))
+	view.scale = Math.max(minScale(), Math.min(NEAREST_PX / dpr, 7, view.scale * factor))
 	view.cx = g[0] * view.r[0] + g[1] * view.r[1] - (sx - W / 2) / view.scale
 	view.cy = g[0] * view.u[0] + g[1] * view.u[1] + (sy - H / 2) / (view.scale * TILT)
 	touch()
@@ -599,6 +632,7 @@ function frame(ts) {
 		const showing = `${view.cx} ${view.cy} ${view.scale} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(2)} ${selected} ${wx ? weatherStep(wx, view, ts) : ''} ${flashing ? Math.floor(ts / 12) : ''} ${fading ? Math.floor(ts / 33) : ''} ${sel?.ac.path ? data.now : ''}` + named.map((it) => `|${it.id} ${Math.round(it.hit.x * 4)} ${Math.round(it.hit.y * 4)} ${Math.round(it.hit.r * 4)}`).join('')
 		if (showing !== liveShown) {
 			liveShown = showing
+			placeGrain()
 			under()
 			if (sel?.ac.path) drawRoute(sel)
 			drawNames(ctx, view, airport, night)
@@ -1083,8 +1117,8 @@ try {
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
-	// `?grade=0.5`: how much of the scene grade the live models take (docs/BLEND.md); full without it, none in the bake.
-	models?.grade(bake ? 0 : Number(params.get('grade') ?? 1))
+	// `?grade=0.5` fixes how much of the scene grade the live models take (docs/BLEND.md); none in the bake.
+	if (bake || params.has('grade')) models?.grade(bake ? 0 : Number(params.get('grade')))
 	tiles.settled.then(() => models?.baked((x, y) => !!tiles.layer?.has(x, y)))
 	resize()
 	sky()

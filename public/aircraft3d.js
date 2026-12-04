@@ -146,6 +146,28 @@ function fromPack(name) {
 	return g
 }
 
+/** Packed vehicles as one geometry, each `dx` metres forward of the origin: a tractor and what it tows. `units`: [[name, dx], …]. */
+function train(units) {
+	const pos = []
+	const nor = []
+	const col = []
+	const idx = []
+	for (const [name, dx] of units) {
+		const g = fromPack(name)
+		const base = pos.length / 3
+		g.getAttribute('position').array.forEach((v, k) => pos.push(k % 3 ? v : v + dx))
+		nor.push(...g.getAttribute('normal').array)
+		col.push(...g.getAttribute('color').array)
+		for (const k of g.getIndex().array) idx.push(base + k)
+	}
+	const out = new THREE.BufferGeometry()
+	out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+	out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+	out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+	out.setIndex(idx)
+	return out
+}
+
 /** Where a packed vehicle's amber beacon is, in its own frame. */
 export const beaconOf = (name) => new THREE.Vector3(...VEHICLES[name].beacon)
 
@@ -1512,15 +1534,31 @@ export function carShape() {
 }
 
 /** The vehicles of a turnaround, in the order they usually arrive at the aircraft. */
+/** A belt loader's boom (tools/models/belt_loader.py HINGE, RAISE): where it turns [x forward, height] (m), and how far from down to raised (rad). */
+const BOOM_HINGE = [-3.9, 0.75]
+const BOOM_RAISE = Math.atan(1.35 / 7.8) - Math.atan(0.43 / 7.8)
+/** A catering truck's body (tools/models/catering_truck.py FLOOR, FORWARD): its floor's height down (m), and how far it runs forward once up (m). */
+const BODY_FLOOR = 1.22
+const BODY_FORWARD = 2.4
+/** 0 to 1, eased at both ends. */
+const eased = (k) => {
+	const t = Math.min(1, Math.max(0, k))
+	return t * t * (3 - 2 * t)
+}
+const moveA = new THREE.Matrix4()
+const moveB = new THREE.Matrix4()
 export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2']
 
 /**
- * The vehicles that crowd round an aircraft on its stand, each its own geometry in the frame of the nose wheel
- * (model axes: x forward, z right), parked where it works: a ground power unit at the nose, a belt loader up to the
- * forward hold, a tug with baggage carts, a fuel truck under the right wing, a catering truck raised to a rear door,
- * and on a widebody a second loader at the rear hold. Returns { [name]: { g, at: [x, z] where it stands } } (a belt
- * loader also has `moving`, `beacon` and a third number in `at`: see `loader` below); which of
- * them come to a given aircraft is decided by whoever draws them.
+ * The vehicles that crowd round an aircraft on its stand (tools/models; docs/MODELS.md §3), each its own geometry
+ * about the spot where it works, in the frame of the nose wheel (model axes: x forward, z right): a ground power unit
+ * at the nose, a belt loader up to the forward hold, a baggage tractor with three carts (container dollies on a
+ * widebody), a fuel dispenser under the right wing, a catering truck at a rear door, and on a widebody a second
+ * loader at the rear hold. Returns { [name]: { g, at: [x, z, the way it faces at work (radians, turned to the left
+ * from the aircraft's own heading; none: as the aircraft)], beacon } }. A vehicle with a piece that moves once it has
+ * stopped also has `moving` (the piece) and `move(k, into)`: the piece's place in the vehicle's frame, written into
+ * matrix `into`, from k = 0 (as it drives) to 1 (at work). Which of them come to a given aircraft is decided by
+ * whoever draws them.
  */
 export function buildService(shape) {
 	const { L, R, zc, S, noseX, wide } = shape
@@ -1528,64 +1566,36 @@ export function buildService(shape) {
 	const right = (d) => -(R + d) // body y of a point d metres out from the right side
 	const door = zc - R * 0.55
 	const out = {}
-	const vehicle = (name, fn) => {
-		const parts = []
-		const box = (x0, x1, y, z, w, h, colour) => parts.push([beam([rel(x0), y, z], [rel(x1), y, z], w, h), colour])
-		const wheels = (x0, x1, y, w) => {
-			for (const x of [x0 + 0.5, x1 - 0.5]) for (const sd of [1, -1]) parts.push([wheel(rel(x), y + sd * w * 0.45, 0.35, 0.35, 0.25), COLOURS.tyre])
-		}
-		const at = fn(box, wheels, parts)
-		// Each vehicle is drawn about its own spot, so that it can be driven there.
-		const g = merge(parts)
-		g.translate(-at[0], 0, -at[1])
-		out[name] = { g, at }
-	}
 	const spot = (x, y) => [rel(x), -y] // model frame: x forward, z to the right (body y to the left)
 	/**
-	 * A belt loader (tools/models/belt_loader.py) square to the fuselage, the front of its belt at the hold door at
-	 * body x: it drives in with the belt down (`moving`) and works with it up (`g`). `at` carries, third, the way it
-	 * faces at work (radians, turned to the left from the aircraft's own heading).
+	 * A belt loader square to the fuselage, the front of its belt at the hold door at body x. Its boom turns up about
+	 * its rear end to the hold's sill.
 	 */
 	const loader = (name, x) => {
 		// The model's origin is the middle of its chassis: the belt's front is 3.96 m ahead of it and 0.3 m to its right.
-		out[name] = { g: fromPack('belt_loader_up'), moving: fromPack('belt_loader'), at: [...spot(x - 0.3, right(3.75)), Math.PI / 2], beacon: beaconOf('belt_loader') }
+		out[name] = {
+			g: fromPack('belt_loader'), moving: fromPack('belt_loader_boom'), at: [...spot(x - 0.3, right(3.75)), Math.PI / 2], beacon: beaconOf('belt_loader'),
+			move: (k, into) => into.makeTranslation(BOOM_HINGE[0], BOOM_HINGE[1], 0).multiply(moveA.makeRotationZ(BOOM_RAISE * eased(k))).multiply(moveB.makeTranslation(-BOOM_HINGE[0], -BOOM_HINGE[1], 0)),
+		}
 	}
 	loader('belt', L / 2 - 0.21 * L)
-	vehicle('tug', (box, wheels) => {
+	{
+		// The baggage train, out beyond the wing tip side of the forward hold: the tractor ahead, three carts behind
+		// (3.6 m apart), drawn about a spot 5.3 m behind the tractor's middle.
 		const x = L / 2 - 0.36 * L
-		const y = right(13)
-		box(x, x + 2.6, y, 0.75, 1.6, 0.9, '#f0c020')
-		wheels(x, x + 2.6, y, 1.6)
-		for (let k = 0; k < 3; k++) {
-			const cx = x - 1.2 - k * 3.6
-			box(cx - 2.8, cx, y, 0.85, 1.5, 0.9, k % 2 ? '#6d7f94' : '#7d8fa4')
-			wheels(cx - 2.8, cx, y, 1.5)
+		out.tug = { g: train([['baggage_tractor', 5.3], ...[1.4, -2.2, -5.8].map((dx) => [wide ? 'container_dolly' : 'baggage_cart', dx])]), at: spot(x - 4, right(13)), beacon: beaconOf('baggage_tractor').add(new THREE.Vector3(5.3, 0, 0)) }
+	}
+	out.fuel = { g: fromPack('fuel_dispenser'), at: spot(0.05 * L - 0.5, -(S * 0.2 + 3)), beacon: beaconOf('fuel_dispenser') }
+	{
+		// The catering truck noses up to a rear door on the right. Its body goes up until its floor is at the door's
+		// sill (a little under the fuselage's middle), then runs forward over the cab to the door.
+		const lift = Math.max(0, zc - 0.23 * R - BODY_FLOOR)
+		out.catering = {
+			g: fromPack('catering_truck'), moving: fromPack('catering_truck_box'), at: [...spot(-L / 2 + 0.17 * L, right(4.8)), Math.PI / 2], beacon: beaconOf('catering_truck'),
+			move: (k, into) => into.makeTranslation(BODY_FORWARD * eased((k - 0.6) / 0.4), lift * eased(k / 0.6), 0),
 		}
-		return spot(x - 4, y)
-	})
-	vehicle('fuel', (box, wheels) => {
-		const x = 0.05 * L
-		const y = -(S * 0.2 + 3)
-		box(x - 4.5, x + 1.5, y, 1.4, 2.4, 2.2, '#e8e6e0')
-		box(x + 1.5, x + 3.6, y, 1.2, 2.4, 1.9, '#d23b2a')
-		wheels(x - 4.5, x + 3.6, y, 2.4)
-		return spot(x - 0.5, y)
-	})
-	vehicle('catering', (box, wheels) => {
-		const x = -L / 2 + 0.17 * L
-		const y = right(3.4)
-		box(x - 3, x + 3, y, 0.8, 2.4, 0.8, '#d7dade')
-		box(x - 2.8, x + 2.4, y, door - 0.2, 2.4, 2.5, '#f4f4f2')
-		wheels(x - 3, x + 3, y, 2.4)
-		return spot(x, y)
-	})
-	vehicle('gpu', (box, wheels) => {
-		const x = L / 2 - 0.08 * L
-		const y = right(3)
-		box(x - 1.2, x + 1.2, y, 0.7, 1.3, 1.1, '#3d6e9e')
-		wheels(x - 1.2, x + 1.2, y, 1.3)
-		return spot(x, y)
-	})
+	}
+	out.gpu = { g: fromPack('gpu'), at: spot(L / 2 - 0.08 * L, right(3)), beacon: beaconOf('gpu') }
 	if (wide) loader('belt2', -L / 2 + 0.3 * L + 1.2)
 	return out
 }

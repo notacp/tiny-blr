@@ -189,3 +189,38 @@ Stopped here for the owner to look, as §4 asks. Nothing is committed.
   taken (limit 60 on the apron). Each script run twice gives the same GLB. No cracked outline seen at 8, 16 or
   22 px/m. Pictures: `docs/reference/models-tug-belt-in-page.jpg`, `models-tug-belt-sheets.jpg`.
 - **Left:** the other ten vehicles of §3, §5, §6, and §7's before-and-after pictures.
+
+### The other ten vehicles, 4 Dec 2026
+
+One script each in `tools/models/`, its type and source at its top; all pass the gate; all in
+`public/models/vehicles.json` (232 KB, 33 KB gzipped; it was 8 KB).
+
+| Model | Type and measures built to | Triangles | In the page |
+|---|---|---|---|
+| `baggage_tractor` | TLD JET-16, 2.91 × 1.36 × 1.86 m | 308 | Heads the baggage train |
+| `baggage_cart` | ETW closed trailer, platform 2.5 × 1.5 m, 1.97 m high | 312 | Three behind the tractor (narrowbody) |
+| `container_dolly` | LD3 (AKE) on a dolly; the dolly from memory | 176 | Three behind the tractor (widebody) |
+| `passenger_stairs` | TLD ABS-580, 7.85 × 2.49 m, platform at 3.4 m | 480 | Not placed |
+| `catering_truck`, `catering_truck_box` | Mallaghan CT6000, 8.735 × 2.5 × 3.8 m | 248 + 104 | Rear right door |
+| `fuel_dispenser` | Rohr AHD hydrant dispenser, 7.5 × 3.0 × 2.55 m | 468 | Under the right wing |
+| `gpu` | ITW GSE 4400, 2.944 × 1.682 × 1.64 m | 272 | At the nose, its cable to the aircraft |
+| `apron_bus` | Cobus 3000, 13.92 × 3.0 × 3.1 m (3.35 with roof units) | 408 | Not placed |
+| `ops_car` | No one type; §3's 4.5 × 1.8 × 1.6 m | 344 | Not placed |
+| `fire_tender` | Rosenbauer Panther 6x6, 12.0 × 3.0 × 3.6 m | 372 | Not placed |
+
+- **Where §3 was not followed.** "Two geometries a model, switched" gave way to `docs/BLEND.md` §3.5: a vehicle's
+  moving piece is its own model and its own part (`TWO_STATE`, `move` in `buildService`). The catering truck's body
+  goes up to the door's sill and then runs forward over the cab; on the real truck only the platform runs forward.
+  The stairs have one state, at the door.
+- **Places.** The GPU, fuel dispenser and baggage train stand where their stand-ins stood. The catering truck now
+  noses up to the door, square to the fuselage, as the belt loader does; it stood alongside before.
+- **Not placed: stairs, apron bus, operations car, fire tender.** The page has nowhere for them yet (no remote-stand
+  boarding, no follow-me, no fire station traffic), and §3 does not say where. They are packed and cost 12 KB
+  gzipped of the first load between them; the owner to say where they go, or they come out of the pack.
+- **What still looks wrong.** The carts' bags hardly show under the roof at 8 px/m. The bus and the fire tender
+  are longer than the review sheet's frame (13 m), so their sheets are cropped; they have not been seen in the
+  page. Each model had one round on its sheet, not three.
+- **Checks.** `npm test` ok. On a served stand at 8 px/m: 31 draw calls, 323,900 triangles (was 28 to 30 and
+  314,700). By night the four placed vehicles read and their beacons light.
+
+**Left:** §5, §6, §7's before-and-after pictures.

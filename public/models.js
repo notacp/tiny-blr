@@ -22,6 +22,7 @@ import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
 import { serviceWays } from './service.js'
+import { pace, reached, along, facing } from './pace.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
@@ -33,6 +34,11 @@ const OUTLINE_FULL_AT_PX = 120
 const INK = '#2a303a'
 // The scene grade (docs/BLEND.md §3.1 to §3.3): what makes every live model's colour, line and shadow the painted
 // scene's. All in the screen's own values (sRGB, 0 to 1). `grade` (0 none, 1 full) sets how much of it is applied.
+/** The owner's choice of strength, 4 Dec 2026: half by day, so that aircraft keep their paint; full by night. */
+const GRADE_DAY = 0.5
+const GRADE_NIGHT = 1
+/** How much of the scene's ink an outline takes, whatever the grade: at half, aircraft hold their shape. */
+const OUTLINE_LOOK = 0.5
 /** Paint keeps this share of its distance from its own grey: the loudest (tug yellow, 0.9 saturated) comes to 0.55. */
 const GRADE_SATURATION = 0.58
 /** The day's light on the scene: the apron's own rgb(214 211 201), brought up to a white. */
@@ -56,9 +62,9 @@ const OUTLINE_DARKEN = 0.45
 const NIGHT_TINT = [10 / 255, 17 / 255, 40 / 255]
 const NIGHT_STRENGTH = 0.72 * 0.86
 /** The contact shade: how dark at most, under what touches the ground; none under what is this high (m); its blur (m). */
-const CONTACT_SHADE = 0.18
-const CONTACT_M = 6
-const CONTACT_BLUR_M = 0.6
+const CONTACT_SHADE = 0.5
+const CONTACT_M = 9
+const CONTACT_BLUR_M = 1.0
 /** A cast shadow as the bake gives buildings (basemap.js): this colour at this strength × the sun's. */
 const CAST_COLOUR = '#18202e'
 const CAST_SHADE = 0.2
@@ -76,9 +82,8 @@ const BRIDGE_M = 20
 const CREWS = SERVICE.length
 /** How likely each vehicle is to be at a given aircraft (decided by its id), in SERVICE's order. */
 const SERVICE_CHANCE = [0.7, 0.85, 0.8, 0.6, 0.5, 0.75]
-/** When each turns up after the aircraft parks (s), and how long its drive in takes (s). */
+/** When each sets off after the aircraft parks (s). */
 const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110]
-const SERVICE_DRIVE_S = 25
 /** Where each drives in from, relative to its spot (m: back along the aircraft, out to its right). */
 const SERVICE_FROM = [-12, 45]
 /** Aircraft first seen parked this soon after the layer starts (ms) were there before: their vehicles are in place. */
@@ -89,10 +94,24 @@ const MARSHAL_FROM_M = 250
 const MARSHAL_AFTER_MS = 60_000
 const MARSHAL_AHEAD_M = 14
 /** A turnaround's vehicles are all in place this long after it parks (ms); until then the picture keeps changing. */
-/** Along the service roads (service.js) they drive at this speed (m/s), for at most this long (s; service.js WAY_MAX_M). */
+/**
+ * Along the service roads (service.js) they hold this speed (m/s), pulling away, slowing for bends and braking to a
+ * stop as pace.js has it (docs/BLEND.md §3.5); the longest way (service.js WAY_MAX_M) then takes under this long (s).
+ */
 const SERVICE_MS = 8
-const SERVICE_WAY_S = 45
-const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + Math.max(SERVICE_DRIVE_S, SERVICE_WAY_S)) * 1000
+const SERVICE_WAY_S = 75
+/** A vehicle points at its way this far ahead (m), and over its last metres (m) straightens up to how it stands at work. */
+const SERVICE_AHEAD_M = 4
+const SERVICE_TURN_M = 9
+/** A vehicle stands this long (s) before its moving piece (a boom, a body) goes to work, which takes this long (s). */
+const RAISE_WAIT_S = 1
+const RAISE_S = 4
+const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + SERVICE_WAY_S + RAISE_WAIT_S + RAISE_S) * 1000
+/** 0 to 1, eased at both ends. */
+const smooth = (k) => {
+	const t = Math.min(1, Math.max(0, k))
+	return t * t * (3 - 2 * t)
+}
 
 /** The parts of an aircraft model, each moved by its own matrix. Crew layouts take the numbers from `crew` up. */
 const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGear: 5 + CREWS, reverser: 6 + CREWS, panel: 7 + CREWS }
@@ -100,8 +119,8 @@ const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGe
 const PANELS = 10
 /** Two wing walkers at the wingtips during pushback, one part after the moving surfaces. */
 PART.walkers = PART.panel + PANELS
-/** The turnaround vehicles with a second shape for driving (a belt loader's belt down), each a part after the walkers. */
-const TWO_STATE = ['belt', 'belt2']
+/** The turnaround vehicles with a piece that moves on its own (a belt loader's boom, a catering truck's body), each a part after the walkers. */
+const TWO_STATE = ['belt', 'belt2', 'catering']
 PART.travel = PART.walkers + 1
 const PARTS = PART.travel + TWO_STATE.length
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
@@ -294,11 +313,12 @@ void main() {
 const OUTLINE_FRAGMENT = `${GRADE}
 uniform vec3 uColour;
 uniform vec3 uLit;
+uniform float uLine;
 varying vec3 vPaint;
 void main() {
 	vec3 fill = graded(pow(vPaint * uLit, vec3(1.0 / 2.2)));
 	vec3 line = mix(fill, mix(fill * ${OUTLINE_DARKEN}, vec3(${GROUND_INK.map((v) => v.toFixed(4)).join(', ')}), 0.5), ${INK_STRENGTH});
-	gl_FragColor = vec4(mix(mix(uColour, line, uGrade), uNight.rgb, uNight.a), 1.0);
+	gl_FragColor = vec4(mix(mix(uColour, line, uLine), uNight.rgb, uNight.a), 1.0);
 }`
 
 // The shadow: the model flattened onto the ground along the light (uLight is the ground shift east and south per metre
@@ -451,7 +471,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const ink = { value: new THREE.Color(INK) }
 	const light = { value: new THREE.Vector2() }
 	// The scene grade's strength, the night's tint and the light on a shaded face, shared by every live material.
-	const grade = { value: 1 }
+	const grade = { value: GRADE_DAY }
+	/** A strength asked for by hand (`grade(k)`), in place of the day's and night's own; 0 also puts the outlines and shadows back as they were. */
+	let gradeSet
+	const line = { value: OUTLINE_LOOK }
 	const nightTint = { value: new THREE.Vector4(...NIGHT_TINT, 0) }
 	const shadeLight = { value: new THREE.Color() }
 	/** Puts the scene grade at the end of a built-in material's fragment shader; `also` makes its other changes. */
@@ -466,6 +489,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	}
 	/** The fill of what is live but has no parts (cars on the roads and in the car parks, people); scenery keeps `painted`. */
 	const livePainted = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'live')
+	/**
+	 * The same for road traffic, which fades in and out at a road's ends (`fade`, 0 to 1 for each vehicle): fewer of its
+	 * pixels are drawn, in a fixed fine pattern, so that it needs no blending and stays in the one opaque pass.
+	 */
+	const liveFading = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'fading', (shader) => {
+		shader.vertexShader = `attribute float fade;\nvarying float vFade;\n${shader.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = fade;')
+		shader.fragmentShader = `varying float vFade;\n${shader.fragmentShader}`.replace('void main() {', 'void main() {\nif (vFade < 1.0 && vFade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;')
+	})
 	/** Their contact shade (they cast no shadow of their own). */
 	const plainContact = new THREE.ShaderMaterial({
 		vertexShader: SHADOW_PLAIN, fragmentShader: SHADOW_FRAGMENT, uniforms: { uLight: light, uContact: { value: 1 } }, depthTest: false, depthWrite: false,
@@ -492,7 +523,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			shader.fragmentShader = `varying float vMapped;\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}')
 		})
 	}
-	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, uLit: shadeLight } })
+	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, uLit: shadeLight, uLine: line } })
 	// Overlapping shadows keep the darker of the two (MAX), rather than adding up. `contact` 1: the contact shade.
 	const partsShadow = (parts, contact = 0) =>
 		new THREE.ShaderMaterial({
@@ -749,7 +780,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const fleets = {}
 	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()]]) {
 		const n = Math.max(1, traffic.vehicles.filter((c) => c.kind === kind).length)
-		const mesh = grounded(new THREE.InstancedMesh(shape, livePainted, n))
+		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
+		const mesh = grounded(new THREE.InstancedMesh(shape, liveFading, n))
 		mesh.frustumCulled = false
 		mesh.count = 0
 		scene.add(mesh)
@@ -877,7 +909,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		])
 		yield
 		renderer.initTexture(a.livery)
-		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
+		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), crewMove: SERVICE.map((name) => crews[name]?.move), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
 	}
@@ -888,6 +920,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const whole = new THREE.Matrix4()
 	const m = new THREE.Matrix4()
 	const m2 = new THREE.Matrix4()
+	const boom = new THREE.Matrix4()
+	const boomTurn = new THREE.Matrix4()
+	/** The pace of each turnaround vehicle along its way (pace.js), by aircraft, vehicle and where the aircraft stands. */
+	const drives = new Map()
 	const m3 = new THREE.Matrix4()
 	const q = new THREE.Quaternion()
 	const v = new THREE.Vector3()
@@ -979,7 +1015,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
-			let key = `${grade.value} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
+			let key = `${gradeSet} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
@@ -1011,16 +1047,19 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const q = new THREE.Quaternion()
 				const yAxis = new THREE.Vector3(0, 1, 0)
 				const c = new THREE.Color()
+				const one = new THREE.Vector3(1, 1, 1)
 				for (const v of traffic.vehicles) {
 					const at = vehicleAt(traffic, v, nowMs / 1000, share)
 					if (!at || at.x < b[0] || at.x > b[2] || at.y < b[1] || at.y > b[3]) continue
 					const mesh = fleets[v.kind]
-					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), new THREE.Vector3(at.scale, at.scale, at.scale))
+					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
+					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
 					mesh.setMatrixAt(mesh.count, m)
 					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
 				}
 			}
 			for (const mesh of Object.values(fleets)) {
+				mesh.geometry.attributes.fade.needsUpdate = true
 				mesh.instanceMatrix.needsUpdate = true
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 				mesh.visible = mesh.count > 0
@@ -1055,7 +1094,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// (three.js divides by π: these give about 0.95 in full light, 0.8 in half light and 0.7 in shade.)
 			// With the scene grade the models keep the day's light and take the ground's night tint instead (one light for
 			// ground and models); `dim` is how much of the old night lighting is left.
-			const g = grade.value
+			const g = gradeSet ?? GRADE_DAY + (GRADE_NIGHT - GRADE_DAY) * night
+			if (g !== grade.value) {
+				grade.value = g
+				tones.image.data.set(TONES[0].map((a, i) => Math.round(a + (TONES[1][i] - a) * g)))
+				tones.needsUpdate = true
+			}
+			// The outlines and shadows are the scene's at any strength but none.
+			const on = gradeSet === 0 ? 0 : 1
+			line.value = OUTLINE_LOOK * on
 			const dim = night * (1 - g)
 			nightTint.value.w = night > 0.05 ? NIGHT_STRENGTH * night * g : 0
 			sun.intensity = 1.9 * (1 - dim) + 0.35 * dim
@@ -1067,17 +1114,17 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// The shadow falls along the sun's rays onto the ground; at night, faintly straight down (a contact shadow).
 			const l = shadow.k > 0.05 ? toSun : up
 			light.value.set(l.x / l.y, l.z / l.y)
-			// Graded, the cast shadow is the bake's (its colour, its strength × the sun's) and the contact shade does what
-			// the faint straight-down shadow did at night.
-			const shade = (shadow.k > 0.05 ? 0.12 + 0.2 * shadow.k : 0.12) * (1 - g) + CAST_SHADE * shadow.k * g
+			// The cast shadow is the bake's (its colour, its strength × the sun's) and the contact shade does what the
+			// faint straight-down shadow did at night.
+			const shade = on ? CAST_SHADE * shadow.k : shadow.k > 0.05 ? 0.12 + 0.2 * shadow.k : 0.12
 			const blur = Math.min(SHADOW_BLUR_PX[1], Math.max(SHADOW_BLUR_PX[0], SHADOW_BLUR_M * s)) * dpr
 			const wide = Math.min(SHADOW_BLUR_PX[1] * 2, Math.max(SHADOW_BLUR_PX[0], CONTACT_BLUR_M * s)) * dpr
 			const cu = composite.material.uniforms
 			cu.uStep.value.set(blur / shadowTarget.width, blur / shadowTarget.height)
 			cu.uStepContact.value.set(wide / shadowTarget.width, wide / shadowTarget.height)
 			cu.uShade.value = shade
-			cu.uContactShade.value = CONTACT_SHADE * g
-			cu.uColour.value.set(SHADOW_COLOUR).lerp(castColour, g)
+			cu.uContactShade.value = CONTACT_SHADE * on
+			cu.uColour.value.set(on ? castColour : SHADOW_COLOUR)
 
 			bridges.mesh.visible = bridges.edge.visible = bridges.touch.visible = !bake && s > 0.12
 			bridges.width.value = outlinePx(BRIDGE_M * s) / s
@@ -1197,46 +1244,38 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					const spot = kind.crewAt[c]
 					const comes = spot && since !== undefined && s > 0.45 && ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c]
 					const due = comes ? (tick - since) / 1000 - SERVICE_DUE_S[c] : -1
-					// A vehicle with two shapes drives in its travelling one and works in the other.
+					// A piece that moves (a belt loader's boom, a catering truck's body) is a part of its own: as it drives
+					// until the vehicle has stood a moment, then to where it works. `stood`: how long the vehicle has
+					// been on its spot (s).
 					const travel = TWO_STATE.indexOf(name)
-					const show = (mat, arrived = true) => {
-						kind.part(n, PART.crew + c, arrived ? mat : undefined)
-						if (travel >= 0) kind.part(n, PART.travel + travel, arrived ? undefined : mat)
+					const show = (mat, stood = 0) => {
+						kind.part(n, PART.crew + c, mat)
+						if (travel >= 0) kind.part(n, PART.travel + travel, mat && boom.copy(mat).multiply(kind.crewMove[c]((stood - RAISE_WAIT_S) / RAISE_S, boomTurn)))
 						if (mat) amber(kind.crewBeacon[c], mat)
 					}
 					if (due < 0) return show(undefined)
-					/** The way it faces at work, and how far it has turned to that from the way it drives (0 to 1). */
-					const stand = spot[2] ?? 0
-					const turned = (share) => Math.min(1, Math.max(0, (share - 0.55) / 0.45))
-					const way = serviceWay([it.x, it.y], c)
-					if (way) {
-						// Along the service road, then straight to its place by the aircraft. The road is in map metres;
-						// the vehicle is a part of the aircraft's model, so its way is put in the aircraft's own frame
-						// (x forward, z right, from the nose wheel).
+					// Its way, in the aircraft's own frame (x forward, z right, from the nose wheel: the vehicle is a part of
+					// the aircraft's model): along the service road where one serves the stand (map metres, turned into that
+					// frame), else in from the aircraft's right; then to its place. Paced once and kept while the aircraft stays.
+					const key = `${it.id} ${c} ${it.x} ${it.y} ${it.hdg}`
+					let drive = drives.get(key)
+					if (!drive) {
+						const way = serviceWay([it.x, it.y], c)
 						const f = [Math.sin(it.hdg * D), Math.cos(it.hdg * D)]
-						const pts = way.map((q) => [(q[0] - it.x) * f[0] + (q[1] - it.y) * f[1], (q[0] - it.x) * f[1] - (q[1] - it.y) * f[0]])
-						pts.push(spot)
-						let left = due * SERVICE_MS
-						let k = 1
-						const stretch = (i) => Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
-						while (k < pts.length - 1 && left > stretch(k)) {
-							left -= stretch(k)
-							k++
-						}
-						const [a, b] = [pts[k - 1], pts[k]]
-						const share = Math.min(1, left / (stretch(k) || 1))
-						// Facing the way it drives; on the last stretch, straightening up to how it stands at work.
-						const t = k === pts.length - 1 ? turned(share) : 0
-						const yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]) * (1 - t) + stand * t
-						m.makeTranslation(a[0] + (b[0] - a[0]) * share, 0, a[1] + (b[1] - a[1]) * share).multiply(m2.makeRotationY(yaw))
-						return show(m, k === pts.length - 1 && share >= 1)
+						const pts = way ? way.map((q) => [(q[0] - it.x) * f[0] + (q[1] - it.y) * f[1], (q[0] - it.x) * f[1] - (q[1] - it.y) * f[0]]) : [[spot[0] + SERVICE_FROM[0], spot[1] + SERVICE_FROM[1]]]
+						pts.push([spot[0], spot[1]])
+						if (drives.size > 600) drives.clear()
+						drives.set(key, (drive = pace(pts, { cruise: SERVICE_MS })))
 					}
-					const p = Math.min(1, due / SERVICE_DRIVE_S)
-					const e = p * p * (3 - 2 * p)
-					// Facing the way it drives, straightening up over the last part of the way in.
-					const yaw = Math.atan2(SERVICE_FROM[1], -SERVICE_FROM[0]) * (1 - turned(p)) + stand * turned(p)
-					m.makeTranslation(spot[0] + SERVICE_FROM[0] * (1 - e), 0, spot[1] + SERVICE_FROM[1] * (1 - e)).multiply(m2.makeRotationY(yaw))
-					show(m, p >= 1)
+					const gone = reached(drive, due)
+					const [x, z] = along(drive, gone)
+					const f = facing(drive, gone, SERVICE_AHEAD_M)
+					// Facing along its way; over the last metres, straightening up (the shorter way round) to how it stands at work.
+					const going = Math.atan2(-f[1], f[0])
+					const stand = spot[2] ?? 0
+					const yaw = going + ((((stand - going) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI) * smooth(1 - (drive.length - gone) / SERVICE_TURN_M)
+					m.makeTranslation(x, 0, z).multiply(m2.makeRotationY(yaw))
+					show(m, due - drive.total)
 				})
 				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
 
@@ -1286,11 +1325,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			renders++
 		},
 
-		/** Sets how much of the scene grade the live models take (docs/BLEND.md §3.1): 0 none, as they were; 1 full. */
+		/**
+		 * Fixes how much of the scene grade the live models take (docs/BLEND.md §3.1), for comparing: 0 none, as they
+		 * were; 1 full. With nothing, GRADE_DAY by day running to GRADE_NIGHT by night.
+		 */
 		grade(k) {
-			grade.value = Math.max(0, Math.min(1, k))
-			tones.image.data.set(TONES[0].map((a, i) => Math.round(a + (TONES[1][i] - a) * grade.value)))
-			tones.needsUpdate = true
+			gradeSet = k === undefined ? undefined : Math.max(0, Math.min(1, k))
 			last = ''
 		},
 
