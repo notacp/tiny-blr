@@ -34,6 +34,14 @@ export const KINDS = [
 	{ kind: 'bus', share: 0.06 },
 ]
 
+/** On a road that touches an apron only the airport's own vehicles drive: operations cars, baggage tractors, apron buses, fuel dispensers. */
+const AIRSIDE = [
+	{ kind: 'ops', share: 0.4 },
+	{ kind: 'tractor', share: 0.35 },
+	{ kind: 'apronbus', share: 0.1 },
+	{ kind: 'fuel', share: 0.15 },
+]
+
 function seeded(seed) {
 	let a = seed >>> 0 || 1
 	return () => {
@@ -53,7 +61,7 @@ function seeded(seed) {
 export function trafficFor(airport, near = () => true) {
 	const lanes = []
 	const vehicles = []
-	/** Whether (x, y) is on an apron: a road there is airside, and no cab or city bus drives it. */
+	/** Whether (x, y) is on an apron: a road there is airside, and no private car, cab or city bus drives it. */
 	const onApron = ([x, y]) => (airport.aprons ?? []).some(({ poly }) => {
 		let odd = false
 		for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (poly[i][1] > y !== poly[j][1] > y && x < ((poly[j][0] - poly[i][0]) * (y - poly[i][1])) / (poly[j][1] - poly[i][1]) + poly[i][0]) odd = !odd
@@ -85,8 +93,8 @@ export function trafficFor(airport, near = () => true) {
 			for (let k = 0; k < count; k++) {
 				const pick = rnd()
 				let acc = 0
-				const kind = airside ? 'car' : (KINDS.find((c) => (acc += c.share) >= pick)?.kind ?? 'car')
-				vehicles.push({ lane, s0: rnd() * length, v: spec.speed * (kind === 'bus' ? 0.8 : 0.85 + rnd() * 0.3), kind, rank: rnd(), colour: rnd() })
+				const kind = (airside ? AIRSIDE : KINDS).find((c) => (acc += c.share) >= pick)?.kind ?? (airside ? 'ops' : 'car')
+				vehicles.push({ lane, s0: rnd() * length, v: spec.speed * (kind === 'bus' || kind === 'apronbus' ? 0.8 : 0.85 + rnd() * 0.3), kind, rank: rnd(), colour: rnd() })
 			}
 		}
 	})

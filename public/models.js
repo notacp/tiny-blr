@@ -20,6 +20,7 @@ import * as THREE from './vendor/three.min.js'
 import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, carsFor, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
+import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
 import { serviceWays } from './service.js'
 import { pace, reached, along, facing } from './pace.js'
@@ -88,9 +89,6 @@ const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110, 10, 30]
 const REMOTE_ONLY = ['stairs', 'bus']
 /** These wait this long on their spot (s) and then drive away as they came: the bus takes an arrival's passengers. */
 const SERVICE_STAY_S = { bus: 180 }
-/** Fire tenders parked outside the building of this name: how many, how far apart (m), and how far out from its wall their middles are (m). */
-const FIRE_STATION = /Rescue and Fire/i
-const FIRE_TENDERS = { count: 2, apart: 12, out: 11 }
 /** Where each drives in from, relative to its spot (m: back along the aircraft, out to its right). */
 const SERVICE_FROM = [-12, 45]
 /** A marshaller comes out when the aircraft is this close (m), stays this long after it stops (ms), and stands this far
@@ -151,13 +149,19 @@ const BRIDGE_REACH_M = 50
 /** Road traffic is laid on roads this far (m) beyond the aerodrome's fence: what the cloud clearing shows. */
 const TRAFFIC_REACH_M = 1400
 /** Traffic is drawn from this scale (CSS px per metre), and moves on in steps of this many ms (about 30 a second). */
+/** No turnaround vehicle, tug or walker is drawn below this scale (px/m). */
+const VEHICLES_FROM = 0.25
 const TRAFFIC_FROM = 0.3
 const TRAFFIC_STEP_MS = 33
 /** The landside cars' shapes (tools/models/cars.py), and which of them a car is from any number of its own: half saloons, the rest hatchbacks and SUVs. */
 const CAR_KINDS = ['car_saloon', 'car_hatch', 'car_suv']
+/** The three kinds of car are drawn apart from this scale up (px/m). */
+const CAR_KINDS_FROM = 6
 const carKind = (n) => [0, 0, 1, 2][Math.floor(Math.abs(n) * 7.31) % 4]
 /** Road vehicles show their lamps when the night is at least this far on (0 day, 1 night). */
 const ROAD_LAMPS_FROM = 0.3
+/** The airside traffic's kinds (traffic.js) and their models, each in its own fleet colour as modelled. */
+const AIRSIDE_SHAPES = { ops: 'ops_car', tractor: 'baggage_tractor', apronbus: 'apron_bus', fuel: 'fuel_dispenser' }
 const CAB_COLOUR = '#f4f4f0'
 const BUS_COLOURS = ['#3d7a5a', '#c0392b', '#f2f2ee']
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
@@ -502,12 +506,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	/** The fill of what is live but has no parts (cars on the roads and in the car parks, people); scenery keeps `painted`. */
 	const livePainted = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'live')
 	/**
-	 * The same for road traffic, which fades in and out at a road's ends (`fade`, 0 to 1 for each vehicle): fewer of its
-	 * pixels are drawn, in a fixed fine pattern, so that it needs no blending and stays in the one opaque pass.
+	 * The same for road traffic, which fades in and out at a road's ends (`fade`, 0 to 1 for each vehicle): it is
+	 * blended by that much. (It was drawn with fewer of its pixels, in a fine pattern, which showed as a chequer at
+	 * 8 px/m.)
 	 */
-	const liveFading = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'fading', (shader) => {
+	const liveFading = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones, transparent: true }), 'fading', (shader) => {
 		shader.vertexShader = `attribute float fade;\nvarying float vFade;\n${shader.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = fade;')
-		shader.fragmentShader = `varying float vFade;\n${shader.fragmentShader}`.replace('void main() {', 'void main() {\nif (vFade < 1.0 && vFade <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;')
+		shader.fragmentShader = `varying float vFade;\n${shader.fragmentShader}`.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vFade;')
 	})
 	/** Their contact shade (they cast no shadow of their own). */
 	const plainContact = new THREE.ShaderMaterial({
@@ -703,31 +708,16 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		scene.add(mesh)
 		return mesh
 	})
-	// The fire tenders, parked nose out before the fire station's long wall that faces the nearer runway. Not in the
-	// bake: the tiles were painted without them.
+	// The fire tenders, on their pad before the fire station (shared/landmarks.js fireStand). Not in the bake: the
+	// tiles were painted without them; only their pad is in the tiles.
 	{
-		const station = (airport.buildings ?? []).find((b) => FIRE_STATION.test(b.name ?? ''))
+		const stand = !bake && fireStand(airport)
 		const tenders = grounded(new THREE.InstancedMesh(vehicleShape('fire_tender'), livePainted, FIRE_TENDERS.count))
 		tenders.count = 0
-		if (station && !bake) {
-			const ring = station.poly
-			const mid = ring.slice(0, -1).reduce((a, p) => [a[0] + p[0] / (ring.length - 1), a[1] + p[1] / (ring.length - 1)], [0, 0])
-			const runway = (airport.runways ?? []).map((r) => r.line[r.line.length >> 1]).sort((a, b) => Math.hypot(a[0] - mid[0], a[1] - mid[1]) - Math.hypot(b[0] - mid[0], b[1] - mid[1]))[0] ?? [mid[0], mid[1] + 1]
-			// Its walls, longest first; of the two long ones, the one on the runway's side.
-			const walls = ring.slice(0, -1).map((a, i) => ({ a, b: ring[i + 1], len: Math.hypot(ring[i + 1][0] - a[0], ring[i + 1][1] - a[1]) })).sort((x, y) => y.len - x.len)
-			const facing = (w) => ((w.a[0] + w.b[0]) / 2 - mid[0]) * (runway[0] - mid[0]) + ((w.a[1] + w.b[1]) / 2 - mid[1]) * (runway[1] - mid[1])
-			const wall = walls.slice(0, 2).sort((x, y) => facing(y) - facing(x))[0]
-			const along = [(wall.b[0] - wall.a[0]) / wall.len, (wall.b[1] - wall.a[1]) / wall.len]
-			const centre = [(wall.a[0] + wall.b[0]) / 2, (wall.a[1] + wall.b[1]) / 2]
-			let out = [-along[1], along[0]]
-			if (out[0] * (centre[0] - mid[0]) + out[1] * (centre[1] - mid[1]) < 0) out = [-out[0], -out[1]]
-			const m = new THREE.Matrix4()
-			for (let k = 0; k < FIRE_TENDERS.count; k++) {
-				const side = (k - (FIRE_TENDERS.count - 1) / 2) * FIRE_TENDERS.apart
-				const p = [centre[0] + along[0] * side + out[0] * FIRE_TENDERS.out, centre[1] + along[1] * side + out[1] * FIRE_TENDERS.out]
-				tenders.setMatrixAt(tenders.count, m.makeTranslation(p[0], 0, -p[1]).multiply(new THREE.Matrix4().makeRotationY(Math.atan2(out[1], out[0]))))
-				tenders.setColorAt(tenders.count++, new THREE.Color('#ffffff'))
-			}
+		const m = new THREE.Matrix4()
+		for (const { at, f } of stand?.spots ?? []) {
+			tenders.setMatrixAt(tenders.count, m.makeTranslation(at[0], 0, -at[1]).multiply(new THREE.Matrix4().makeRotationY(Math.atan2(f[1], f[0]))))
+			tenders.setColorAt(tenders.count++, new THREE.Color('#ffffff'))
 		}
 		tenders.userData.shade.count = tenders.count
 		scene.add(tenders)
@@ -814,16 +804,24 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const traffic = trafficFor(airport, (x, y) => x > reach[0] && x < reach[2] && y > reach[1] && y < reach[3])
 	const fleets = {}
 	/** The mesh a vehicle of the traffic is drawn with: a car is one of the three kinds, by its own random number. */
-	const fleetOf = (v) => (v.kind === 'car' ? CAR_KINDS[carKind(v.colour * 1000)] : v.kind)
-	for (const [kind, shape] of [...CAR_KINDS.map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_cab')], ['bus', vehicleShape('city_bus')], ['ops', vehicleShape('ops_car')]]) {
-		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind).length)
+	// (From further out than CAR_KINDS_FROM every car is the saloon: 18 px long, the kinds cannot be told apart, and
+	// each kind is a draw call.)
+	const fleetOf = (v, s = 99) => (v.kind === 'car' ? CAR_KINDS[s < CAR_KINDS_FROM ? 0 : carKind(v.colour * 1000)] : v.kind)
+	for (const [kind, shape] of [...CAR_KINDS.map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_cab')], ['bus', vehicleShape('city_bus')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
+		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length)
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
-		const mesh = grounded(new THREE.InstancedMesh(shape, liveFading, n))
+		const mesh = new THREE.InstancedMesh(shape, liveFading, n)
 		mesh.frustumCulled = false
 		mesh.count = 0
 		scene.add(mesh)
 		fleets[kind] = mesh
 	}
+	// One contact shade for all the road traffic, whatever its kind: a box of each vehicle's length and width, in one
+	// draw call (a shade a fleet would be a call a fleet; the shade is blurred, so the shape under it does not show).
+	const trafficShade = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), plainContact, Math.max(1, traffic.vehicles.length))
+	trafficShade.frustumCulled = false
+	trafficShade.count = 0
+	shadowScene.add(trafficShade)
 	// By night every road vehicle shows a headlamp ahead and a tail lamp behind: two sets of points, moved with the traffic.
 	const roadLamps = [['#fff1c8', 1], ['#ff3b30', -1]].map(([color, end]) => {
 		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(Math.max(1, traffic.vehicles.length) * 3), 3))
@@ -835,9 +833,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		return points
 	})
 	/** Half a road vehicle's length (m): where its lamps are. */
-	const halfLength = (v) => (v.kind === 'bus' ? 6 : 2.2)
+	const halfLength = (v) => ({ bus: 6, apronbus: 7, fuel: 3.7, tractor: 1.6 })[v.kind] ?? 2.2
 	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
-	const vehicleColour = (c) => (c.kind === 'ops' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
+	const vehicleColour = (c) => (AIRSIDE_SHAPES[c.kind] ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
 
 	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
 	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
@@ -942,6 +940,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		const crews = buildService(a.shape)
 		yield
 		const blades = a.props.map((p) => propeller(p.r, p.n).blades.translate(p.x, p.z, -p.y))
+		// The aircraft's own pieces come first in the geometry, so that from far out, where no vehicle shows, only they
+		// are drawn (`own`: how many of its indices they are).
+		const own = [a.fuselage, a.fin, a.body, a.gear, a.noseGear, a.reverser, ...a.panels.slice(0, PANELS).map((p) => p.g), ...blades].reduce((n, g) => n + (g ? (g.getIndex()?.count ?? g.getAttribute('position').count) : 0), 0)
 		const geometry = assemble([
 			[a.fuselage, PART.fuselage],
 			[a.fin, PART.fuselage],
@@ -959,6 +960,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		yield
 		renderer.initTexture(a.livery)
 		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), crewMove: SERVICE.map((name) => crews[name]?.move), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
+		geometry.userData.own = own
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
 	}
@@ -1123,6 +1125,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// Road traffic, where the view can see it.
 			for (const mesh of Object.values(fleets)) mesh.count = 0
 			let lamped = 0 // road vehicles showing their lamps
+			let shaded = 0 // and those with a contact shade under them
 			if (moving) {
 				const nowMs = Date.now()
 				const share = outShare(nowMs)
@@ -1132,14 +1135,16 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const yAxis = new THREE.Vector3(0, 1, 0)
 				const c = new THREE.Color()
 				const one = new THREE.Vector3(1, 1, 1)
+				const box = new THREE.Vector3()
 				for (const v of traffic.vehicles) {
 					const at = vehicleAt(traffic, v, nowMs / 1000, share)
 					if (!at || at.x < b[0] || at.x > b[2] || at.y < b[1] || at.y > b[3]) continue
-					const mesh = fleets[fleetOf(v)]
+					const mesh = fleets[fleetOf(v, s)]
 					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
 					mesh.setMatrixAt(mesh.count, m)
 					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
+					if (at.fade === 1) trafficShade.setMatrixAt(shaded++, m.scale(box.set(2 * halfLength(v), 1.2, halfLength(v) > 5 ? 2.6 : 1.8)))
 					if (night > ROAD_LAMPS_FROM && at.fade === 1) {
 						const k = halfLength(v)
 						const f = [Math.sin((at.hdg * Math.PI) / 180) * k, Math.cos((at.hdg * Math.PI) / 180) * k]
@@ -1159,9 +1164,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				mesh.instanceMatrix.needsUpdate = true
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 				mesh.visible = mesh.count > 0
-				mesh.userData.shade.count = mesh.count
-				mesh.userData.shade.visible = mesh.visible
 			}
+			trafficShade.count = shaded
+			trafficShade.visible = shaded > 0
+			trafficShade.instanceMatrix.needsUpdate = true
 
 			// The clouds drift, and darken with the night.
 			deck.material.uniforms.uDrift.value.set(step * CLOUD_STEP_MS * CLOUD_DRIFT[0], step * CLOUD_STEP_MS * CLOUD_DRIFT[1])
@@ -1405,7 +1411,11 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					pools.mesh.setMatrixAt(nPools++, m.copy(root).multiply(m2.makeTranslation(big ? 70 : 30, -it.z / k + 0.1, 0)).multiply(m2.makeScale(big ? 70 : 34, 1, big ? 40 : 20)))
 				}
 			})
-			for (const k of kinds.values()) if (k.ready) k.show(k.n)
+			for (const k of kinds.values()) if (k.ready) {
+				// Below the scale at which the first vehicle (the tug) shows, the vehicles' triangles are not sent at all.
+				k.geometry.setDrawRange(0, s > VEHICLES_FROM ? Infinity : k.geometry.userData.own)
+				k.show(k.n)
+			}
 			pools.mesh.count = nPools
 			pools.mesh.instanceMatrix.needsUpdate = true
 			discs.mesh.count = nDiscs

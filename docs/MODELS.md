@@ -333,4 +333,66 @@ no longer thickens the vehicles' small parts, and a white wing still parts from 
 edges begin to go. The difference is small at either scale. `?outline=k` multiplies the width, for the owner to
 overrule: `?outline=1.5` is the old line, `?outline=0.75` is half.
 
-**Left:** §6.2 to §6.4 (paint), §7's remaining pictures.
+### Tenders, the fade, airside traffic, and the numbers, 4 Dec 2026
+
+- **Fire tenders** (`docs/reference/fix-fire-pad.jpg`). The two stand turned 35° from the view (`TENDER_TURN` in
+  `public/shared/landmarks.js`), so the cab and one side with its three wheels show at the opening heading. Under
+  them is a concrete pad, painted by `basemap.js` from the same `fireStand()` that places the tenders, so the two
+  cannot drift apart. Six tiles were baked again (`1..2_-3..-1`) and their four blocks composed with `compose.py`;
+  no image model ran. `seamcheck.py` exits 0.
+- **The fade** (`docs/reference/fix-fade.jpg`). A vehicle at a lane's end was thinned by a screen-door pattern,
+  which showed as a checkerboard at 8 px/m. It is now blended: the material is transparent and its alpha is
+  multiplied by the fade. Only the road traffic uses this material.
+- **Airside traffic** (`docs/reference/fix-airside-traffic.jpg`). A road with any point on an apron carries only
+  operations cars, baggage tractors, apron buses and fuel dispensers (shares 0.4, 0.35, 0.1, 0.15), white in the
+  fleet's trim: no private car, cab or city bus. The rule also takes a road that only ends on an apron, for its
+  whole length; that is a handful of short service roads. The apron bus is in the mix but not in the picture.
+- **Numbers, against `docs/SMOOTHNESS.md` §6.** The vehicles had first taken the page over budget (the opening
+  view 1.04 M triangles, the apron at 4 px/m 69 calls). Three trims brought it back: below 0.25 px/m a kind draws
+  only its own aircraft, not its vehicles (`VEHICLES_FROM`, by draw range); the road vehicles' ground shades are
+  one mesh, not one per fleet; below 6 px/m every parked and driving car is the saloon (`CAR_KINDS_FROM`).
+
+| | SMOOTHNESS §6, after | Now, with every vehicle and the paint | Target |
+|---|---|---|---|
+| Opening view | 74 calls, 0.78 M triangles | 82 calls, 0.74 M | under 150, under 1 M |
+| Apron, 4 px/m | 48 calls, 0.54 M | 59 calls, 0.60 M | under 60 calls |
+| Apron, 1 px/m | 105 calls, 0.85 M | 120 calls, 1.04 M | none set |
+| Frames over 50 ms after load (`perf.mjs --real`) | 0 | 0 | 0 |
+| Worst frame after load | 12 ms | 13.4 ms (zoom in) | |
+| Frames in the session | 1,986 | 1,988 | |
+| Tiles held | 67, 268 MB | 67, 268 MB | |
+
+  By phase (script time per frame, p50 / p99 / max, ms): idle wide 3.7 / 4.8 / 4.8; pan wide 1.6 / 3.3 / 4.6; zoom
+  in 3.7 / 7.2 / 13.4; idle close 5.3 / 6.9 / 6.9; pan close 3.0 / 5.6 / 6.6; zoom out 3.8 / 6.5 / 6.8. The load has
+  one frame of 214 ms, as before. The apron at 4 px/m is one call under its budget, and at 1 px/m there are 15
+  calls and 0.19 M triangles more than §6 had: the next vehicle kind will need a trim there first. The road
+  traffic's `vehicleAt` is now the largest page function, 1.2 s of the 29 s session, and `models.update` takes
+  5.3 s of it in all against §6's 3.8 s: worse, and all of it vehicles.
+- **Replay** (`node tools/replay.mjs`): ground accel_p99 1.92, yaw_p99 12.5, lateral_g_p99 1.15, pivots 36,
+  frames_backwards 362, overlap_seconds 0, frame_speed_steps 49; air speed_jumps 25. The same as `HANDOFF.md`
+  §7.2's first column: nothing here touches motion. `npm test` ok.
+
+### Paint (§6.2 to §6.4), 4 Dec 2026
+
+`docs/reference/models-paint-before-after.jpg`: IndiGo (A321neo, stand 7), Air India Express (737-8, V60), Akasa
+(737-8, stand 81) and Air India (A320neo), each before and after at 10 px/m by day.
+
+- **Every jet.** The fan cowl's first 7 % is a bare metal lip, and the lip is an open ring: its front face used to
+  be closed and hid the fan and spinner, which now show from ahead. Winglets take `winglet` (else the tail's
+  colour) on both faces. A 35 to 43 m aircraft has two overwing exits a side.
+- **The wing and tail in plan, every jet** (`aircraft3d.js`, `strip`): hinge lines for the flaps and spoilers and
+  for the ailerons, two breaks between flap panels, a darker inboard leading edge, the walkway line, two fuel caps
+  a wing, and the elevator's hinge line. They are thin strips of geometry just above the wing, not texture, since
+  the wing carries none. Propeller types have none yet.
+- **The four airlines** (`public/shared/types.js`). IndiGo: blue winglets, the name further aft and smaller. Air
+  India Express: orange cowls, turquoise winglets, no belly colour. Akasa: orange cowls and winglets, the name in
+  purple, no belly colour. Air India: red cowls, winglets and belly, "AIR INDIA" in capitals, larger and forward.
+  Each from memory of the scheme; no photograph traced; tail art as `LOGOS` has it.
+- **Not done.** The registration on the rear fuselage: the livery picture is shared by every aircraft of a type
+  and airline, and a registration each would be one picture and one batch per aircraft. The cockpit glazing was
+  already by type. Door outlines and the belly's edge line were already there. The other 37 airlines have the lip,
+  the wing lines and the second exit, but no colours of their own for cowls and winglets. No night picture.
+- **What still looks wrong.** At 10 px/m the wing lines are one pixel and read as faint; the fuel caps are below a
+  pixel. Air India's cheatline windows and Akasa's name on the far side are as before.
+
+**Left:** §7's remaining pictures (`models-apron-before-after.jpg`, one at night), the rest of the airlines' paint.

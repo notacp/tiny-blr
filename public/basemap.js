@@ -3,7 +3,7 @@
 import { TILT } from './view.js'
 import { groundPattern } from './textures.js'
 import { propsFor } from './props.js'
-import { addLandmarks } from './shared/landmarks.js'
+import { addLandmarks, fireStand } from './shared/landmarks.js'
 
 const C = {
 	land: '#d5dcc0',
@@ -389,6 +389,14 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	// Pavement: aprons, a pad round every stand, and the taxiways with their shoulders.
 	const concrete = ground('concrete', C.apron)
 	fillAll(airport.aprons, concrete)
+	// The fire tenders' pad before the fire station (the tenders themselves are live models).
+	const firePad = fireStand(airport)?.pad
+	if (firePad) {
+		ctx.fillStyle = concrete
+		ctx.beginPath()
+		trace(ctx, firePad, true)
+		ctx.fill()
+	}
 	// An ink line round the aprons (the taxiways and stand pads drawn after cover it where they cross).
 	if (s >= INK_FROM) {
 		ctx.strokeStyle = INK

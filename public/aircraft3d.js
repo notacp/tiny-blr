@@ -49,7 +49,7 @@ const INBOARD_TE_SWEEP = 0.08
 /** Main wheel axles on a bogie are this many tyre radii apart. */
 const AXLE_SPACING_TYRES = 2.2
 
-const COLOURS = { wing: '#bcc3cc', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
+const COLOURS = { lip: '#e3e6ea', line: '#878e98', walk: '#3b4048', cap: '#b4463a', wing: '#bcc3cc', metal: '#9aa2ad', tyre: '#24282d', fan: '#2a3038', spinner: '#cfd5dc', glass: '#26303c', dark: '#3b4048' }
 
 // Geometry
 
@@ -469,7 +469,7 @@ const liveryCache = new Map()
  * side (¼), the belly (½) and the right side (¾). Colours and the airline's name only; no airline's logo is drawn.
  */
 function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
-	const key = `${paint.name}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}|${cockpit}|${canopy}`
+	const key = `${paint.title ?? paint.name}|${paint.titleAt}|${paint.titleSize}|${paint.text}|${paint.tail}|${paint.body}|${paint.belly}|${paint.art}|${Math.round(L)}|${R.toFixed(1)}|${fin.x0.toFixed(1)}|${fin.z1.toFixed(1)}|${cockpit}|${canopy}`
 	if (liveryCache.has(key)) return liveryCache.get(key)
 	const W = 2048
 	/** The fuselage's band, in canvas pixels tall. */
@@ -522,8 +522,9 @@ function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
 		g.strokeStyle = 'rgba(40,50,64,0.55)'
 		g.lineWidth = Math.max(1, 0.06 * pxPerM)
 		for (const side of [-1, 1])
-			for (const x of [L / 2 - 0.15 * L, -L / 2 + 0.16 * L, -0.02 * L]) {
-				const w = (x === -0.02 * L ? 0.5 : 0.85) * pxPerM
+			// The doors at each end and the exits over the wing: two of those on an airliner of an A320's or 737's size.
+			for (const x of [L / 2 - 0.15 * L, -L / 2 + 0.16 * L, -0.02 * L, ...(L > 35 && L < 43 ? [-0.02 * L - 0.95] : [])]) {
+				const w = (x === L / 2 - 0.15 * L || x === -L / 2 + 0.16 * L ? 0.85 : 0.5) * pxPerM
 				const y0 = vy(wv(side) + (side < 0 ? -0.035 : -0.07))
 				g.strokeRect(ux(x), y0, w, vy(0.105))
 			}
@@ -550,14 +551,16 @@ function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
 		}
 	}
 	// The airline's name above the windows, reading from front to back on both sides.
+	// (An airline's own `title`, `titleAt` (a share of the length ahead of the middle) and `titleSize` (a share of
+	// the way round) put it where and as large as the real aircraft carries it; else the name, amidships.)
 	if (paint.name) {
-		const text = paint.name
-		const size = vy(0.12)
+		const text = paint.title ?? paint.name
+		const size = vy(paint.titleSize ?? 0.12)
 		g.font = `700 ${size}px "Helvetica Neue", Arial, sans-serif`
 		g.textBaseline = 'middle'
 		g.textAlign = 'center'
 		g.fillStyle = paint.text ?? paint.tail
-		const cx = ux(0.08 * L)
+		const cx = ux((paint.titleAt ?? 0.08) * L)
 		const width = Math.min(0.42 * W, g.measureText(text).width)
 		for (const side of [-1, 1]) {
 			g.save()
@@ -712,6 +715,25 @@ export function buildAircraft(type, cat, paint) {
 		}
 	}
 
+	if (!prop) {
+		// The wing in plan, which is what is seen most from above (docs/MODELS.md §6.3): thin strips a little above
+		// its top. `f` is a share of the chord back from the leading edge, `y` metres out from the centre line.
+		const top = (y, f) => [xr - sweep * (y - R) - f * chordAt(y), y, wz + dihedral * (y - R) + 0.055 * chordAt(y) * (f < 0.5 ? 1 : 2 * (1 - f)) + 0.02]
+		const span = sw - R
+		const strip = (y0, f0, y1, f1, w, colour) => {
+			const g = beam(top(y0, f0), top(y1, f1), w, 0.03)
+			parts.push([g, colour], [mirrored(g), colour])
+		}
+		// The hinge line of the flaps and spoilers, then of the aileron; the breaks between them.
+		strip(R + 0.02 * span, 0.68, R + 0.72 * span, 0.68, 0.09, COLOURS.line)
+		strip(R + 0.74 * span, 0.74, R + 0.95 * span, 0.74, 0.09, COLOURS.line)
+		for (const k of [0.36, 0.73]) strip(R + k * span, 0.68, R + k * span, 0.98, 0.09, COLOURS.line)
+		// A darker leading edge inboard, the walkway's line beside the fuselage, and two fuel caps.
+		strip(R + 0.03 * span, 0.035, R + 0.34 * span, 0.035, 0.3, COLOURS.line)
+		strip(R + 0.09 * span, 0.12, R + 0.09 * span, 0.64, 0.11, COLOURS.walk)
+		for (const k of [0.42, 0.6]) strip(R + k * span, 0.36, R + k * span + 0.3, 0.36, 0.3, COLOURS.cap)
+	}
+
 	// Wingtip devices: a blade rising from the tip, leaning out by its kind; the 737 MAX's has a second blade below.
 	const blade = (up, lean) => {
 		const tip = outer
@@ -726,7 +748,8 @@ export function buildAircraft(type, cat, paint) {
 		const up = s.tip.h ?? 0.075 * S
 		const lean = CANT[s.tip.kind] ?? 0.15
 		const blades = s.tip.kind === 'split' ? [blade(up * 0.72, lean), blade(-up * 0.28, lean)] : [blade(up, lean)]
-		for (const wl of blades) parts.push([wl, paint.tail], [mirrored(wl), paint.tail])
+		// Coloured on both faces: the airline's winglet colour where it has one, else its fin's.
+		for (const wl of blades) parts.push([wl, paint.winglet ?? paint.tail], [mirrored(wl), paint.winglet ?? paint.tail])
 	}
 
 	// Tailplane and fin. A turboprop's and a rear-engined jet's tailplane sits on top of the fin.
@@ -742,6 +765,12 @@ export function buildAircraft(type, cat, paint) {
 	const tpTip = { x: tpRoot.x - (prop ? 0.1 : 0.6) * hs, y: hs, z: tpRoot.z + (ttail ? 0 : 0.06 * hs), c: tpRoot.c * 0.42 }
 	const tp = surface([tpRoot, tpTip], 0.1)
 	parts.push([tp, COLOURS.wing], [mirrored(tp), COLOURS.wing])
+	{
+		// The elevator's hinge line, as the wing's.
+		const at = (k) => [tpRoot.x + (tpTip.x - tpRoot.x) * k - 0.68 * (tpRoot.c + (tpTip.c - tpRoot.c) * k), tpRoot.y + (tpTip.y - tpRoot.y) * k, tpRoot.z + (tpTip.z - tpRoot.z) * k + 0.035 * (tpRoot.c + (tpTip.c - tpRoot.c) * k) + 0.02]
+		const g = beam(at(0.08), at(0.94), 0.08, 0.03)
+		parts.push([g, COLOURS.line], [mirrored(g), COLOURS.line])
+	}
 
 	// Engines
 	const lights = []
@@ -759,8 +788,12 @@ export function buildAircraft(type, cat, paint) {
 		// `len` is the fan cowl, lip to fan nozzle (what the Airbus drawings measure); the core runs on behind it.
 		const fan = len
 		const end = len * (1 + CORE_SHARE)
-		const g = lathe([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [x0 - 0.12 * len, r], [x0 - 0.65 * fan, r * 0.97], [x0 - fan, r * 0.8], [x0 - fan - 0.02, r * 0.58]], y, z, 18)
+		// A painted cowl has a bare metal intake lip, its first 7 % (docs/MODELS.md §6.2); an unpainted one is all one.
+		const lipTo = x0 - 0.07 * len
+		const g = lathe([[lipTo, r * 0.99], [x0 - 0.12 * len, r], [x0 - 0.65 * fan, r * 0.97], [x0 - fan, r * 0.8], [x0 - fan - 0.02, r * 0.58]], y, z, 18)
 		parts.push([g, paint.engine ?? '#c9d0d9'])
+		// The lip is an open ring: closed, its front face would hide the fan and spinner behind it.
+		parts.push([loft([[x0 + 0.02, r * 0.86], [x0, r * 0.95], [lipTo, r * 0.99]].map(([x, q]) => ring(x, y, z, q, q, 18)), { caps: false }), paint.engine ? COLOURS.lip : '#c9d0d9'])
 		parts.push([lathe([[x0 - fan + 0.05, r * 0.58], [x0 - fan - 0.4 * (end - fan), r * 0.52], [x0 - end, r * 0.38]], y, z, 14), COLOURS.metal])
 		parts.push([lathe([[x0 - end + 0.05, r * 0.36], [x0 - end - 0.3 * r, r * 0.24], [x0 - end - 0.75 * r, 0.04]], y, z, 12), COLOURS.dark])
 		const disc = loft([ring(x0 - 0.06, y, z, r * 0.84, r * 0.84, 18), ring(x0 - 0.08, y, z, 0.01, 0.01, 18)], { caps: false })

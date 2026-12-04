@@ -38,12 +38,16 @@ export const WINGLETS = new Set(['GA5C', 'A19N', 'A20N', 'A21N', 'B738', 'B739',
 
 export const dims = (type, category) => DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
 
-/** Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly, titles), and the mark on the fin. */
+/**
+ * Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly, engine cowls, winglets, titles and
+ * where they stand), and the mark on the fin. The four that are 82 % of BLR's traffic are described from memory of
+ * their present schemes (docs/MODELS.md §6.2); no photograph was traced.
+ */
 export const AIRLINES = {
-	IGO: { iata: '6E', name: 'IndiGo', tail: '#1b2a8a', belly: '#1b2a8a', engine: '#24358f', art: 'dots' },
-	AIC: { iata: 'AI', name: 'Air India', tail: '#c8102e', body: '#fbf8f1', art: 'vista' },
-	AXB: { iata: 'IX', name: 'Air India Express', tail: '#f26b21', belly: '#12a5a0' },
-	AKJ: { iata: 'QP', name: 'Akasa Air', tail: '#ff6a13', belly: '#5b2a86', engine: '#ff6a13' },
+	IGO: { iata: '6E', name: 'IndiGo', tail: '#1b2a8a', belly: '#1b2a8a', engine: '#24358f', winglet: '#1b2a8a', art: 'dots', titleAt: 0.26, titleSize: 0.1 },
+	AIC: { iata: 'AI', name: 'Air India', tail: '#c8102e', body: '#fbf8f1', belly: '#b01028', engine: '#c8102e', winglet: '#c8102e', art: 'vista', title: 'AIR INDIA', titleAt: 0.2, titleSize: 0.15 },
+	AXB: { iata: 'IX', name: 'Air India Express', tail: '#f26b21', engine: '#f26b21', winglet: '#12a5a0', titleAt: 0.14, titleSize: 0.1 },
+	AKJ: { iata: 'QP', name: 'Akasa Air', tail: '#ff6a13', text: '#5b2a86', engine: '#ff6a13', winglet: '#ff6a13', titleAt: 0.2, titleSize: 0.12 },
 	SEJ: { iata: 'SG', name: 'SpiceJet', tail: '#d7212e', belly: '#f7b500' },
 	LLR: { iata: '9I', name: 'Alliance Air', tail: '#e2231a' },
 	SDG: { iata: 'S5', name: 'Star Air', tail: '#c0392b' },
@@ -84,7 +88,7 @@ const PLAIN = { tail: '#6f7f95', body: '#ffffff' }
 /** Paint for an aircraft, from its callsign (IGO478) or its flight number's airline code (6E). */
 export function livery(callsign, iata) {
 	const a = AIRLINES[(callsign ?? '').slice(0, 3)] ?? BY_IATA[iata] ?? PLAIN
-	return { tail: a.tail, body: a.body ?? '#ffffff', belly: a.belly ?? '#d9dde3', engine: a.engine ?? '#c9d0d9', text: a.text, art: a.art, name: a.name }
+	return { tail: a.tail, body: a.body ?? '#ffffff', belly: a.belly ?? '#d9dde3', engine: a.engine ?? '#c9d0d9', winglet: a.winglet, text: a.text, art: a.art, name: a.name, title: a.title, titleAt: a.titleAt, titleSize: a.titleSize }
 }
 /** IGO478 -> 6E478, or undefined when the airline is not known or the callsign is not a plain number. */
 export function flightNumber(callsign) {
