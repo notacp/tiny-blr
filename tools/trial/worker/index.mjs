@@ -2,7 +2,8 @@
 // and takes in one recorded poll per alarm, as the port would take in one live poll per alarm.
 // usage: node tools/trial/build.mjs, then from tools/trial/worker: npx wrangler dev, then
 //   curl 'localhost:8787/start?file=main' (main, dec4 or live), wait, curl localhost:8787/result; or, in one request,
-//   curl 'localhost:8787/run?file=live'
+//   curl 'localhost:8787/run?file=live'; the port's schedule, a take-in then one aircraft per alarm:
+//   curl 'localhost:8787/alarms?file=live'
 // Deployed, workerd's clock stands still while code runs and moves on at I/O, so each alarm's step is timed between two
 // storage reads (a local read, well under a millisecond). Under wrangler dev it moves during work too (/start checks).
 import { DurableObject } from 'cloudflare:workers'
@@ -51,6 +52,26 @@ export class Trial extends DurableObject {
 				most = Math.max(most, world.tracks.size)
 			}
 			return Response.json({ polls: lines.length, most_tracks: most, make_world_ms: wake, step_ms: stats(step), over_10ms: step.filter((x) => x > 10).length })
+		}
+		// The port's schedule (tools/trial/alarms.mjs): a take-in per poll, then one aircraft at a time, each timed.
+		if (url.pathname === '/alarms') {
+			const lines = polls[url.searchParams.get('file') ?? 'main'].split('\n').filter(Boolean)
+			const world = new World(structuredClone(airport), {}, rules)
+			world.deferred = new Set()
+			const take = []
+			const one = []
+			for (const line of lines) {
+				const p = JSON.parse(line)
+				let t0 = Date.now()
+				world.ingest(p.reports, p.now)
+				take.push(Date.now() - t0)
+				for (let k = 1; world.deferred.size + world.replanDue.size; k++) {
+					t0 = Date.now()
+					world.updateNext(p.now + k * 100)
+					one.push(Date.now() - t0)
+				}
+			}
+			return Response.json({ polls: lines.length, take_in_alarm_ms: stats(take), one_aircraft_alarm_ms: stats(one), over_10ms: take.concat(one).filter((x) => x > 10).length })
 		}
 		if (url.pathname === '/result') return Response.json({ done: this.i, of: this.lines?.length, tracks: this.world?.tracks.size, step_ms: stats(this.step ?? []), snapshot_ms: stats(this.snap ?? []) })
 		return new Response('start or result', { status: 404 })

@@ -387,16 +387,22 @@ correctness, not speed.
 30 fps and prints the figures below. The baseline on 30 Nov 2026, before which the same figures were 14.4 / 38 / 5.45
 / 349 / 475 / 1,454 / 121:
 
-| Measure | Now (4 Dec 2026, `test/faults.mjs`) | Since the separation work, 1 Dec 2026 | Before it | Before the eAIP stand rules |
-|---|---|---|---|---|
-| ground accel p99 | 1.73 m/s² | 1.92 | 1.87 | 1.88 |
-| ground yaw p99 | 10.3 °/s (max 51.1, was 899.8) | 12.5 | 13.0 | 12.8 |
-| lateral p99 | 0.86 m/s² | 1.15 | 1.17 | 1.12 |
-| one-frame speed steps | 30 | 49 | 47 | 44 |
-| pivots on the spot | 0 frames | 36 | 36 | 36 |
-| backwards frames | 0 | 362 | 370 | 518 |
-| air speed jumps | 10 (air yaw max 84.2, was 391.8) | 25 | 27 | 27 |
-| ground overlap | 0 s | 0 | about 456 | not measured |
+Since 4 Dec 2026 `tools/replay.mjs` hands the page its lines every 2.5 s, as `public/app.js` fetches them; before, it
+handed them over the moment they changed, which flattered the figures (`--instant` still does that).
+`--alarm-gap 100` runs the model as the Cloudflare port does (`docs/HOSTING.md` §4.1).
+
+| Measure | Now (4 Dec 2026, page fetch every 2.5 s) | 4 Dec, `--instant` | Since the separation work, 1 Dec 2026 | Before it | Before the eAIP stand rules |
+|---|---|---|---|---|---|
+| ground accel p99 | 1.68 m/s² | 1.68 | 1.92 | 1.87 | 1.88 |
+| ground yaw p99 | 10.6 °/s (max 51.1) | 10.6 | 12.5 | 13.0 | 12.8 |
+| lateral p99 | 0.90 m/s² | 0.90 | 1.15 | 1.17 | 1.12 |
+| one-frame speed steps | 38 | 32 | 49 | 47 | 44 |
+| pivots on the spot | 0 frames | 0 | 36 | 36 | 36 |
+| backwards frames | 0 | 0 | 362 | 370 | 518 |
+| air speed jumps | 23 (air yaw max 115.2) | 10 (84.2) | 25 | 27 | 27 |
+| ground overlap | 0 s | 0 | 0 | about 456 | not measured |
+
+On the 4 Dec stretch (`--polls tools/fixtures/igo384l.ndjson`), backwards frames and pivots are 0 (`test/replay-figures.mjs`).
 
 Seconds over 25 kt on the ground rose from 204 to 266 on 4 Dec: a landing heard only well down 09R (VT-NCH) now
 lands ahead of where it was heard and taxis on along the runway, at its 15 m/s, to an exit that does not turn back.

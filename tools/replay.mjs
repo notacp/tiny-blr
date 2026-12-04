@@ -1,8 +1,12 @@
 // Replays recorded position reports through the model and the page's motion code at 30 frames a second, and measures
 // how each aircraft is drawn moving: speed changes, turn rates, sideways push, frames rolling backwards, jumps, and how
 // long aircraft on the ground are drawn overlapping each other (parked ones included).
-// usage: node tools/replay.mjs [--worst] [--dump out.json] [--no-separate] [--polls file.ndjson]
+// usage: node tools/replay.mjs [--worst] [--dump out.json] [--no-separate] [--polls file.ndjson] [--alarm-gap ms] [--instant]
 // --polls replays another recording than tools/fixtures/positions.ndjson (e.g. tools/fixtures/igo384l.ndjson).
+// --alarm-gap ms: as the Cloudflare port runs the model (docs/HOSTING.md §4): each poll only taken in, then one aircraft
+// brought up to date per alarm, this many ms apart (World.updateNext), and the page fetching the lines every 2.5 s.
+// The page is taken to fetch the lines every 2.5 s, as public/app.js does (HANDOFF.md §7.2's figures are so).
+// --instant hands them over the moment they change instead, as this tool did before 4 Dec 2026.
 // --worst lists the moments with the most faults (aircraft, kind, 20 s window); compare totals before and after a change.
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -25,6 +29,10 @@ if (process.env.XPLANE === '1') {
 	console.error('X-Plane layout:', JSON.stringify(applyXplane(airport, readXplane())))
 }
 const world = new World(airport, {}, VOBL_STAND_RULES)
+const gapAt = rest.indexOf('--alarm-gap')
+const ALARM_GAP = gapAt >= 0 ? Number(rest[gapAt + 1]) : 0
+const PAGE_POLL = rest.includes('--instant') && !ALARM_GAP ? 0 : 2500
+if (ALARM_GAP) world.deferred = new Set()
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const FPS = 30, DT = 1 / FPS, DELAY = 12
 const movers = new Map()
@@ -33,6 +41,15 @@ let data
 const phaseAt = (ac, t) => { let n; for (const [at, name] of ac.phases ?? []) if (at <= t) n = name; return n ?? '?' }
 let pi = 0
 let now = polls[0].now
+let nextAlarm = now
+let nextPage = now
+/** What the page is sent at `t`: each aircraft's line, as it stands then. */
+const fetchLines = (t) => {
+	data = world.snapshot(t)
+	const seen = new Set()
+	for (const ac of data.aircraft) { seen.add(ac.id); const had = movers.get(ac.id); if (had) had.ac = ac; else movers.set(ac.id, { ac, mover: makeMover() }) }
+	for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
+}
 const stepMs = 1000 * DT
 /** Overlaps are looked for every this many frames; each found counts that long. */
 const OVERLAP_EVERY = 6
@@ -44,13 +61,17 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	while (pi < polls.length && polls[pi].now <= now) {
 		const p = polls[pi++]
 		world.ingest(p.reports, p.now)
-		data = world.snapshot(p.now)
-		const seen = new Set()
-		for (const ac of data.aircraft) { seen.add(ac.id); const had = movers.get(ac.id); if (had) had.ac = ac; else movers.set(ac.id, { ac, mover: makeMover() }) }
-		for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
+		if (!PAGE_POLL) fetchLines(p.now)
+	}
+	if (ALARM_GAP) for (; nextAlarm <= now; nextAlarm += ALARM_GAP) if (world.deferred.size + world.replanDue.size) world.updateNext(nextAlarm)
+	if (PAGE_POLL) {
+		if (now >= nextPage) {
+			fetchLines(now)
+			nextPage += PAGE_POLL
+		}
 	}
 	const next = polls[pi]?.now
-	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; continue } // the recording paused here
+	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; nextAlarm = nextPage = now; continue } // the recording paused here
 	if (next === undefined && now > polls.at(-1).now + 6000) break
 	const t = now / 1000 - DELAY
 	const ground = []

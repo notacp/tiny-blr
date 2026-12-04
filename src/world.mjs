@@ -164,6 +164,12 @@ export class World {
 		this.rwUse = {}
 		this.metar = undefined
 		this.events = []
+		/**
+		 * Tracks still to be brought up to date, and then re-planned, when the host does them one at a time
+		 * (updateNext): set `deferred` to a Set. Unset, each poll does them all at once.
+		 */
+		this.deferred = undefined
+		this.replanDue = new Set()
 		/** callsign -> where it flies (see feeds.route), or null when that is not known. */
 		this.routes = new Map()
 		/** Who each transponder belongs to, by its address (VRS standing data, looked up by the server). */
@@ -741,7 +747,14 @@ export class World {
 			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg ?? who?.reg, type: r.type ?? tr.type ?? who?.type, cat: r.cat ?? tr.cat, src: r.src })
 			this.addFix(tr, { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }, now)
 		}
-		for (const tr of [...this.tracks.values()]) if (!tr.synthetic) this.update(tr, now)
+		for (const tr of [...this.tracks.values()]) {
+			if (tr.synthetic) continue
+			if (this.deferred) this.deferred.add(tr)
+			else this.update(tr, now)
+		}
+		// One at a time, these come once all are up to date (updateNext): pruned before its news is taken in, an aircraft
+		// whose line was running out would be dropped.
+		if (this.deferred) return
 		this.synthesise(now)
 		this.prune(now)
 	}
@@ -947,12 +960,49 @@ export class World {
 		// has been quiet changes what it is taken to be doing. In the air only something new changes it, and so too once it
 		// has been heard on the runway and is taking off.
 		if (tr.dirty || (last.ground && tr.plan.info.go === undefined && now - (tr.plannedAt ?? 0) > 30_000)) {
-			tr.plan = this.plan(tr, now)
-			tr.plannedAt = now
-			tr.dirty = false
-			tr.v++
-			this.splice(tr, now)
+			// One at a time (updateNext): the new plan in a turn of its own.
+			if (this.deferred) this.replanDue.add(tr)
+			else this.replan(tr, now)
 		}
+	}
+
+	/** Works out what `tr` will do from its last report on, and re-lays the line it is drawn along. */
+	replan(tr, now) {
+		tr.plan = this.plan(tr, now)
+		tr.plannedAt = now
+		tr.dirty = false
+		tr.v++
+		this.splice(tr, now)
+	}
+
+	/**
+	 * For a host that must keep each turn short (a Durable Object's alarm, worker/): with `deferred` set to a Set,
+	 * ingest() only takes the reports in and notes each aircraft, and each call of this does one piece for one of
+	 * them, at `now`: a new plan for one that is due one, else the rest of bringing one up to date (update(): its role,
+	 * its stand, whether a new plan is due), the longest waiting first. Returns how many pieces are still waiting.
+	 * What is drawn is never changed by the wait: a line is cut a few seconds ahead of what the page is drawing,
+	 * whenever the new plan comes.
+	 */
+	updateNext(now) {
+		const live = (tr) => this.tracks.get(tr.hex) === tr
+		for (const tr of this.replanDue) {
+			this.replanDue.delete(tr)
+			if (!live(tr)) continue
+			this.replan(tr, now)
+			return this.deferred.size + this.replanDue.size
+		}
+		for (const tr of this.deferred) {
+			this.deferred.delete(tr)
+			if (!live(tr)) continue
+			this.update(tr, now)
+			break
+		}
+		const left = this.deferred.size + this.replanDue.size
+		if (!left) {
+			this.synthesise(now)
+			this.prune(now)
+		}
+		return left
 	}
 
 	/**
@@ -1237,7 +1287,8 @@ export class World {
 		const go = Math.max(ready + 20_000, (atot ?? ready + 60_000) - 40_000)
 		out.info.go = go
 		const [run, lift] = takeoff(end.pos, unit(end.hdg), go)
-		out.pts.push([go, end.pos[0], end.pos[1], 0], ...run)
+		// Waiting lined up, it faces down the runway (stated, so that the page need not guess before it rolls).
+		out.pts.push([go, end.pos[0], end.pos[1], 0, end.hdg], ...run)
 		out.phases.push([ready, 'lined up'], [go, 'take-off'], [lift, 'climb'])
 		out.info.rw = end.id
 	}
@@ -1336,15 +1387,17 @@ export class World {
 	 */
 	connector(here, dir, target, speed = 0) {
 		const straight = dist(here, target)
-		// Rolling, and turning off its way by more than about 20 degrees where it starts: it leads off along the way it is
-		// going, so that the corner is rounded like any other (drive) instead of kinking where the line is cut.
+		// Turning off its way by more than about 20 degrees where it starts: it leads off along the way it faces, so that
+		// the corner is rounded like any other (drive) instead of kinking where the line is cut, or, standing, turning on
+		// the spot.
 		const lead = (pts) => {
 			const k = pts.findIndex((q) => dist(q, here) > 24)
-			if (!dir || speed < 2 || k < 0) return pts
+			if (!dir || k < 0) return pts
 			const d = dot([(pts[k][0] - here[0]) / dist(pts[k], here), (pts[k][1] - here[1]) / dist(pts[k], here)], dir)
 			return d > 0.94 || d < -0.2 ? pts : [here, [here[0] + dir[0] * 8, here[1] + dir[1] * 8], ...pts.slice(k)]
 		}
-		const direct = { pts: lead(this.turnFirst([here, target], dir)), len: straight }
+		// (Before turnFirst: the arc it lays to turn round is not to be cut.)
+		const direct = { pts: this.turnFirst(lead([here, target]), dir), len: straight }
 		if (straight < 30) return direct
 		const a = this.nodeFor(here, dir)
 		const b = this.g.nearest(target, 90)
@@ -1352,16 +1405,35 @@ export class World {
 		if (!r || r.len > 3 * straight + 250) return { pts: direct.pts, len: length(direct.pts) }
 		const mid = this.g.points(r.path)
 		// Neither end should double back to pick up a node it has already passed.
-		while (mid.length > 1 && dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0) mid.shift()
+		// (Nor one a few metres from the next, whose corner could not be rounded.)
+		while (mid.length > 1 && (dist(mid[0], mid[1]) < 3 || dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0)) mid.shift()
+		this.noHairpin(here, mid)
 		while (mid.length > 1 && dot([target[0] - mid.at(-1)[0], target[1] - mid.at(-1)[1]], [mid.at(-1)[0] - mid.at(-2)[0], mid.at(-1)[1] - mid.at(-2)[1]]) < 0) mid.pop()
-		const pts = lead(this.turnFirst(fillet(thin([here, ...mid, target]), 30), dir))
+		const pts = this.turnFirst(lead(fillet(thin([here, ...mid, target]), 30)), dir)
 		return { pts, len: length(pts) }
+	}
+
+	/**
+	 * A route from `p` that runs on a little and doubles back (a junction used to turn round, shortest by the graph,
+	 * a hairpin no aircraft taxis) starts after it instead: the aircraft turns round on its own circle (turnFirst).
+	 * Changes `mid`, the route's places.
+	 */
+	noHairpin(p, mid) {
+		for (let i = 1; i < mid.length - 1 && dist(p, mid[i]) < 40; i++) {
+			const u = [mid[i][0] - mid[i - 1][0], mid[i][1] - mid[i - 1][1]]
+			const w = [mid[i + 1][0] - mid[i][0], mid[i + 1][1] - mid[i][1]]
+			if (dot(u, w) < -0.5 * Math.hypot(...u) * Math.hypot(...w)) {
+				mid.splice(0, i + 1)
+				return
+			}
+		}
 	}
 
 	/** The way from `p`, facing `dir`, along route nodes `nodes`: without nodes it has already passed, turning first if need be. */
 	taxiFrom(p, dir, nodes) {
 		const mid = this.g.points(nodes)
-		while (mid.length > 1 && dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - p[0], mid[0][1] - p[1]]) < 0) mid.shift()
+		while (mid.length > 1 && (dist(mid[0], mid[1]) < 3 || dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - p[0], mid[0][1] - p[1]]) < 0)) mid.shift()
+		this.noHairpin(p, mid)
 		return this.turnFirst([p, ...mid], dir)
 	}
 
@@ -1471,6 +1543,9 @@ export class World {
 					}
 				}
 		}
+		// Standing longer than that, or than its line's past is kept: the way it last faced, remembered.
+		here.dir ??= tr.facing
+		if (here.dir) tr.facing = here.dir
 		let J
 		let bridge = []
 		// Behind where it is drawn, close by, along the way it faces: the truth there is not to be reached by turning back.
@@ -1513,7 +1588,7 @@ export class World {
 					return this.splice(tr, now)
 				}
 			}
-		} else if (dist(T(Math.max(begins, F)).p, hp) < 15 && begins <= F + 2000 && !(behind(T(F)) && T(F).v < 0.5)) {
+		} else if (dist(T(Math.max(begins, F)).p, hp) < 15 && begins <= F + 2000 && !(behind(T(F)) && T(F).v < 0.5) && Math.hypot(here.vel[0] - T(F).vel[0], here.vel[1] - T(F).vel[1]) < 1.5) {
 			// A few metres out: the truth is eased across to where it is drawn over the next half minute, instead of the
 			// aircraft shuffling over to the truth.
 			const off = [hp[0] - T(F).p[0], hp[1] - T(F).p[1]]
@@ -1547,7 +1622,14 @@ export class World {
 					break
 				}
 			}
-			if (ahead !== undefined && ahead - F < 2500) J = Math.max(ahead, F + 800)
+			// One curve, from the speed it has to the truth's, runs past where it ends and comes back unless it covers more
+			// than a third of the way at that speed (a cubic, ending at rest): too close for that, it stops ahead instead.
+			const overshoots = (to, ms) => here.v > 1.5 && (here.v * ms) / 1000 > 3 * Math.max(dist(hp, to), 0.1)
+			// (Still coming up from behind, the truth is waited for along its road, below, not met at once.)
+			if (ahead !== undefined && ahead - F < 2500 && !behind(T(Math.max(begins, F)))) {
+				J = Math.max(ahead, F + 800)
+				if (overshoots(T(J).p, J - F) && T(J).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
+			}
 			else if (ahead !== undefined) {
 				// The moment it passes closest, to within a quarter of a second.
 				let closest = Infinity
@@ -1570,6 +1652,7 @@ export class World {
 				const len = length(road)
 				if (len < 3 && behind(T(ahead))) return this.wait(tr, kept, here, F, said)
 				if (len < 3) J = F + clamp((dist(hp, T(ahead).p) / 3) * 1000, 1500, 8000)
+				else if (overshoots(road.at(-1), meet - F) && here.v * ((meet - F) / 1000) > 3 * len && T(meet).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
 				else {
 					bridge = ease(road, F, meet, here.v, T(meet).v).slice(0, -1)
 					J = meet
@@ -1633,17 +1716,26 @@ export class World {
 		said(J, going ? going.phases : [])
 	}
 
+
 	/**
-	 * Ends the line of `tr` at `kept` (cut at `F`, where it is drawn `here`), bringing it gently to rest straight ahead,
-	 * doing what the truth is then doing (`said`, in splice).
+	 * Ends the line of `tr` at `kept` (cut at `F`, where it is drawn `here`), bringing it to rest straight ahead, slowing
+	 * at `brake` m/s² (gently by default), doing what the truth is then doing (`said`, in splice).
 	 */
-	wait(tr, kept, here, F, said) {
+	wait(tr, kept, here, F, said, brake = 0.6) {
 		said(F)
 		tr.phases = tr.phases.filter((ph) => ph[0] <= F)
+		// Come to rest, it faces the way the truth reports, when it stands and reports one (plan()).
+		const h = tr.plan.pts.length ? undefined : tr.plan.start[4]
+		const rest = (t, p) => (h === undefined ? [t, ...p, 0, 0, 0, 0] : [t, ...p, 0, 0, 0, 0, h])
 		tr.line = kept
-		if (here.v < 0.3 || !here.dir) return
-		const s = (here.v * here.v) / (2 * 0.6)
-		tr.line = [...kept, ...lay([[F, ...here.p], [F + ((2 * s) / here.v) * 1000, here.p[0] + here.dir[0] * s, here.p[1] + here.dir[1] * s, 0]], here.vel).slice(1)]
+		if (here.v < 0.3 || !here.dir) {
+			if (h !== undefined) tr.line = [...kept, rest(F + 1000, here.p.slice(0, 2))]
+			return
+		}
+		const s = (here.v * here.v) / (2 * brake)
+		const stop = [here.p[0] + here.dir[0] * s, here.p[1] + here.dir[1] * s]
+		const t1 = F + ((2 * s) / here.v) * 1000
+		tr.line = [...kept, ...lay([[F, ...here.p], [t1, ...stop, 0]], here.vel).slice(1), ...(h === undefined ? [] : [rest(t1 + 1000, stop)])]
 	}
 
 	/**
@@ -1680,12 +1772,13 @@ export class World {
 				const s = (v0 * v0) / 1.6
 				p0 = [hp[0] + u[0] * s, hp[1] + u[1] * s]
 				t0 = F + ((2 * s) / v0) * 1000
-				pre.push([t0, ...p0, 0])
+				pre.push([t0, ...p0, 0, end.hdg])
 				v0 = 0
 			}
 			const go = Math.max(t0, due)
 			if (go > t0 + 500) {
-				pre.push([go, ...p0, 0])
+				if (!pre.length) pre.push([t0, ...p0, 0, end.hdg])
+				pre.push([go, ...p0, 0, end.hdg])
 				v0 = 0
 			}
 			const [run, lift] = takeoff(p0, u, go, v0)
@@ -1699,7 +1792,7 @@ export class World {
 		// Never before the truth goes: heard lining up, it is given its moment on the runway (depart).
 		const go = Math.max(ready + 3000, tr.plan.info.go ?? 0)
 		const [run, lift] = takeoff(lineUp.at(-1), u, go)
-		return { pts: [...taxi, [go, ...lineUp.at(-1), 0], ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, 'taxi-out'], [ready, 'lined up'], [go, 'take-off'], [lift, 'climb']] }
+		return { pts: [...taxi.slice(0, -1), [ready, ...lineUp.at(-1), 0, end.hdg], [go, ...lineUp.at(-1), 0, end.hdg], ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, 'taxi-out'], [ready, 'lined up'], [go, 'take-off'], [lift, 'climb']] }
 	}
 
 	prune(now) {

@@ -72,6 +72,68 @@ keep passing in Node.
 - **Secrets:** `ADSB_LOL_KEY` as a Worker secret. `FAL_KEY` is never deployed. `AIRPORT_FEED` stays off.
 - **`npm start` still runs the Node server** for local work; both use the same `src/`.
 
+### 4.1 The plan for `worker/` (proposed 4 Dec 2026, not built yet)
+
+Done so far, in `src/`, with every test and replay figure unchanged:
+- **`World.deferred`.** A host that sets it to a Set gets a poll that only takes the reports in. Then each
+  `World.updateNext(now)` does one piece for one aircraft:
+  - its new plan, when one is due; or
+  - the rest of bringing it up to date (role, stand, whether a new plan is due).
+- **After the last piece**, `synthesise` and `prune` run, as they did after the updates.
+- **`npm start` and the tests** leave `deferred` unset and do all at once, as before.
+- CPU per alarm is in §7.5.
+
+What `worker/` would be:
+
+1. **`worker/wrangler.toml`.**
+   - One Worker, and one SQLite-backed Durable Object class, `Field`.
+   - An assets binding for what `tools/deploy/assets.mjs` lists.
+   - `compatibility_flags = ["nodejs_compat"]`, and the secret `ADSB_LOL_KEY`. No `FAL_KEY`; `AIRPORT_FEED` off.
+   - `UA_CONTACT` as a plain variable, set by the owner.
+2. **`worker/index.mjs`, the Worker.**
+   - `/api/live` asks the object, and keeps its answer in the edge cache for 2 s: one answer for every viewer.
+   - `/api/health` gives counts only. Everything else is a static asset.
+   - It writes nothing, and its errors carry no paths.
+3. **`worker/field.mjs`, the object.**
+   - **The map:** the built map (`data/airport.json` with the X-Plane layout and calibrated stands, by
+     `tools/deploy/map.mjs`, from `tools/trial/build.mjs`) is imported as a JSON module. The `World` is made from it
+     as the object wakes: 1 ms (§7.2).
+   - **Taking in a poll (one alarm):** `positions` every 6 s while someone has asked within `IDLE_MS`, then
+     `ingest`.
+   - **Pieces:** one `updateNext` per alarm, every 100 ms while pieces wait; at most 34 waited, and they were done
+     within 2.3 s, inside the 6 s.
+   - **I/O-bound jobs in the alarms between pieces:** route and aircraft look-ups, the weather every 10 min, the
+     nowcast every 15 min. One fetch an alarm; they cost little CPU.
+   - **Storage replaces `data/*.json`:** `world.dump()` every 15 s, and restored on waking. Also the routes and
+     aircraft found, `learned`, the stand fixes, and adsb.lol's daily count.
+   - **Resting:** the alarms stop `IDLE_MS` after the last `/api/live` and start again with the next.
+4. **Node-only code to move out of the way.** The trial only got round these with a stand-in for `import.meta.url`.
+   - **`src/world.mjs`** reads `authored/vobl-stands.json` with `readFileSync` as it loads. Move that read to a small
+     Node-only module that `server.mjs` and the tests import. The worker imports the JSON and passes the rules in,
+     as `World` already allows.
+   - **`src/config.mjs`** finds `.env` from `import.meta.url`. Keep the addresses and constants there, and move the
+     reading of `.env` and the paths (`ROOT`, `DATA`, `PUBLIC`) to the Node side. In the worker, the key and
+     `UA_CONTACT` come from the environment's bindings.
+   - **`src/live.mjs`** uses `node:crypto` (md5 marks for each line) and `node:zlib` (gzip). In the worker,
+     Cloudflare compresses, and the marks would be a small hash in plain JavaScript, shared with Node, so `slim`
+     works in both.
+5. **`tools/deploy/assets.mjs`.** It lists what ships, as §4 says: the page, `public/models`, the ground the page
+   uses, `public/tiles-styled/{0..5}` and its manifest, and `public/tiles` where a styled tile is missing. It
+   reports the files and MB. Not `painted/`, `rejected/`, `meta/` or the `.txt` lists. Tiles get long cache headers,
+   with the bake's version in the path.
+6. **Tests.**
+   - The Node tests stay as they are.
+   - `tools/replay.mjs --alarm-gap 100` measures the motion as the object runs the model, against
+     `--page-poll` (§7.5).
+   - A short check under `wrangler dev`: `/api/live` answers, and the alarms run.
+
+**Two questions before building it:**
+- **The motion cost of one piece per alarm (§7.5).** It is small but real, and should be understood first.
+- **The feeds.** On Cloudflare, adsb.fi does not answer (§7.1), so positions would come from adsb.lol alone. Its
+  1,000 asks a day are spread over 8 h of viewing (`ADSB_LOL_HOURS`): about every 10 s while the field is busy, and
+  every 86 s while it is still. Today adsb.fi fills in every 6 s. Until adsb.fi lets Workers through (§7.3), the
+  page on Cloudflare would update less often than the page today.
+
 ## 5. The fallback, if the free plan does not fit
 
 Keep the Node server exactly as it is on a machine that stays on (the owner's, or a free virtual machine), reached
@@ -307,3 +369,86 @@ secret with it.
 | adsb.fi | still 403, its Cloudflare block (§7.3) |
 
 With its key, adsb.lol answers a Worker at the server's own pace.
+
+### 7.5 One piece per alarm: CPU per alarm, and what it does to the motion (4 Dec 2026)
+
+**CPU.**
+- **Node** (`tools/trial/alarms.mjs`): a take-in alarm, then one piece per alarm, 100 ms apart. Main-thread time.
+- **workerd** (`tools/trial/worker/`, `/alarms`): the same schedule, run in one request to the object. Its clock
+  reads whole ms. It was run twice.
+
+| ms per alarm | standard fixture | 4 Dec stretch | 4 Dec recording |
+|---|---|---|---|
+| Node, take-in: median / p99 / worst | 0.02 / 0.48 / 1.0 | 0.01 / 0.08 / 0.08 | 0.01 / 0.12 / 0.38 |
+| Node, one piece: median / p99 / worst | 0.1 / 2.1 / 5.4 | 0.03 / 2.2 / 2.6 | 0.09 / 1.7 / 5.1 |
+| workerd, take-in: worst | 1 | 1 | 1 |
+| workerd, one piece: p99 / worst, run 1 | 2 / 11 | 2 / 3 | 2 / 12 |
+| workerd, one piece: p99 / worst, run 2 | 2 / 8 | 2 / 2 | 2 / 10 |
+| alarms over 10 ms (workerd, run 1 / run 2) | 1 / 0 of 1,877 | 0 / 0 of 339 | 1 / 0 of 17,365 |
+
+- **The workerd outliers.** Node's worst piece is 5.4 ms on the main thread. The 11 and 12 ms seen once each in
+  workerd, but not in the second run, are most likely garbage collection landing on that alarm. Process CPU in Node,
+  which counts the collector's threads, shows the same: at worst 15 ms, in 1 to 3 alarms of thousands.
+- **The queue.** At most 34 pieces waited after one poll. With 100 ms between alarms the last was done 2.3 s after
+  the poll, within the 6 s to the next. At 250 ms apart it no longer keeps up.
+- **What one piece was:** the take-in only takes the fixes. Bringing an aircraft up to date and planning it anew are
+  two pieces, in turns of their own. One alarm doing both reached 11 to 13 ms in workerd.
+
+**Motion** (`tools/replay.mjs`). Lines reach the page every 2.5 s, as `public/app.js` fetches them. The plain replay
+hands them over the moment they change, which flatters every figure, so `--page-poll` is the fair baseline.
+
+| standard fixture | `--page-poll` | `--alarm-gap 50` | `--alarm-gap 100` | `--alarm-gap 150` |
+|---|---|---|---|---|
+| ground accel p99 | 1.73 | 1.69 | 1.69 | 1.69 |
+| lateral p99 | 0.86 | 0.90 | 0.96 | 0.91 |
+| one-frame speed steps | 38 | 22 | 32 | 33 |
+| backwards frames | 0 | 69 | 0 | 17 |
+| seconds backing off | 0 | 0 | 7 | 30 |
+| air speed jumps | 23 | 24 | 20 | 17 |
+| air accel p99 | 15.8 | 16.8 | 19.6 | 21.4 |
+| 4 Dec stretch: backwards frames | 146 | 204 | 220 | 295 |
+
+- **The page's fetch interval matters most.** Fetching every 2.5 s, against the plain replay, already moves the air
+  figures a lot: speed jumps 10 to 23, air yaw max 84 to 115. That is true of the page as it is today, not of the
+  port.
+- **The alarms on top** add a little, unevenly: some backwards frames on the ground and higher air accel p99. They
+  are not proportional to the gap, which suggests order effects, not delay. With all done at once, each aircraft's
+  plan sees every other's new one; one at a time, some see the last poll's.
+- **To understand before porting:** plan the aircraft in the same order as before, the ones nearer the runway first.
+
+### 7.6 Rolling back and pivots, page fetch and alarms (4 Dec 2026)
+
+`tools/replay.mjs` now hands the page its lines every 2.5 s, as `public/app.js` fetches them (`HANDOFF.md` §7.2).
+`--alarm-gap 100` runs the model as the port would.
+
+| backwards frames / pivots | standard fixture | X-Plane layout | 4 Dec stretch |
+|---|---|---|---|
+| page fetch, before | 0 / 0 | 0 / 0 | 146 / 6 |
+| page fetch, now | 0 / 0 | 0 / 0 | **0 / 0** |
+| one piece per alarm, before | 0 to 69 / 0 | 4 / 0 | 200 to 295 / 6 |
+| one piece per alarm, now | **0 / 0** | **0 / 0** | 72 / **0** |
+
+**Causes found and fixed in `src/world.mjs`** (tests in `test/igo384l.mjs` §6 and `test/replay-figures.mjs`):
+- **A curve onto a truth too close to stop at.** From the speed it had, the line ran past and came back: VT-IIH,
+  VT-BWL, T7-VIR. Easing across is now done only at a like speed. A join that would overshoot (covering more than
+  three times the gap at its speed, for a cubic that ends at rest) stops ahead instead, braking at 1.2 m/s².
+- **A truth still coming up from behind was met at once** (VT-IIH, with the alarms). It is now waited for along its
+  road.
+- **After standing 2 min, an aircraft no longer knew which way it faced** (IGO384L). Without that it could not tell
+  that its truth was behind it, and drove back to it. The way it last faced is now kept on the track.
+- **A route turning round through a junction** (VT-BWW): shortest by the graph, a hairpin by any aircraft. A route
+  that doubles back within its first 40 m now starts after the turn, and the aircraft turns round on its own circle.
+  Nodes under 3 m apart at the start are dropped too.
+- **A lined-up aircraft facing nowhere until it rolled** (VT-IBK). The page looks only 8 s ahead for a heading. The
+  wait on the runway now states the runway's heading.
+- **The lead-off added on 4 Dec (VT-IBW)** was applied after `turnFirst`, and so cut the arc it lays to turn round.
+  It now comes first, and applies at any speed.
+- **The rest point that states a reported heading** had the heading in the vertical-speed slot.
+
+**Still open:** one event with the alarms on the 4 Dec stretch. VT-IIH, at 54.7 s on its line, glides back about
+20 to 40 m in under a second. That speed suggests the page being sent a line that has changed under what it has
+drawn, not a line that rolls back. It was not found in time. `test/replay-figures.mjs` holds it at no more than 72
+frames.
+
+**Tried and dropped:** taking the truth to have been moving before its first report, back along its first velocity.
+It halved the alarm case but made the page-fetch case worse (0 to 37).

@@ -119,4 +119,67 @@ for (const [name, s] of [['DWC053', dwc], ['IGO384L', igo]]) {
 		assert.ok(!['lined up', 'take-off', 'climb'].includes(q.phase), `AXB23V "${q.phase}" at ${q.t.toFixed(1)} s`)
 	}
 }
+// 6. Both as `npm start` runs the model and as the Cloudflare port does (one piece per alarm, World.updateNext), with
+// the page fetching the lines every 2.5 s as public/app.js does: what was drawn is never changed, VT-BWW is not turned
+// round on a hairpin through a junction, and VT-IBK, first heard lined up, faces down the runway while it waits. The
+// replay's own counts of frames rolling backwards and pivots are held in test/replay-figures.mjs.
+const smooth = (name, s) => {
+	for (let i = 0; i < s.length; i++) {
+		const q = s[i]
+		// VT-BWW, turned round by a route through a junction, turned 87° in 5 m: no tighter than 15° a metre now.
+		const b = s[i - 4]
+		if (name.startsWith('VTBWW') && b && q.t - b.t < 1.1 && q.v > 0.5 && b.v > 0.5 && q.p[2] < 1) {
+			const d = Math.hypot(q.p[0] - b.p[0], q.p[1] - b.p[1])
+			if (d > 0.5) assert.ok(Math.abs(angDiff(deg(q.dir), deg(b.dir))) / d < 15, `${name} turns ${angDiff(deg(q.dir), deg(b.dir)).toFixed(0)}° in ${d.toFixed(1)} m at ${q.t.toFixed(2)} s`)
+		}
+	}
+}
+// A lined-up aircraft states the way it faces while it waits (VT-IBK, first heard lined up on 09L).
+{
+	const s = drawn.get('VTIBK').filter((q) => q.phase === 'lined up' && q.v < 0.3)
+	assert.ok(s.length && s.every((q) => q.h !== undefined && Math.abs(angDiff(q.h, 90.5)) < 5), 'VT-IBK waits lined up facing 090')
+}
+const play = (alarms) => {
+	const w = new World(airport, {}, VOBL_STAND_RULES)
+	if (alarms) w.deferred = new Set()
+	const out = new Map()
+	const had = new Map()
+	let page = polls[0].now
+	let lines = []
+	const sample = (from, to) => {
+		for (const ac of lines) {
+			let s = out.get(ac.id)
+			if (!s) out.set(ac.id, (s = []))
+			for (let t = from; t < to; t += 250) {
+				const q = at(ac.path, t / 1000, 1)
+				if (q.p[2] < 0.5) s.push({ t: (t - T0) / 1000, p: q.p, v: q.v, dir: q.dir })
+			}
+		}
+	}
+	for (let i = 0; i < polls.length; i++) {
+		const { now, reports } = polls[i]
+		w.ingest(reports, now)
+		const end = polls[i + 1]?.now ?? now + 6000
+		for (let a = now; a < end; a += 100) {
+			if (alarms && w.deferred.size + w.replanDue.size) w.updateNext(a)
+			if (a < page) continue
+			lines = w.snapshot(a).aircraft
+			// What the page has drawn is not changed by what it is sent next.
+			for (const ac of lines) {
+				const before = had.get(ac.id)
+				const afresh = [0, 25].some((s) => Math.abs(ac.path[0][0] - (ac.heard / 1000 - s)) < 0.02)
+				if (before && !afresh) for (let t = Math.max(before.from, ac.path[0][0]); t <= (a - DELAY_MS) / 1000; t += 0.25) {
+					const x = at(before.path, t, 1).p
+					const y = at(ac.path, t, 1).p
+					if (x[2] < 1) assert.ok(Math.hypot(x[0] - y[0], x[1] - y[1]) < 0.2, `${ac.id}${alarms ? ' (alarms)' : ''}: what was drawn at ${(t - T0 / 1000).toFixed(1)} s was changed`)
+				}
+				had.set(ac.id, { path: ac.path, from: (a - DELAY_MS) / 1000 })
+			}
+			sample(a - DELAY_MS, a + 2500 - DELAY_MS)
+			page = a + 2500
+		}
+	}
+	return out
+}
+for (const alarms of [false, true]) for (const [id, s] of play(alarms)) smooth(`${id}${alarms ? ' (alarms)' : ''}`, s)
 console.log('ok')
