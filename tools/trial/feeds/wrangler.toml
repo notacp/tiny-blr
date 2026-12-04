@@ -1,0 +1,10 @@
+# The Cloudflare trial, part 3 (docs/HOSTING.md §3.3). Deploy only with the owner's yes: npx wrangler deploy
+name = "tiny-blr-feed-check"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+# src/config.mjs finds files from import.meta.url, which workerd does not give: a stand-in, so that it loads.
+[define]
+"import.meta.url" = "'file:///trial/src/module.mjs'"

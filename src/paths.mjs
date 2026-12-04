@@ -91,6 +91,26 @@ export function pointAt(pts, d) {
 }
 
 /**
+ * pointAt() for distances that only grow, in one walk along `pts` instead of one from its start each time: returns
+ * (d) => the point `d` metres along.
+ */
+export function walk(pts) {
+	let i = 1
+	let base = 0
+	return (d) => {
+		if (pts.length < 2) return pts.at(-1)
+		let l = dist(pts[i - 1], pts[i])
+		while (i < pts.length - 1 && d - base > l) {
+			base += l
+			i++
+			l = dist(pts[i - 1], pts[i])
+		}
+		const k = l > 0 ? clamp((d - base) / l, 0, 1) : 0
+		return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k]
+	}
+}
+
+/**
  * A taxi along `pts` as timed points, leaving at `t0` going `v0` m/s. Corners are rounded; the aircraft is never faster
  * than `cap(point)` nor than a bend allows, gathers and sheds speed gently, crawls over its last `creep` metres, and
  * ends at `v1` m/s.

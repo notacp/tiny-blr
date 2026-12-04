@@ -1,0 +1,18 @@
+# The Cloudflare trial (docs/HOSTING.md §3.1-2), local only: `npx wrangler dev`. Not for deploying.
+name = "tiny-blr-trial"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[durable_objects.bindings]]
+name = "TRIAL"
+class_name = "Trial"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Trial"]
+
+# src/config.mjs and src/world.mjs find files from import.meta.url, which workerd does not give: a stand-in, so they
+# load (finding no .env and no stand rules there; the rules are passed in, index.mjs). The port does this properly.
+[define]
+"import.meta.url" = "'file:///trial/src/module.mjs'"

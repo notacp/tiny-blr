@@ -11,7 +11,7 @@
 // is drawn never jumps, never slides over the grass and never runs backwards.
 import { makeGraph, RUNWAY } from './graph.mjs'
 import { aboveField } from './feeds.mjs'
-import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at, pointAt } from './paths.mjs'
+import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at, pointAt, walk } from './paths.mjs'
 import { dist, unit, bearing, angDiff, clamp } from '../public/shared/geo.js'
 import { flightNumber, dims } from '../public/shared/types.js'
 import { footprint, overlap } from '../public/shared/footprint.js'
@@ -342,7 +342,10 @@ export class World {
 		if (!dir || !(speed > 2.5)) return undefined
 		const nodes = this.g.nodes
 		const reach = 40 + speed * 12
-		return (u, w) => dist(nodes[u], here) > reach || dot([nodes[w][0] - nodes[u][0], nodes[w][1] - nodes[u][1]], dir) > -8
+		const allow = (u, w) => dist(nodes[u], here) > reach || dot([nodes[w][0] - nodes[u][0], nodes[w][1] - nodes[u][1]], dir) > -8
+		// What it depends on, exactly, so that the graph may keep the routes it allows (graph.mjs route).
+		allow.key = `onward ${here[0]} ${here[1]} ${dir[0]} ${dir[1]} ${reach}`
+		return allow
 	}
 
 	/**
@@ -354,6 +357,8 @@ export class World {
 		const free = this.g.route(from, to, opts)
 		const allow = this.onward(here, dir, speed)
 		if (!allow || !free) return free
+		// The shortest already goes on the way it is going: searching again within the rule would find it again.
+		if (free.path.every((u, i) => i === 0 || allow(free.path[i - 1], u))) return free
 		const on = this.g.route(from, to, { ...opts, allow })
 		if (on && on.len <= free.len * 1.5 + 250) return on
 		return { ...free, back: true }
@@ -1061,12 +1066,19 @@ export class World {
 			stop = last.gs ** 2 / (2 * a)
 		}
 		const L = dims(tr.type, tr.cat)[1]
+		// Its way every 4 m, found once (in one walk) for all the aircraft it may pass.
+		const every4 = []
+		const step = walk(way)
+		const at4 = (k) => {
+			while (every4.length <= k) every4.push(step(every4.length * 4))
+			return every4[k]
+		}
 		for (const o of this.tracks.values()) {
 			const f = o.fixes?.at(-1)
 			if (o === tr || o.synthetic || o.stand || !f?.ground || f.gs >= 1.2 || now - o.heard > 5 * MIN) continue
 			// The first place along its way that passes it (within 25 m), looked for every 4 m.
 			let s = 0
-			for (; s < Math.min(total, stop + 200); s += 4) if (dist(pointAt(way, s), [f.x, f.y]) < 25) break
+			for (; s < Math.min(total, stop + 200); s += 4) if (dist(at4(s / 4), [f.x, f.y]) < 25) break
 			// Right beside it already: that one is not in front of it.
 			if (s < 10 || s >= total) continue
 			stop = Math.min(stop, s - (L + dims(o.type, o.cat)[1]) / 2 - BEHIND_M)
@@ -1104,7 +1116,11 @@ export class World {
 		const backward = (a, b) => along(a, b) < -0.5 * dist(nodes[a], nodes[b])
 		const reverse = (a, b) => this.g.onRunway[a] === 1 && this.g.onRunway[b] !== 1 && (backward(a, b) || this.g.adj[b].every((e) => e.to === a || backward(a, e.to)))
 		const forward = (a, b, kind) => kind !== RUNWAY || along(a, b) > -1
-		const r = this.g.route(from, stand.node, { runwayCost: 1.5, allow: (a, b, kind) => forward(a, b, kind) && !reverse(a, b) }) ?? this.g.route(from, stand.node, { runwayCost: 1.5, allow: forward })
+		const ahead = (a, b, kind) => forward(a, b, kind) && !reverse(a, b)
+		// (Both depend on the way it is going alone, so the graph may keep their routes.)
+		forward.key = `forward ${dir[0]} ${dir[1]}`
+		ahead.key = `ahead ${dir[0]} ${dir[1]}`
+		const r = this.g.route(from, stand.node, { runwayCost: 1.5, allow: ahead }) ?? this.g.route(from, stand.node, { runwayCost: 1.5, allow: forward })
 		if (!r) return
 		// (Without the runway nodes it has already rolled past: it never steps back to one.)
 		this.park(drive(this.taxiFrom([at[1], at[2]], dir, r.path), at[0], { v0: Math.min(v0, EXIT_MS), cap: this.cap, creep: 55 }).slice(1), stand, r, at[0], out)
@@ -1184,8 +1200,9 @@ export class World {
 	inTurn(tr, end, pts, t0, v0, out) {
 		const total = length(pts)
 		let edge = total
+		const step = walk(pts)
 		for (let d = 0; d < total; d += 5) {
-			if (this.onPavement(pointAt(pts, d))?.includes(end)) {
+			if (this.onPavement(step(d))?.includes(end)) {
 				edge = d
 				break
 			}
