@@ -161,7 +161,7 @@ const play = (alarms) => {
 		w.ingest(reports, now)
 		const end = polls[i + 1]?.now ?? now + 6000
 		for (let a = now; a < end; a += 100) {
-			if (alarms && w.deferred.size + w.replanDue.size) w.updateNext(a)
+			if (alarms && w.waiting()) w.updateNext(a)
 			if (a < page) continue
 			lines = w.snapshot(a).aircraft
 			// What the page has drawn is not changed by what it is sent next.

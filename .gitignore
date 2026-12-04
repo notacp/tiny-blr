@@ -10,3 +10,8 @@ public/tiles/
 public/tiles-styled/
 local/
 __pycache__/
+
+# The Cloudflare worker's build (tools/deploy/), and wrangler's local state
+worker/build/
+worker/dist/
+.wrangler/

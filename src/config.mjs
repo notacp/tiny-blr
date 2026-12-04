@@ -2,7 +2,9 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
 
-export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// (In a Cloudflare Worker, worker/, a module has no file: no ROOT, no .env; its settings come from its bindings.)
+const here = typeof import.meta.url === 'string' && import.meta.url.startsWith('file:') ? fileURLToPath(import.meta.url) : undefined
+export const ROOT = here ? path.resolve(path.dirname(here), '..') : '/'
 export const DATA = path.join(ROOT, 'data')
 export const PUBLIC = path.join(ROOT, 'public')
 

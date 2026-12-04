@@ -63,7 +63,7 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 		world.ingest(p.reports, p.now)
 		if (!PAGE_POLL) fetchLines(p.now)
 	}
-	if (ALARM_GAP) for (; nextAlarm <= now; nextAlarm += ALARM_GAP) if (world.deferred.size + world.replanDue.size) world.updateNext(nextAlarm)
+	if (ALARM_GAP) for (; nextAlarm <= now; nextAlarm += ALARM_GAP) if (world.waiting()) world.updateNext(nextAlarm)
 	if (PAGE_POLL) {
 		if (now >= nextPage) {
 			fetchLines(now)

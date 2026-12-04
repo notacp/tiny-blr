@@ -13,8 +13,14 @@ const run = (...args) => JSON.parse(execFileSync(process.execPath, [replay, '--p
 const plain = run()
 assert.equal(plain.frames_backwards, 0, 'frames rolling backwards')
 assert.equal(plain.pivots_on_the_spot_frames, 0, 'pivots')
+// At any pace of alarms: a fix that held at 100 ms apart came undone at another (a truth stopping 1 m behind).
+for (const gap of ['50', '150', '250']) {
+	const g = run('--alarm-gap', gap)
+	assert.deepEqual([g.frames_backwards, g.pivots_on_the_spot_frames], [0, 0], `frames rolling backwards and pivots, alarms ${gap} ms apart`)
+}
 const alarms = run('--alarm-gap', '100')
 assert.equal(alarms.pivots_on_the_spot_frames, 0, 'pivots, one piece per alarm')
-// Still open (docs/HOSTING.md §7.6): one event, VT-IIH at 54.7 s, 72 frames. Not to grow.
-assert.ok(alarms.frames_backwards <= 72, `frames rolling backwards, one piece per alarm: ${alarms.frames_backwards}`)
+// VT-IIH at 54.7 s raced 32 m back to where it was heard: with no road left to roll on along, it was joined to its
+// truth at a moment before the truth's report began (fixed 4 Dec 2026).
+assert.equal(alarms.frames_backwards, 0, 'frames rolling backwards, one piece per alarm')
 console.log('ok')

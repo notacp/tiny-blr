@@ -426,7 +426,7 @@ hands them over the moment they change, which flatters every figure, so `--page-
 | page fetch, before | 0 / 0 | 0 / 0 | 146 / 6 |
 | page fetch, now | 0 / 0 | 0 / 0 | **0 / 0** |
 | one piece per alarm, before | 0 to 69 / 0 | 4 / 0 | 200 to 295 / 6 |
-| one piece per alarm, now | **0 / 0** | **0 / 0** | 72 / **0** |
+| one piece per alarm, now | **0 / 0** | **0 / 0** | **0 / 0** |
 
 **Causes found and fixed in `src/world.mjs`** (tests in `test/igo384l.mjs` §6 and `test/replay-figures.mjs`):
 - **A curve onto a truth too close to stop at.** From the speed it had, the line ran past and came back: VT-IIH,
@@ -445,10 +445,12 @@ hands them over the moment they change, which flatters every figure, so `--page-
   It now comes first, and applies at any speed.
 - **The rest point that states a reported heading** had the heading in the vertical-speed slot.
 
-**Still open:** one event with the alarms on the 4 Dec stretch. VT-IIH, at 54.7 s on its line, glides back about
-20 to 40 m in under a second. That speed suggests the page being sent a line that has changed under what it has
-drawn, not a line that rolls back. It was not found in time. `test/replay-figures.mjs` holds it at no more than 72
-frames.
+**The last event**, VT-IIH at 54.7 s on its line with the alarms, was found later the same day. It was not a change
+to what had been drawn: the new line itself raced 32 m back to where VT-IIH had been heard, at up to 34 m/s. The
+truth was to come up level with it and stop, leaving no road to roll on along, and the join was aimed at a moment 1.5
+to 8 s on. That is before the truth's report began, so it aimed at where the report placed it. Now a rolling aircraft
+stops ahead and waits, and a standing one meets the truth as it arrives. With the alarms, the 4 Dec stretch is
+**0 / 0** too, and `test/replay-figures.mjs` holds both modes at 0.
 
 **Tried and dropped:** taking the truth to have been moving before its first report, back along its first velocity.
 It halved the alarm case but made the page-fetch case worse (0 to 37).
@@ -482,3 +484,63 @@ his name. The User-Agent is the one in §7.3.
 >
 > <name>
 > <the page's address, once public>
+
+### 7.8 `worker/`, built and run under `wrangler dev` (4 Dec 2026, not deployed)
+
+**What it is**, as §4.1:
+- **`worker/index.mjs`:** the Worker. It serves `/api/airport` from the built map, and `/api/live`, `/api/board` and
+  `/api/health` from the object. Everything else is a static file.
+- **`worker/field.mjs`:** the Durable Object `Field`.
+- **`worker/wrangler.toml`.**
+- **`tools/deploy/map.mjs`:** the map, built once into `worker/build/airport.json`, 504 KB.
+- **`tools/deploy/assets.mjs`:** the static files, copied into `worker/dist`: 1,997 files, 120 MB, none over 25 MiB.
+  Both folders are git-ignored.
+
+**What changed in `src/` for it:** only `src/config.mjs`, which no longer assumes it is a file (`import.meta.url`).
+- **`src/world.mjs`'s read of the stand rules** fails safely there. The object passes the rules in.
+- **`node:crypto` and `node:zlib`** in `src/live.mjs` work under `nodejs_compat`.
+
+**How it runs:**
+- **The pieces:** one alarm takes a poll in, then one piece per alarm, 100 ms apart.
+- **Between pieces:** the weather, the nowcast, and route and aircraft look-ups, one fetch each.
+- **Storage:** every 15 s, what the server kept in `data/`.
+- **Resting:** it rests `IDLE_MS` after the last `/api/live`.
+- **One answer for every viewer:** the Cache API does nothing on a `workers.dev` address, so the object keeps its
+  `/api/live` answer for 2 s itself. Every viewer's poll is still a request to it, which counts against the free
+  plan's requests.
+
+**Run live** under `wrangler dev` for 5 minutes, with the page's 2.5 s fetch imitated. It followed 17 aircraft, and
+every feed answered from the owner's machine.
+
+| ms per alarm | n | median | p99 | worst | over 10 ms |
+|---|---|---|---|---|---|
+| taking a poll in | 51 | 0 | 2 | 2 | 0 |
+| one piece | 1,304 | 0 | 8 | 18 | 6 |
+| a look-up (the time is mostly the network's wait) | 80 | 0 | 807 | 807 | not CPU |
+
+- **Higher than the recordings gave**, where Node's worst piece was 5.4 ms (§7.5). This was a freshly started object:
+  nothing kept yet (routes, trees) and no code yet compiled, with new aircraft arriving all through the run.
+- **Next:**
+  - Note which kind of piece goes over: the update or the new plan.
+  - Split the slowest further: the plan and the line's re-laying in turns of their own.
+  - Keep the route trees from one wake to the next.
+
+**The motion as the object runs the model** (`tools/replay.mjs --alarm-gap 100`, §7.6): backwards frames and pivots
+are 0 / 0 on the standard fixture and with the X-Plane layout. On the 4 Dec stretch they are 72 / 0, the one open
+event.
+
+**Later on 4 Dec: the slow pieces by kind.** `World.lastPiece` names each piece. A new plan on the ground now has a
+turn before it (`prepare`) that does the route searches it will make, and the plan finds them kept. The plan and the
+re-laying of its line were tried as two turns, but laid an alarm later the line rolled back (245 frames on the 4 Dec
+stretch), so they stay one. Live under `wrangler dev`, 5 minutes:
+
+| ms per alarm | n | median | p99 | worst | over 10 ms |
+|---|---|---|---|---|---|
+| taking a poll in | 51 | 0 | 8 | 8 | 0 |
+| update | 513 | 0 | 4 | 9 | 0 |
+| prepare | 17 | 3 | 7 | 7 | 0 |
+| new plan and line | 316 | 0 | 11 | 13 | 5 (2 in the object's first second) |
+
+The same plans take at most 4.4 ms in Node. `wrangler dev` runs workerd with a debugger attached, so the real figure
+needs a deployed object (the two-hour test). With the alarms, the motion figures are 0 / 0 everywhere (§7.6), at
+alarms 50, 100, 150 and 250 ms apart.

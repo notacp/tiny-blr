@@ -65,7 +65,7 @@ export class Trial extends DurableObject {
 				let t0 = Date.now()
 				world.ingest(p.reports, p.now)
 				take.push(Date.now() - t0)
-				for (let k = 1; world.deferred.size + world.replanDue.size; k++) {
+				for (let k = 1; world.waiting(); k++) {
 					t0 = Date.now()
 					world.updateNext(p.now + k * 100)
 					one.push(Date.now() - t0)

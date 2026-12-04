@@ -976,28 +976,66 @@ export class World {
 	}
 
 	/**
+	 * The trees of routes a plan for `tr` will ask for (graph.mjs), searched now: from where it was last heard, going
+	 * the way it went, at the costs taxiing out (6) and in (3) are planned at, and the distances `closing` reads.
+	 */
+	prepare(tr) {
+		const last = tr.fixes.at(-1)
+		const p = [last.x, last.y]
+		const dir = last.dir === undefined ? undefined : unit(last.dir)
+		const from = this.nodeFor(p, dir)
+		if (from < 0) return
+		const to = this.ends[0]?.node
+		for (const runwayCost of [3, 6]) if (to !== undefined) this.routeOn(from, to, p, dir, last.gs, { runwayCost })
+	}
+
+	/** How many pieces are waiting, when the host does them one at a time (updateNext). */
+	waiting() {
+		return (this.deferred?.size ?? 0) + this.replanDue.size
+	}
+
+	/**
 	 * For a host that must keep each turn short (a Durable Object's alarm, worker/): with `deferred` set to a Set,
 	 * ingest() only takes the reports in and notes each aircraft, and each call of this does one piece for one of
-	 * them, at `now`: a new plan for one that is due one, else the rest of bringing one up to date (update(): its role,
-	 * its stand, whether a new plan is due), the longest waiting first. Returns how many pieces are still waiting.
+	 * them, at `now`, the longest waiting first, and notes which in `lastPiece`: for one due a new plan, on the ground,
+	 * the route searches it will make ('prepare'), then the plan and its line re-laid ('replan'); else the rest of
+	 * bringing one up to date ('update': its role, its stand, whether a new plan is due). Returns how many pieces are
+	 * still waiting.
 	 * What is drawn is never changed by the wait: a line is cut a few seconds ahead of what the page is drawing,
 	 * whenever the new plan comes.
 	 */
 	updateNext(now) {
 		const live = (tr) => this.tracks.get(tr.hex) === tr
+		this.lastPiece = undefined
+		// (A new plan and the re-laying of its line stay one piece: laid an alarm later, against others planned in
+		// between, the line rolled back, 245 frames on the 4 Dec stretch.)
 		for (const tr of this.replanDue) {
+			if (!live(tr)) {
+				this.replanDue.delete(tr)
+				continue
+			}
+			// On the ground, the route searches its plan will make, first, in a turn of their own: the plan then finds
+			// them kept (graph.mjs). Nothing else changes.
+			const last = tr.fixes.at(-1)
+			if (last.ground && tr.prepared !== last) {
+				tr.prepared = last
+				this.prepare(tr)
+				this.lastPiece = 'prepare'
+				return this.waiting()
+			}
 			this.replanDue.delete(tr)
-			if (!live(tr)) continue
 			this.replan(tr, now)
-			return this.deferred.size + this.replanDue.size
+			this.lastPiece = 'replan'
+			return this.waiting()
 		}
 		for (const tr of this.deferred) {
 			this.deferred.delete(tr)
 			if (!live(tr)) continue
 			this.update(tr, now)
+			this.lastPiece = 'update'
 			break
 		}
-		const left = this.deferred.size + this.replanDue.size
+		const left = this.waiting()
 		if (!left) {
 			this.synthesise(now)
 			this.prune(now)
@@ -1650,17 +1688,21 @@ export class World {
 					if (!onward || dot([q[0] - hp[0], q[1] - hp[1]], onward) > 1 || road.length > 1) road.push(q)
 				}
 				const len = length(road)
-				if (len < 3 && behind(T(ahead))) return this.wait(tr, kept, here, F, said)
-				if (len < 3) J = F + clamp((dist(hp, T(ahead).p) / 3) * 1000, 1500, 8000)
+				// The truth comes up level with it and stops, leaving it no road to roll on along: rolling, it slows to a stop
+				// ahead and waits; standing, it meets the truth as the truth arrives. (Not a moment sooner: before then the
+				// truth is still behind, as far back as where it was heard, and it would race back to it.)
+				if (len < 3 && here.v > 1.5) return this.wait(tr, kept, here, F, said, 1.2)
+				if (len < 3) J = ahead
 				else if (overshoots(road.at(-1), meet - F) && here.v * ((meet - F) / 1000) > 3 * len && T(meet).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
 				else {
 					bridge = ease(road, F, meet, here.v, T(meet).v).slice(0, -1)
 					J = meet
 				}
-			} else if (behind(T(Math.max(begins, F + 2000))) && T(Math.max(begins, F + 2000)).v < 3) {
-				// The truth stands, or creeps, behind where it is drawn: it stops where it is, gently, and waits there until
-				// the truth comes by (or turns out to have gone elsewhere).
-				return this.wait(tr, kept, here, F, said)
+			} else if (behind(T(Math.max(begins, F + 2000))) && (T(Math.max(begins, F + 2000)).v < 3 || (dist([truth.at(-1)[1], truth.at(-1)[2]], hp) < 30 && dot([truth.at(-1)[1] - hp[0], truth.at(-1)[2] - hp[1]], here.dir) < 2))) {
+				// The truth stands, or creeps, behind where it is drawn, or comes on but stops close by short of passing it: it stops
+				// where it is (gently, or as the page's separation brakes if it is rolling) and waits there until the truth
+				// comes by, or turns out to have gone elsewhere.
+				return this.wait(tr, kept, here, F, said, here.v > 1.5 ? 1.2 : 0.6)
 			} else {
 				// Else it goes to join the truth, at the first moment it can be there without hurrying unduly.
 				const hurry = (q) => (this.onPavement(q) ? 24 : CATCH_UP_MS)

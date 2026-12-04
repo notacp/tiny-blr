@@ -39,9 +39,9 @@ for (const f of files.length ? files : ['tools/fixtures/positions.ndjson', 'tool
 			return [ms, r]
 		}
 		take.push(time(() => world.ingest(p.reports, p.now))[0])
-		longest = Math.max(longest, world.deferred.size + world.replanDue.size)
+		longest = Math.max(longest, world.waiting())
 		let k = 0
-		while (world.deferred.size + world.replanDue.size) {
+		while (world.waiting()) {
 			k++
 			one.push(time(() => world.updateNext(p.now + k * GAP_MS))[0])
 		}
