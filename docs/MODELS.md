@@ -223,4 +223,46 @@ One script each in `tools/models/`, its type and source at its top; all pass the
 - **Checks.** `npm test` ok. On a served stand at 8 px/m: 31 draw calls, 323,900 triangles (was 28 to 30 and
   314,700). By night the four placed vehicles read and their beacons light.
 
+### The four placed, fleet colours, and the sheet, 4 Dec 2026
+
+The sheet: `docs/reference/vehicles-sheet.jpg` (all twelve in the page, 8 px/m, day, the recording at 4500 s on the
+real map, `?night=0&tug=1&turnaround=1`).
+
+- **Stairs and bus.** A jet parked more than 15 m from every bridge's stand (`ON_STAND_M`) is on a remote stand.
+  Stairs come 10 s after it parks to the front left door and stay. The bus comes at 30 s, waits 180 s
+  (`SERVICE_STAY_S`) beside the stairs' foot, then drives back the way it came and is not drawn again. Both only for
+  an aircraft the page saw arrive: one already parked when the page opens gets neither (nor any other vehicle
+  driving in; it has them standing, as before). Propeller types get neither: they have their own steps.
+- **Fire tenders.** Two, parked nose out, 12 m apart, 11 m before the long wall of the building the map names
+  "Airport Rescue and Fire Fighting Station", on the side facing the nearer runway. Drawn live, not baked; they do
+  not move. They stand on the sand there: the map has no forecourt.
+- **Operations cars.** Three, each on its own out-and-back walk along the X-Plane service roads (250 to 900 m,
+  7 m/s, paced by `public/pace.js`, the same every load). Background traffic only; no follow-me.
+- **Fleet colours** (`tools/models/common.py`), one muted colour a type: belt loader teal `#5f9aa0`, baggage tractor
+  orange `#d08a4a`, stairs and cart roofs slate `#6f8296`, apron bus sky `#9fc0d6`, fuel dispenser rust `#b8574a`,
+  catering truck cream body `#e4e2d8` over a green cab. The tug stays yellow, the GPU blue, the fire tender red.
+  The pack is 232 KB (33 KB gzipped).
+- **Found and fixed while watching.**
+  - A turnaround's clock restarted whenever its aircraft left the view, so vehicles drove in again each time the
+    owner panned back. The clock is now kept while the aircraft is out of view and dropped only when it is seen
+    moving.
+  - The catering truck and the far loader drove straight through the wing. A vehicle bound for the other side of
+    the wing now goes round the tip: out to 8 m beyond it (`SERVICE_CLEAR_M`), along, and in.
+  - On a widebody the dolly train stood under the wing and the inner engine and could not be seen. It now waits
+    forward of the wing, beside the forward loader.
+- **`?turnaround=1`** (harness only): every parked aircraft's vehicles all come, and its clock starts when it is
+  first seen, so a recording shows the whole of it. Off, the page is as before.
+- **Watched.** Stand 7, a picture every 2 s for 170 s: the belt's boom comes up once the loader has stopped (6.7°,
+  small but seen); the catering truck comes round the wing tip, parks, its body goes up and then forward to the
+  door (the sheet's last panel).
+- **What still looks wrong.**
+  - The stairs' platform is 3.4 m up for every type. At the 747 it meets the fuselage below the door.
+  - On the real map the bridge at stand 7 does not reach the aircraft (`stats().docked` 0); with the fixture map it
+    does. Not looked into.
+  - The belt loaders and the GPU are very small beside a 747. They are to scale.
+  - "Arrivals only" is "seen to arrive by this page"; the page does not ask the server whether a parked aircraft
+    is inbound or outbound.
+- **Checks.** `npm test` ok. 18 to 26 draw calls and 224,000 triangles at 8 px/m over the sheet's views.
+  `tools/replay.mjs` not run: nothing the server sends has changed.
+
 **Left:** §5, §6, §7's before-and-after pictures.

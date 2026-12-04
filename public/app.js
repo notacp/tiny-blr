@@ -21,7 +21,7 @@ const POLL_MS = 2500
 const params = new URLSearchParams(location.search)
 /** `?bake=1`: the page draws only the static map, one tile at a time, for tools/bake (HANDOFF §5, Phase 3). */
 const bake = params.get('bake') === '1'
-/** For looking at the pushback tug (docs/MODELS.md): ?tug=1 hooks one to every parked aircraft. */
+/** For looking at the pushback tug (docs/MODELS.md): ?tug=1 hooks one to every parked aircraft. ?turnaround=1 plays every parked aircraft's turnaround from when it is first in view. */
 const showTug = params.get('tug') === '1'
 const PAD = bake ? 0 : 0.3
 /** Baked tiles: this many pixels square, at this many pixels per metre (HANDOFF §4.1). */
@@ -1115,7 +1115,7 @@ try {
 		const mapped = await fetch('/ground/trees.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 		if (mapped && airport.ground) airport.ground.trees = mapped.trees
 	}
-	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
+	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1' })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
 	// `?grade=0.5` fixes how much of the scene grade the live models take (docs/BLEND.md); none in the bake.
 	if (bake || params.has('grade')) models?.grade(bake ? 0 : Number(params.get('grade')))

@@ -15,7 +15,7 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import AMBER, DARK, GREY, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
+from common import AMBER, CREAM, DARK, GREEN, GREY, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
 
 FLOOR = 1.22  # the body's floor with the body down (m)
 FORWARD = 2.4  # how far the body runs forward once it is up (m)
@@ -23,7 +23,7 @@ FORWARD = 2.4  # how far the body runs forward once it is up (m)
 start()
 parts = [
 	box('chassis', (-4.3, -1.1, 0.5), (2.3, 1.1, FLOOR - 0.02), DARK),
-	box('cab', (2.2, -1.2, 0.45), (4.37, 1.2, 2.45), WHITE, bevel=0.08),
+	box('cab', (2.2, -1.2, 0.45), (4.37, 1.2, 2.45), GREEN, bevel=0.08),
 	box('windscreen', (4.3, -1.05, 1.45), (4.39, 1.05, 2.25), DARK),
 	box('beacon lamp', (3.2, -0.08, 2.44), (3.36, 0.08, 2.57), AMBER),
 	# The scissor that lifts the body: it stands inside the body until the body goes up.
@@ -37,8 +37,8 @@ finish('catering_truck', parts, beacon(3.28, 0, 2.57), budget=800)
 
 start()
 parts = [
-	box('body', (-4.3, -1.25, FLOOR), (2.0, 1.25, 3.8), WHITE, bevel=0.06),
-	box('stripe', (-4.2, -1.27, 2.2), (1.9, 1.27, 2.5), GREY),
+	box('body', (-4.3, -1.25, FLOOR), (2.0, 1.25, 3.8), CREAM, bevel=0.06),
+	box('stripe', (-4.2, -1.27, 2.2), (1.9, 1.27, 2.5), GREEN),
 	box('door', (1.95, -0.6, FLOOR + 0.1), (2.02, 0.6, 3.3), DARK),
 	box('platform', (1.95, -1.25, FLOOR), (2.18, 1.25, FLOOR + 0.1), GREY),
 ]

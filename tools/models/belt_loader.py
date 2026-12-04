@@ -18,7 +18,7 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import AMBER, DARK, GREY, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
+from common import AMBER, DARK, GREY, TEAL, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
 
 BOOM = 7.8  # the boom's length (m)
 REAR = 0.75  # the belt's height at its rear end (m)
@@ -33,8 +33,8 @@ on = lambda x, y, dz: (x, y, top(x) + dz)
 
 start()
 parts = [
-	box('chassis', (-2.4, -0.8, 0.22), (2.4, 0.8, 0.62), WHITE, bevel=0.06),
-	box('engine', (-2.2, 0.12, 0.62), (-0.3, 0.8, 1.05), WHITE, bevel=0.05),
+	box('chassis', (-2.4, -0.8, 0.22), (2.4, 0.8, 0.62), TEAL, bevel=0.06),
+	box('engine', (-2.2, 0.12, 0.62), (-0.3, 0.8, 1.05), TEAL, bevel=0.05),
 	box('seat', (0.5, 0.2, 0.62), (1.05, 0.75, 0.98), DARK),
 	box('seat back', (0.38, 0.2, 0.62), (0.56, 0.75, 1.38), DARK),
 	box('console', (1.5, 0.22, 0.62), (1.78, 0.72, 1.25), GREY),

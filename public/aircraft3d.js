@@ -135,6 +135,7 @@ function mirrored(geometry) {
 const VEHICLES = await fetch(new URL('./models/vehicles.json', import.meta.url)).then((r) => r.json())
 
 /** A packed vehicle as a geometry in the model frame (x forward, y up, z right; metres), with its vertex colours. */
+export const vehicleShape = (name) => fromPack(name)
 function fromPack(name) {
 	const v = VEHICLES[name]
 	const palette = v.colours.map((c) => new THREE.Color(c))
@@ -1547,14 +1548,15 @@ const eased = (k) => {
 }
 const moveA = new THREE.Matrix4()
 const moveB = new THREE.Matrix4()
-export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2']
+export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2', 'stairs', 'bus']
 
 /**
  * The vehicles that crowd round an aircraft on its stand (tools/models; docs/MODELS.md §3), each its own geometry
  * about the spot where it works, in the frame of the nose wheel (model axes: x forward, z right): a ground power unit
  * at the nose, a belt loader up to the forward hold, a baggage tractor with three carts (container dollies on a
  * widebody), a fuel dispenser under the right wing, a catering truck at a rear door, and on a widebody a second
- * loader at the rear hold. Returns { [name]: { g, at: [x, z, the way it faces at work (radians, turned to the left
+ * loader at the rear hold; and, for a stand with no bridge, stairs at the front left door and an apron bus beside
+ * them. Returns { [name]: { g, at: [x, z, the way it faces at work (radians, turned to the left
  * from the aircraft's own heading; none: as the aircraft)], beacon } }. A vehicle with a piece that moves once it has
  * stopped also has `moving` (the piece) and `move(k, into)`: the piece's place in the vehicle's frame, written into
  * matrix `into`, from k = 0 (as it drives) to 1 (at work). Which of them come to a given aircraft is decided by
@@ -1581,8 +1583,9 @@ export function buildService(shape) {
 	loader('belt', L / 2 - 0.21 * L)
 	{
 		// The baggage train, out beyond the wing tip side of the forward hold: the tractor ahead, three carts behind
-		// (3.6 m apart), drawn about a spot 5.3 m behind the tractor's middle.
-		const x = L / 2 - 0.36 * L
+		// (3.6 m apart), drawn about a spot 5.3 m behind the tractor's middle. On a widebody it waits further forward,
+		// beside the loader: back by the hold it would be hidden under the wing and the inner engine.
+		const x = L / 2 - (wide ? 0.16 : 0.36) * L
 		out.tug = { g: train([['baggage_tractor', 5.3], ...[1.4, -2.2, -5.8].map((dx) => [wide ? 'container_dolly' : 'baggage_cart', dx])]), at: spot(x - 4, right(13)), beacon: beaconOf('baggage_tractor').add(new THREE.Vector3(5.3, 0, 0)) }
 	}
 	out.fuel = { g: fromPack('fuel_dispenser'), at: spot(0.05 * L - 0.5, -(S * 0.2 + 3)), beacon: beaconOf('fuel_dispenser') }
@@ -1596,6 +1599,14 @@ export function buildService(shape) {
 		}
 	}
 	out.gpu = { g: fromPack('gpu'), at: spot(L / 2 - 0.08 * L, right(3)), beacon: beaconOf('gpu') }
+	{
+		// Where there is no bridge: stairs square to the fuselage at the front left door (their platform's edge is
+		// 3.95 m ahead of their middle), and the bus alongside, beyond the stairs' foot.
+		// shortcut: the platform is 3.4 m up for every type, a narrowbody's sill; a widebody's door is higher. A second model when it shows.
+		const x = L / 2 - 0.13 * L
+		out.stairs = { g: fromPack('passenger_stairs'), at: [...spot(x, R + 4.15), -Math.PI / 2], beacon: beaconOf('passenger_stairs') }
+		out.bus = { g: fromPack('apron_bus'), at: [...spot(x + 2, R + 14), 0], beacon: beaconOf('apron_bus') }
+	}
 	if (wide) loader('belt2', -L / 2 + 0.3 * L + 1.2)
 	return out
 }

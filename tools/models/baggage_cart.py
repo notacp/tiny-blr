@@ -12,12 +12,12 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import BLUE, BROWN, DARK, GREEN, GREY, RED, WHITE, beam, box, finish, start, wheel  # noqa: E402
+from common import BLUE, BROWN, DARK, GREEN, GREY, RED, SLATE, WHITE, beam, box, finish, start, wheel  # noqa: E402
 
 start()
 parts = [
 	box('platform', (-1.25, -0.75, 0.42), (1.25, 0.75, 0.56), GREY),
-	box('roof', (-1.3, -0.78, 1.86), (1.3, 0.78, 1.97), WHITE, bevel=0.03),
+	box('roof', (-1.3, -0.78, 1.86), (1.3, 0.78, 1.97), SLATE, bevel=0.03),
 	box('end wall', (-1.26, -0.66, 0.54), (-1.19, 0.66, 1.87), GREY),
 	beam('drawbar', (1.2, 0, 0.46), (2.55, 0, 0.4), 0.1, 0.08, DARK),
 	# The load: bags as lumps of a few plain colours.

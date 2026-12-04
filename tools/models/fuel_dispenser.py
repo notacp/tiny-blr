@@ -11,12 +11,12 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import AMBER, DARK, GREY, RED, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
+from common import AMBER, DARK, GREY, RED, RUST, WHITE, YELLOW, beacon, beam, box, finish, start, wheel  # noqa: E402
 
 start()
 parts = [
-	box('chassis', (-3.7, -1.4, 0.45), (3.75, 1.4, 1.05), WHITE, bevel=0.06),
-	box('cab', (1.9, -1.45, 1.03), (3.75, 1.45, 2.45), WHITE, bevel=0.08),
+	box('chassis', (-3.7, -1.4, 0.45), (3.75, 1.4, 1.05), RUST, bevel=0.06),
+	box('cab', (1.9, -1.45, 1.03), (3.75, 1.45, 2.45), RUST, bevel=0.08),
 	box('windscreen', (3.7, -1.25, 1.55), (3.78, 1.25, 2.25), DARK),
 	box('beacon lamp', (2.7, -0.08, 2.44), (2.86, 0.08, 2.57), AMBER),
 	# On the deck: the filter vessel, the hose reel, and the lifting platform with its rails, stowed.

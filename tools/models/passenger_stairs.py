@@ -14,7 +14,7 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import AMBER, DARK, GREY, WHITE, YELLOW, beacon, beam, box, finish, prism, start, wheel  # noqa: E402
+from common import AMBER, DARK, GREY, SLATE, WHITE, YELLOW, beacon, beam, box, finish, prism, start, wheel  # noqa: E402
 
 start()
 TOP = 3.4  # the platform's height (m)
@@ -28,8 +28,8 @@ for k in range(STEPS):
 	flight += [(FOOT[0] + k * run, FOOT[1] + (k + 1) * rise), (FOOT[0] + (k + 1) * run, FOOT[1] + (k + 1) * rise)]
 flight += [(HEAD, TOP - 0.5)]
 parts = [
-	box('chassis', (-3.6, -1.2, 0.3), (3.6, 1.2, 0.85), WHITE, bevel=0.05),
-	box('cab', (2.3, -1.15, 0.83), (3.55, 0.0, 2.05), WHITE, bevel=0.05),
+	box('chassis', (-3.6, -1.2, 0.3), (3.6, 1.2, 0.85), SLATE, bevel=0.05),
+	box('cab', (2.3, -1.15, 0.83), (3.55, 0.0, 2.05), SLATE, bevel=0.05),
 	box('cab glass', (2.5, -1.17, 1.3), (3.57, -0.1, 1.9), DARK),
 	box('beacon lamp', (2.8, -0.65, 2.04), (2.96, -0.49, 2.17), AMBER),
 	prism('flight', flight, -0.75, 0.75, GREY),

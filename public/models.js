@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
@@ -81,13 +81,20 @@ const BRIDGE_M = 20
 /** The vehicles of a turnaround (aircraft3d.js SERVICE), each a part of the aircraft's model. */
 const CREWS = SERVICE.length
 /** How likely each vehicle is to be at a given aircraft (decided by its id), in SERVICE's order. */
-const SERVICE_CHANCE = [0.7, 0.85, 0.8, 0.6, 0.5, 0.75]
+const SERVICE_CHANCE = [0.7, 0.85, 0.8, 0.6, 0.5, 0.75, 1, 1]
 /** When each sets off after the aircraft parks (s). */
-const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110]
+const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110, 10, 30]
+/** These come only to a jet on a stand with no bridge (turboprops have their own steps). */
+const REMOTE_ONLY = ['stairs', 'bus']
+/** These wait this long on their spot (s) and then drive away as they came: the bus takes an arrival's passengers. */
+const SERVICE_STAY_S = { bus: 180 }
+/** An aircraft within this of a bridge's stand point (m) is on that stand. */
+const ON_STAND_M = 15
+/** Fire tenders parked outside the building of this name: how many, how far apart (m), and how far out from its wall their middles are (m). */
+const FIRE_STATION = /Rescue and Fire/i
+const FIRE_TENDERS = { count: 2, apart: 12, out: 11 }
 /** Where each drives in from, relative to its spot (m: back along the aircraft, out to its right). */
 const SERVICE_FROM = [-12, 45]
-/** Aircraft first seen parked this soon after the layer starts (ms) were there before: their vehicles are in place. */
-const SERVICE_SETTLE_MS = 5000
 /** A marshaller comes out when the aircraft is this close (m), stays this long after it stops (ms), and stands this far
  * ahead of the stop point (m). */
 const MARSHAL_FROM_M = 250
@@ -99,14 +106,17 @@ const MARSHAL_AHEAD_M = 14
  * stop as pace.js has it (docs/BLEND.md §3.5); the longest way (service.js WAY_MAX_M) then takes under this long (s).
  */
 const SERVICE_MS = 8
-const SERVICE_WAY_S = 75
+const SERVICE_WAY_S = 90
+/** They keep this far beyond the wing tip until abeam their spot (m), and pass this far ahead of the nose wheel when they must go round (m). */
+const SERVICE_CLEAR_M = 8
+const SERVICE_ROUND_M = 22
 /** A vehicle points at its way this far ahead (m), and over its last metres (m) straightens up to how it stands at work. */
 const SERVICE_AHEAD_M = 4
 const SERVICE_TURN_M = 9
 /** A vehicle stands this long (s) before its moving piece (a boom, a body) goes to work, which takes this long (s). */
 const RAISE_WAIT_S = 1
 const RAISE_S = 4
-const SERVICE_BUSY_MS = (SERVICE_DUE_S.at(-1) + SERVICE_WAY_S + RAISE_WAIT_S + RAISE_S) * 1000
+const SERVICE_BUSY_MS = Math.max(SERVICE_DUE_S[5] + SERVICE_WAY_S + RAISE_WAIT_S + RAISE_S, SERVICE_DUE_S[7] + 2 * SERVICE_WAY_S + SERVICE_STAY_S.bus) * 1000
 /** 0 to 1, eased at both ends. */
 const smooth = (k) => {
 	const t = Math.min(1, Math.max(0, k))
@@ -439,7 +449,7 @@ function lampsOn(it, night) {
  * where WebGL is not to be had (the page then draws its flat aircraft instead). With `bake`, the picture is kept after
  * drawing (so the bake can copy it) and the jet bridges, which move, are left out.
  */
-export function createModels(canvas, airport, { bake = false, clouds: cloudy = true } = {}) {
+export function createModels(canvas, airport, { bake = false, clouds: cloudy = true, turnarounds = false } = {}) {
 	let renderer
 	try {
 		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: bake })
@@ -664,12 +674,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	marshallers.frustumCulled = false
 	marshallers.count = 0
 	scene.add(marshallers)
-	// When each aircraft was first drawn parked (ms, performance clock), for its turnaround; aircraft parked when the
-	// layer started count as parked long ago.
-	const started = performance.now()
+	// When each aircraft's turnaround began (ms, performance clock). One seen to arrive (drawn moving, then parked)
+	// begins when it is first drawn parked; one first drawn already parked has been there a while, and its vehicles
+	// are in place. Kept while the aircraft is out of view (only what the view shows is drawn), so that looking away
+	// and back does not play it again. With `turnarounds`, every aircraft's begins when it is first drawn and every vehicle comes (the harness).
 	const parkedSince = new Map()
+	const seenMoving = new Set()
 	const serviceStart = (id) => {
-		if (!parkedSince.has(id)) parkedSince.set(id, performance.now() - started < SERVICE_SETTLE_MS ? -1e9 : performance.now())
+		if (!parkedSince.has(id)) parkedSince.set(id, turnarounds || seenMoving.has(id) ? performance.now() : -1e9)
 		return parkedSince.get(id)
 	}
 	const masts = buildMasts(airport.aprons ?? [])
@@ -697,6 +709,35 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		if (cars.instanceColor) cars.instanceColor.needsUpdate = true
 	}
 	scene.add(cars)
+	// The fire tenders, parked nose out before the fire station's long wall that faces the nearer runway. Not in the
+	// bake: the tiles were painted without them.
+	{
+		const station = (airport.buildings ?? []).find((b) => FIRE_STATION.test(b.name ?? ''))
+		const tenders = grounded(new THREE.InstancedMesh(vehicleShape('fire_tender'), livePainted, FIRE_TENDERS.count))
+		tenders.count = 0
+		if (station && !bake) {
+			const ring = station.poly
+			const mid = ring.slice(0, -1).reduce((a, p) => [a[0] + p[0] / (ring.length - 1), a[1] + p[1] / (ring.length - 1)], [0, 0])
+			const runway = (airport.runways ?? []).map((r) => r.line[r.line.length >> 1]).sort((a, b) => Math.hypot(a[0] - mid[0], a[1] - mid[1]) - Math.hypot(b[0] - mid[0], b[1] - mid[1]))[0] ?? [mid[0], mid[1] + 1]
+			// Its walls, longest first; of the two long ones, the one on the runway's side.
+			const walls = ring.slice(0, -1).map((a, i) => ({ a, b: ring[i + 1], len: Math.hypot(ring[i + 1][0] - a[0], ring[i + 1][1] - a[1]) })).sort((x, y) => y.len - x.len)
+			const facing = (w) => ((w.a[0] + w.b[0]) / 2 - mid[0]) * (runway[0] - mid[0]) + ((w.a[1] + w.b[1]) / 2 - mid[1]) * (runway[1] - mid[1])
+			const wall = walls.slice(0, 2).sort((x, y) => facing(y) - facing(x))[0]
+			const along = [(wall.b[0] - wall.a[0]) / wall.len, (wall.b[1] - wall.a[1]) / wall.len]
+			const centre = [(wall.a[0] + wall.b[0]) / 2, (wall.a[1] + wall.b[1]) / 2]
+			let out = [-along[1], along[0]]
+			if (out[0] * (centre[0] - mid[0]) + out[1] * (centre[1] - mid[1]) < 0) out = [-out[0], -out[1]]
+			const m = new THREE.Matrix4()
+			for (let k = 0; k < FIRE_TENDERS.count; k++) {
+				const side = (k - (FIRE_TENDERS.count - 1) / 2) * FIRE_TENDERS.apart
+				const p = [centre[0] + along[0] * side + out[0] * FIRE_TENDERS.out, centre[1] + along[1] * side + out[1] * FIRE_TENDERS.out]
+				tenders.setMatrixAt(tenders.count, m.makeTranslation(p[0], 0, -p[1]).multiply(new THREE.Matrix4().makeRotationY(Math.atan2(out[1], out[0]))))
+				tenders.setColorAt(tenders.count++, new THREE.Color('#ffffff'))
+			}
+		}
+		tenders.userData.shade.count = tenders.count
+		scene.add(tenders)
+	}
 	// The painted bays in the car parks, a hair above the ground.
 	const bayLines = new THREE.LineSegments(
 		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(parked.bays.flatMap(([x1, y1, x2, y2]) => [x1, 0.03, -y1, x2, 0.03, -y2]), 3)),
@@ -778,7 +819,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const reach = [Math.min(...fence.map((p) => p[0])) - TRAFFIC_REACH_M, Math.min(...fence.map((p) => p[1])) - TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[0])) + TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[1])) + TRAFFIC_REACH_M]
 	const traffic = trafficFor(airport, (x, y) => x > reach[0] && x < reach[2] && y > reach[1] && y < reach[3])
 	const fleets = {}
-	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()]]) {
+	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()], ['ops', vehicleShape('ops_car')]]) {
 		const n = Math.max(1, traffic.vehicles.filter((c) => c.kind === kind).length)
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
 		const mesh = grounded(new THREE.InstancedMesh(shape, liveFading, n))
@@ -788,7 +829,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		fleets[kind] = mesh
 	}
 	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
-	const vehicleColour = (c) => (c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
+	const vehicleColour = (c) => (c.kind === 'ops' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
 
 	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
 	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
@@ -1009,7 +1050,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				d.face = face && gap < 2 ? face : undefined
 			}
 			// Turnarounds still arriving keep the picture moving; aircraft no longer parked forget their turnaround.
-			for (const id of parkedSince.keys()) if (!items.some((i) => i.id === id && i.serviced)) parkedSince.delete(id)
+			for (const i of items) {
+				if (i.serviced) continue
+				parkedSince.delete(i.id)
+				if (seenMoving.size > 2000) seenMoving.clear()
+				seenMoving.add(i.id)
+			}
 			const arriving = [...parkedSince.values()].some((t) => tick - t < SERVICE_BUSY_MS) ? Math.floor(tick / TRAFFIC_STEP_MS) : 0
 			const bridgeKey = arriving + ':' + docks.map((d) => `${d.cur[0].toFixed(1)},${d.cur[1].toFixed(1)},${d.sill.toFixed(2)},${d.face ? 1 : 0}`).join(';')
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
@@ -1238,11 +1284,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// The turnaround: each vehicle that comes to this aircraft drives in from the service road on its right, in turn,
 				// after it has parked; an aircraft already parked when the page opened has them all in place.
 				const since = it.serviced ? serviceStart(it.id) : undefined
+				const remote = since !== undefined && !kind.s.prop && !docks.some((d) => d.stand && Math.hypot(it.x - d.stand.pos[0], it.y - d.stand.pos[1]) < ON_STAND_M)
 				let hash = 0
 				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
 				SERVICE.forEach((name, c) => {
 					const spot = kind.crewAt[c]
-					const comes = spot && since !== undefined && s > 0.45 && ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c]
+					const comes = spot && since !== undefined && s > 0.45 && (REMOTE_ONLY.includes(name) ? remote : turnarounds || ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c])
 					const due = comes ? (tick - since) / 1000 - SERVICE_DUE_S[c] : -1
 					// A piece that moves (a belt loader's boom, a catering truck's body) is a part of its own: as it drives
 					// until the vehicle has stood a moment, then to where it works. `stood`: how long the vehicle has
@@ -1263,15 +1310,24 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						const way = serviceWay([it.x, it.y], c)
 						const f = [Math.sin(it.hdg * D), Math.cos(it.hdg * D)]
 						const pts = way ? way.map((q) => [(q[0] - it.x) * f[0] + (q[1] - it.y) * f[1], (q[0] - it.x) * f[1] - (q[1] - it.y) * f[0]]) : [[spot[0] + SERVICE_FROM[0], spot[1] + SERVICE_FROM[1]]]
-						pts.push([spot[0], spot[1]])
+						// Clear of the aircraft: out beyond the wing tip on the spot's side (round the nose first when it
+						// comes from the other side), along to abeam the spot, then straight in.
+						const lane = kind.s.S / 2 + SERVICE_CLEAR_M
+						const side = spot[1] < 0 ? -1 : 1
+						const from = pts.at(-1)[1] < 0 ? -1 : 1
+						if (from !== side) pts.push([SERVICE_ROUND_M, from * lane], [SERVICE_ROUND_M, side * lane])
+						pts.push([spot[0], side * lane], [spot[0], spot[1]])
 						if (drives.size > 600) drives.clear()
 						drives.set(key, (drive = pace(pts, { cruise: SERVICE_MS })))
 					}
-					const gone = reached(drive, due)
+					// One that leaves again runs its way backwards after its stay, and is gone at the way's far end.
+					const away = SERVICE_STAY_S[name] === undefined ? -1 : due - drive.total - SERVICE_STAY_S[name]
+					if (away >= drive.total) return show(undefined)
+					const gone = reached(drive, away > 0 ? drive.total - away : due)
 					const [x, z] = along(drive, gone)
 					const f = facing(drive, gone, SERVICE_AHEAD_M)
 					// Facing along its way; over the last metres, straightening up (the shorter way round) to how it stands at work.
-					const going = Math.atan2(-f[1], f[0])
+					const going = Math.atan2(-f[1], f[0]) + (away > 0 ? Math.PI : 0)
 					const stand = spot[2] ?? 0
 					const yaw = going + ((((stand - going) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI) * smooth(1 - (drive.length - gone) / SERVICE_TURN_M)
 					m.makeTranslation(x, 0, z).multiply(m2.makeRotationY(yaw))

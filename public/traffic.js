@@ -25,6 +25,8 @@ const FADE_M = 20
 const AHEAD_M = 6
 /** Share of vehicles out at each hour (IST, 0 to 23): night lows, the 5-8 am departures rush and the evening peak. */
 const BY_HOUR = [0.35, 0.3, 0.3, 0.35, 0.55, 0.8, 0.95, 1, 0.9, 0.8, 0.75, 0.7, 0.7, 0.7, 0.7, 0.75, 0.85, 0.95, 1, 0.95, 0.85, 0.7, 0.55, 0.45]
+/** Operations cars on the airside service roads: how many, their speed (m/s), and how far each goes before it turns back (m). */
+const OPS = { count: 3, speed: 7, reach: 900, least: 250 }
 /** What a vehicle is, with its share: car, airport cab, bus. */
 export const KINDS = [
 	{ kind: 'car', share: 0.72 },
@@ -81,6 +83,38 @@ export function trafficFor(airport, near = () => true) {
 			}
 		}
 	})
+	// The operations cars: each drives out along the service roads (the map's `service`, from the X-Plane layout) by
+	// a fixed made-up way and back again, for good. No follow-me: they lead nothing.
+	const service = airport.service?.roads ?? []
+	if (service.length) {
+		const to = new Map()
+		const join = (a, b) => to.set(a.join(','), [...(to.get(a.join(',')) ?? []), b])
+		for (const r of service) {
+			join(r.a, r.b)
+			join(r.b, r.a)
+		}
+		const starts = [...to.keys()].sort()
+		const rnd = seeded(4711)
+		for (let tries = 0, made = 0; tries < 40 && made < OPS.count; tries++) {
+			const out = [starts[Math.floor(rnd() * starts.length)].split(',').map(Number)]
+			let length = 0
+			while (length < OPS.reach) {
+				const here = out.at(-1)
+				const back = out.at(-2)
+				const on = to.get(here.join(',')).filter((q) => !back || q[0] !== back[0] || q[1] !== back[1])
+				if (!on.length) break
+				const next = on[Math.floor(rnd() * on.length)]
+				length += Math.hypot(next[0] - here[0], next[1] - here[1])
+				out.push(next)
+			}
+			if (length < OPS.least) continue
+			const line = [...out, ...out.slice(0, -1).reverse()]
+			// It stops where it set out, having turned round at the far end.
+			const lane = lanes.push({ line, length: 2 * length, speed: OPS.speed, pace: pace(line, { cruise: OPS.speed, step: 3 }), whole: true }) - 1
+			vehicles.push({ lane, s0: rnd() * 2 * length, v: OPS.speed, kind: 'ops', rank: 0, colour: 0 })
+			made++
+		}
+	}
 	return { lanes, vehicles }
 }
 
@@ -103,5 +137,5 @@ export function vehicleAt(traffic, c, t, share) {
 	const s = reached(p, ((((c.s0 + c.v * t) / lane.speed) % p.total) + p.total) % p.total)
 	const [x, y] = along(p, s)
 	const f = facing(p, s, AHEAD_M)
-	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: Math.min(1, s / FADE_M, (lane.length - s) / FADE_M) }
+	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M) }
 }

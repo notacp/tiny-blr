@@ -37,6 +37,13 @@ AMBER = '#ffb020'
 BLUE = '#3d6e9e'
 GREEN = '#5a8a5e'
 BROWN = '#8a6a4a'
+# One muted colour a vehicle type, so that the vehicles round an aircraft can be told apart (the owner, 4 Dec 2026).
+TEAL = '#5f9aa0'  # belt loader
+ORANGE = '#d08a4a'  # baggage tractor
+SLATE = '#6f8296'  # passenger stairs, baggage carts' roofs
+SKY = '#9fc0d6'  # apron bus
+RUST = '#b8574a'  # fuel dispenser
+CREAM = '#e4e2d8'  # catering truck's body
 APRON = '#9aa0a6'
 
 

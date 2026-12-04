@@ -12,11 +12,11 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import AMBER, DARK, GREY, WHITE, beacon, box, finish, start, wheel  # noqa: E402
+from common import AMBER, DARK, GREY, SKY, WHITE, beacon, box, finish, start, wheel  # noqa: E402
 
 start()
 parts = [
-	box('body', (-6.96, -1.5, 0.3), (6.96, 1.5, 3.1), WHITE, bevel=0.12),
+	box('body', (-6.96, -1.5, 0.3), (6.96, 1.5, 3.1), SKY, bevel=0.12),
 	box('windscreen', (6.9, -1.3, 1.2), (6.99, 1.3, 2.75), DARK),
 	box('rear glass', (-6.99, -1.2, 1.7), (-6.9, 1.2, 2.7), DARK),
 	box('roof unit 1', (-4.5, -0.9, 3.08), (-2.0, 0.9, 3.35), GREY, bevel=0.05),
