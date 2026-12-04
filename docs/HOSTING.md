@@ -452,3 +452,33 @@ frames.
 
 **Tried and dropped:** taking the truth to have been moving before its first report, back along its first velocity.
 It halved the alarm case but made the page-fetch case worse (0 to 37).
+
+### 7.7 Draft to airplanes.live, for the owner to send
+
+Their API answered the project's first try with 403 and a note asking for an email describing the project
+(`docs/DATA.md` §2 and §6). The address is the one in that note, contact@airplanes.live. Not sent; his to send, in
+his name. The User-Agent is the one in §7.3.
+
+> Subject: Tiny BLR, a free live model of Bengaluru airport: may it use your API?
+>
+> Hello,
+>
+> Your API asked me to write before using it, so here is what I would like to use it for.
+>
+> Tiny BLR is a small live model of Kempegowda International Airport, Bengaluru (VOBL). It draws the aircraft at
+> and around the field on a toy-like map, with their taxi routes, landings and take-offs. It is free, has no
+> adverts, collects nothing about its viewers, and its source will be public under the GPL. Each source of positions
+> is credited on the page.
+>
+> However many people watch, one server would ask you, about once every 6 seconds and only while someone is
+> watching, for aircraft within 40 nm of 13.1986 N, 77.7066 E (`/v2/point/13.1986/77.7066/40`, or whatever you
+> prefer). Its User-Agent is `tiny-blr/0.2 (Tiny BLR, a free live model of Bengaluru airport; contact <UA_CONTACT>)`.
+>
+> It will run on Cloudflare (a Worker and a Durable Object). Another network blocks requests from Workers outright;
+> if yours does too, or if you would rather it asked less often, identified itself another way, or credited you
+> differently, please say and I will do as you prefer.
+>
+> Thank you,
+>
+> <name>
+> <the page's address, once public>
