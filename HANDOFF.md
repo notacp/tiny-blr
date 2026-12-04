@@ -387,16 +387,19 @@ correctness, not speed.
 30 fps and prints the figures below. The baseline on 30 Nov 2026, before which the same figures were 14.4 / 38 / 5.45
 / 349 / 475 / 1,454 / 121:
 
-| Measure | Now (since the separation work, 1 Dec 2026) | Before it | Before the eAIP stand rules |
-|---|---|---|---|
-| ground accel p99 | 1.92 m/s² | 1.87 | 1.88 |
-| ground yaw p99 | 12.5 °/s | 13.0 | 12.8 |
-| lateral p99 | 1.15 m/s² | 1.17 | 1.12 |
-| one-frame speed steps | 49 | 47 | 44 |
-| pivots on the spot | 36 frames | 36 | 36 |
-| backwards frames | 362 | 370 | 518 |
-| air speed jumps | 25 | 27 | 27 |
-| ground overlap | 0 s | about 456 | not measured |
+| Measure | Now (4 Dec 2026, `test/faults.mjs`) | Since the separation work, 1 Dec 2026 | Before it | Before the eAIP stand rules |
+|---|---|---|---|---|
+| ground accel p99 | 1.73 m/s² | 1.92 | 1.87 | 1.88 |
+| ground yaw p99 | 10.3 °/s (max 51.1, was 899.8) | 12.5 | 13.0 | 12.8 |
+| lateral p99 | 0.86 m/s² | 1.15 | 1.17 | 1.12 |
+| one-frame speed steps | 30 | 49 | 47 | 44 |
+| pivots on the spot | 0 frames | 36 | 36 | 36 |
+| backwards frames | 0 | 362 | 370 | 518 |
+| air speed jumps | 25 | 25 | 27 | 27 |
+| ground overlap | 0 s | 0 | about 456 | not measured |
+
+Seconds over 25 kt on the ground rose from 204 to 266 on 4 Dec: a landing heard only well down 09R (VT-NCH) now
+lands ahead of where it was heard and taxis on along the runway, at its 15 m/s, to an exit that does not turn back.
 
 "Ground overlap" is how long aircraft on the ground, parked ones included, are drawn overlapping. Each aircraft is
 counted as two rectangles, its fuselage and its wing (`public/shared/footprint.js`). On the server's own recording of

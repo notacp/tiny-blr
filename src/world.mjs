@@ -83,6 +83,8 @@ const FREEZE_MS = 3_500
 const TAXI_MS = 10
 const RUNWAY_MS = 15
 const EXIT_MS = 13
+/** How hard (m/s²) a landing heard only once it is well down the runway slows on its roll-out (1.5 otherwise). */
+const BRAKE_LATE_MS2 = 2.2
 /**
  * A departure waits this far short of the runway's edge, and those behind it this far apart, in m. It is never played
  * lining up or taking off from its plan alone: only a report on the runway or in the air shows it going.
@@ -963,8 +965,12 @@ export class World {
 			const end = tr.final
 			if (end && tr.role === 'arr') {
 				const dir = unit(end.hdg)
-				const down = [end.pos[0] + dir[0] * 400, end.pos[1] + dir[1] * 400]
 				const v = clamp(last.gs, 58, 90)
+				let down = [end.pos[0] + dir[0] * 400, end.pos[1] + dir[1] * 400]
+				// Heard already over the runway beyond where it would touch down: it lands a moment ahead of where it is, never
+				// back behind it, and brakes harder to make an exit ahead (BRAKE_LATE_MS2).
+				const late = dot([p[0] - down[0], p[1] - down[1]], dir) > -3 * v
+				if (late) down = [p[0] + dir[0] * v, p[1] + dir[1] * v]
 				const far = dist(p, down)
 				const at = last.t + (far / v) * 1000
 				phases.push([last.t, last.z < 900 ? 'final' : 'approach'])
@@ -976,7 +982,7 @@ export class World {
 				}
 				pts.push([at, down[0], down[1], 0])
 				info.rw = end.id
-				this.arrive(tr, down, dir, v * 0.93, at, out)
+				this.arrive(tr, down, dir, v * 0.93, at, out, late ? BRAKE_LATE_MS2 : 1.5)
 			} else {
 				phases.push([last.t, tr.role === 'dep' ? 'climb' : tr.role === 'arr' ? 'approach' : 'overflight'])
 				const dir = unit(last.trk ?? 0)
@@ -1019,6 +1025,13 @@ export class World {
 			Object.assign(info, { go: last.t })
 		} else this.taxiOut(tr, p, t0, out, now)
 		if (info.go === undefined && last.gs < 18) this.stopShort(tr, out, now)
+		// Standing where it starts (gone quiet, it is taken to move off later): it faces the way it reports, else the way it
+		// will go, from the start, so that it is not first drawn facing nowhere and swung round when it moves.
+		if (last.gs < 1.2 && out.start[4] === undefined) {
+			const go = pts.find((q) => dist([q[1], q[2]], p) > 5)
+			const h = last.trk ?? (go && bearing(p, [go[1], go[2]]))
+			if (h !== undefined) out.start[4] = h
+		}
 		return out
 	}
 
@@ -1071,20 +1084,26 @@ export class World {
 		if (tr.role !== 'arr') out.info.waits = true
 	}
 
-	/** A landing from `p` at speed `v0` along `dir`: the roll-out, then the taxi to its stand. */
-	arrive(tr, p, dir, v0, t0, out) {
+	/** A landing from `p` at speed `v0` along `dir`: the roll-out, slowing at `brake` m/s², then the taxi to its stand. */
+	arrive(tr, p, dir, v0, t0, out, brake = 1.5) {
 		out.phases.push([t0, 'landing'])
-		const run = slowing(p, dir, v0, EXIT_MS, 1.5, t0)
+		const run = slowing(p, dir, v0, EXIT_MS, brake, t0)
 		out.pts.push(...run)
 		const at = run.at(-1) ?? [t0, p[0], p[1], 0]
 		const stand = this.targetStand(tr)
 		const from = this.g.nearest([at[1], at[2]], 150, (i) => this.g.onRunway[i] === 1)
 		if (!stand || from < 0) return
 		const nodes = this.g.nodes
-		// It leaves the runway ahead of where it has slowed, never by turning back along it.
-		const r = this.g.route(from, stand.node, { runwayCost: 1.5, allow: (a, b, kind) => kind !== RUNWAY || dot([nodes[b][0] - nodes[a][0], nodes[b][1] - nodes[a][1]], dir) > -1 })
+		// It leaves the runway ahead of where it has slowed, never by turning back along it, and not by an exit angled back
+		// for landings the other way (a hairpin from the roll-out), unless there is no other.
+		const along = (a, b) => dot([nodes[b][0] - nodes[a][0], nodes[b][1] - nodes[a][1]], dir)
+		const backward = (a, b) => along(a, b) < -0.5 * dist(nodes[a], nodes[b])
+		const reverse = (a, b) => this.g.onRunway[a] === 1 && this.g.onRunway[b] !== 1 && (backward(a, b) || this.g.adj[b].every((e) => e.to === a || backward(a, e.to)))
+		const forward = (a, b, kind) => kind !== RUNWAY || along(a, b) > -1
+		const r = this.g.route(from, stand.node, { runwayCost: 1.5, allow: (a, b, kind) => forward(a, b, kind) && !reverse(a, b) }) ?? this.g.route(from, stand.node, { runwayCost: 1.5, allow: forward })
 		if (!r) return
-		this.park(drive([[at[1], at[2]], ...this.g.points(r.path)], at[0], { v0: Math.min(v0, EXIT_MS), cap: this.cap, creep: 55 }).slice(1), stand, r, at[0], out)
+		// (Without the runway nodes it has already rolled past: it never steps back to one.)
+		this.park(drive(this.taxiFrom([at[1], at[2]], dir, r.path), at[0], { v0: Math.min(v0, EXIT_MS), cap: this.cap, creep: 55 }).slice(1), stand, r, at[0], out)
 	}
 
 	taxiIn(tr, p, t0, out) {
@@ -1296,7 +1315,15 @@ export class World {
 	 */
 	connector(here, dir, target, speed = 0) {
 		const straight = dist(here, target)
-		const direct = { pts: this.turnFirst([here, target], dir), len: straight }
+		// Rolling, and turning off its way by more than about 20 degrees where it starts: it leads off along the way it is
+		// going, so that the corner is rounded like any other (drive) instead of kinking where the line is cut.
+		const lead = (pts) => {
+			const k = pts.findIndex((q) => dist(q, here) > 24)
+			if (!dir || speed < 2 || k < 0) return pts
+			const d = dot([(pts[k][0] - here[0]) / dist(pts[k], here), (pts[k][1] - here[1]) / dist(pts[k], here)], dir)
+			return d > 0.94 || d < -0.2 ? pts : [here, [here[0] + dir[0] * 8, here[1] + dir[1] * 8], ...pts.slice(k)]
+		}
+		const direct = { pts: lead(this.turnFirst([here, target], dir)), len: straight }
 		if (straight < 30) return direct
 		const a = this.nodeFor(here, dir)
 		const b = this.g.nearest(target, 90)
@@ -1306,7 +1333,7 @@ export class World {
 		// Neither end should double back to pick up a node it has already passed.
 		while (mid.length > 1 && dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0) mid.shift()
 		while (mid.length > 1 && dot([target[0] - mid.at(-1)[0], target[1] - mid.at(-1)[1]], [mid.at(-1)[0] - mid.at(-2)[0], mid.at(-1)[1] - mid.at(-2)[1]]) < 0) mid.pop()
-		const pts = this.turnFirst(fillet(thin([here, ...mid, target]), 30), dir)
+		const pts = lead(this.turnFirst(fillet(thin([here, ...mid, target]), 30), dir))
 		return { pts, len: length(pts) }
 	}
 
@@ -1363,6 +1390,16 @@ export class World {
 			// First sight of it. In the air it is given a little past, so that it is flying when it comes into view.
 			const dir = unit(last.trk ?? 0)
 			tr.phases = tr.plan.phases
+			// On the ground it is shown standing where it was heard until its line moves off, a few seconds on: it faces, from
+			// the first, the way it then goes (rolling), or the way it reports (standing), not nowhere, to be swung round.
+			// (Not on a take-off or landing run: it is drawn moving from the first there.)
+			if (last.ground && plan[0][4] === undefined && last.gs < 20) {
+				const p0 = [plan[0][1], plan[0][2]]
+				const go = plan.find((q) => dist([q[1], q[2]], p0) > 5)
+				const way = go && bearing(p0, [go[1], go[2]])
+				const h = last.gs >= 1.2 ? (way ?? last.trk) : (last.trk ?? way)
+				if (h !== undefined) plan[0] = [...plan[0].slice(0, 4), h]
+			}
 			tr.line = lay(last.ground ? plan : [[last.t - 25_000, last.x - dir[0] * last.gs * 25, last.y - dir[1] * last.gs * 25, Math.max(0, last.z - last.vs * 25)], ...plan])
 			return
 		}
@@ -1536,6 +1573,10 @@ export class World {
 					J = Math.max(begins, from.t + 2000) + wait * 1000
 					const target = T(J)
 					const way = this.connector(from.p, from.dir, [target.p[0], target.p[1]], from.v)
+					// Never where the truth is then coming at it head-on: it would arrive one way and go on the other, rolling
+					// straight back. A later moment, with the truth past it, is reached going round.
+					const [y, z] = way.pts.slice(-2)
+					if (wait !== 180 && target.dir && y && dist(y, z) > 0.5 && dot([(z[0] - y[0]) / dist(y, z), (z[1] - y[1]) / dist(y, z)], target.dir) < -0.2) continue
 					const F0 = from.t
 					// Driven as a taxi is, slowing for its bends.
 					const run = (pace) => [...prelude, ...drive(way.pts, F0, { v0: from.v, v1: target.v, cap: (q) => hurry(q) * pace, radius: 30 }).slice(prelude.length ? 1 : 0)]
