@@ -1,6 +1,8 @@
 // Screenshots the page served by serve.mjs, after framing a view. Needs Playwright: npm i -D playwright, then
 // npx playwright install chromium.
 // usage: node tools/harness/shot.mjs out.png [--query "?night=1"] [--at x,y,scale] [--follow ID,scale] [--size 1400x900]
+//        [--up deg]: the compass direction that points up the picture (the page opens at 172)
+//        [--off out2.png]: a second picture of the same moment with the live 3D layer hidden
 //        [--wait ms]: how long to let the page run before the picture (default 2500), e.g. for jet bridges to dock
 // Set CHROME to a browser's path to use it instead of Playwright's own.
 // --at frames map metres x (east), y (north) at `scale` CSS px per metre; --follow centres an aircraft by its id.
@@ -24,9 +26,10 @@ await page.waitForFunction(() => window.tiny?.items?.length > 0, null, { timeout
 // The loading intro gone (it fades out once the first view's pictures are in).
 await page.waitForFunction(() => !document.getElementById('intro'), null, { timeout: 60_000 })
 const frame = opt('at') ? ['at', opt('at').split(',').map(Number)] : opt('follow') ? ['follow', opt('follow').split(',')] : undefined
-const result = await page.evaluate(async (frame) => {
+const result = await page.evaluate(async ([frame, up]) => {
 	const t = window.tiny
 	const v = t.view
+	if (up !== undefined) v.turn(up)
 	const centre = (x, y, z, s) => {
 		v.scale = s
 		v.cx = x * v.r[0] + y * v.r[1]
@@ -43,7 +46,7 @@ const result = await page.evaluate(async (frame) => {
 		}
 	}
 	return { aircraft: t.items.map((i) => `${i.id} ${i.ac.type ?? '?'} ${i.phase} at ${Math.round(i.x)},${Math.round(i.y)},${Math.round(i.z)}`) }
-}, frame)
+}, [frame, opt('up') === undefined ? undefined : +opt('up')])
 // Every model on screen built (they are built a few milliseconds a frame), then a moment to settle.
 await page.waitForFunction(() => !window.tiny.models || window.tiny.models.stats().building === 0, null, { timeout: 60_000 })
 await page.waitForTimeout(+opt('wait', 2500))
@@ -63,6 +66,11 @@ await page.waitForTimeout(150)
 // The 3D layer's counts once it has settled, not on its first frame.
 result.models = await page.evaluate(() => window.tiny.models?.stats?.())
 await page.screenshot({ path: out })
+// The same view at the same moment without the live 3D layer, for tools/harness/belong.py.
+if (opt('off')) {
+	await page.evaluate(() => (document.getElementById('models').style.visibility = 'hidden'))
+	await page.screenshot({ path: opt('off') })
+}
 console.log(JSON.stringify(result, null, 1))
 for (const p of problems) console.log(p)
 await browser.close()

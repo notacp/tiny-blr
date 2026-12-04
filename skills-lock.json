@@ -1,0 +1,110 @@
+{
+  "skills": {
+    "scenario-blender-animation": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "6376bc63c8a1f456ea9920aea423e7154aa3ad61821db622d2cb6ae173b8f80f",
+      "skillPath": "skills/dcc/blender/scenario-blender-animation/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-blockout": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "ea2ed374078f6d512ee3159444eef99079be2c2502e1c61955501b28b5477b90",
+      "skillPath": "skills/dcc/blender/scenario-blender-blockout/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-expert": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "64d62af72fcf823a326980fb672b3cc3dc0fde55ef2dcfc96ec5b0c3fcef71c4",
+      "skillPath": "skills/dcc/blender/scenario-blender-expert/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-export": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "38a2765d0eae942f0b31a33848487275d9a8006e4374e881b191dcaebc689765",
+      "skillPath": "skills/dcc/blender/scenario-blender-export/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-geometry-nodes": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "8d16142a916e88cebd687e505527c14977f149c3a4e15db36fed63a6375481ab",
+      "skillPath": "skills/dcc/blender/scenario-blender-geometry-nodes/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-grease-pencil": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "943271dc049fa1e0d4cfd5709c39c0cf25ad5fbe518f3f411695c7ee31266d2f",
+      "skillPath": "skills/dcc/blender/scenario-blender-grease-pencil/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-hair": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "148ca908ae44da9a48f852b9c33baf9a736535034abfbf42c2ffda06aab3de07",
+      "skillPath": "skills/dcc/blender/scenario-blender-hair/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-hard-surface": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "4db498df8fc9144b14cc5951fb2ff397e7329d382b364d365b05fb59d4dc81b3",
+      "skillPath": "skills/dcc/blender/scenario-blender-hard-surface/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-lighting-rendering": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "85afccb3effe44b3cdb6829a95b9bcefa03bb670eacf37d943efd45e9e51cf2d",
+      "skillPath": "skills/dcc/blender/scenario-blender-lighting-rendering/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-previs-storyboard": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "36f1e3cf92e6b2fc2892036e4a14b11090ca6f25abed1d59f5927cf844f40bb5",
+      "skillPath": "skills/dcc/blender/scenario-blender-previs-storyboard/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-retopology": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "26122486d228c1fb2710b9abe362200253969e88e8b1113ce6898ac839e88b01",
+      "skillPath": "skills/dcc/blender/scenario-blender-retopology/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-rigging": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "9a9134a78245a1f921f9272bf9bcd9c0c4b156f59d43600fd50712017cbb7d13",
+      "skillPath": "skills/dcc/blender/scenario-blender-rigging/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-sculpting": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "359e857f4c3aed3b759df0baee4b2052dfa01ca3f02de33328a75a9b5daeb35c",
+      "skillPath": "skills/dcc/blender/scenario-blender-sculpting/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-texturing-shading": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "a7bb218825bf10c20b699d33ae3c3119eebdce723e6a068991fd069120e5e8dc",
+      "skillPath": "skills/dcc/blender/scenario-blender-texturing-shading/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    },
+    "scenario-blender-uv-baking": {
+      "commit": "90a863e445c8db41c580fd489842c4e905474efe",
+      "computedHash": "a77a60fdde46873f179033208f3fcf34e7f1f4161a1a8f35560bddf15581760f",
+      "skillPath": "skills/dcc/blender/scenario-blender-uv-baking/SKILL.md",
+      "source": "scenario-labs/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

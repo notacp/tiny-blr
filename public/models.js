@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, busShape, carsFor, carShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { trafficFor, vehicleAt, outShare } from './traffic.js'
@@ -31,6 +31,37 @@ const OUTLINE_PX = 1.0
 const OUTLINE_MIN_PX = 0.4
 const OUTLINE_FULL_AT_PX = 120
 const INK = '#2a303a'
+// The scene grade (docs/BLEND.md §3.1 to §3.3): what makes every live model's colour, line and shadow the painted
+// scene's. All in the screen's own values (sRGB, 0 to 1). `grade` (0 none, 1 full) sets how much of it is applied.
+/** Paint keeps this share of its distance from its own grey: the loudest (tug yellow, 0.9 saturated) comes to 0.55. */
+const GRADE_SATURATION = 0.58
+/** The day's light on the scene: the apron's own rgb(214 211 201), brought up to a white. */
+const GRADE_PAPER = [1, 211 / 214, 201 / 214]
+/** Nothing is darker than this (the ground's darkest hundredth is 0.34; tyres come to a little under it). */
+const GRADE_FLOOR = 0.26
+/** Brightness is bent over from the knee towards the ceiling: lit white lands just above the apron (0.83). */
+const GRADE_KNEE = 0.72
+const GRADE_CEILING = 0.9
+/** The three tones of the fill, of 255: as they were, and nearer each other as the paintings shade. */
+const TONES = [[168, 212, 255], [205, 232, 255]]
+/** The ground's ink, rgb(42 48 58), which the ground lays at 0.55 strength; an outline is its fill's own colour */
+/** darkened by OUTLINE_DARKEN and mixed half way to that ink, laid at the same strength. */
+const GROUND_INK = [42 / 255, 48 / 255, 58 / 255]
+const INK_STRENGTH = 0.55
+const OUTLINE_DARKEN = 0.45
+/**
+ * The night's tint over the ground (tiles.js NIGHT, at 0.72 × night): graded models take the same colour, a little
+ * less of it, as they stand on aprons and roads under lamps, where the ground has pools of light laid over the tint.
+ */
+const NIGHT_TINT = [10 / 255, 17 / 255, 40 / 255]
+const NIGHT_STRENGTH = 0.72 * 0.86
+/** The contact shade: how dark at most, under what touches the ground; none under what is this high (m); its blur (m). */
+const CONTACT_SHADE = 0.18
+const CONTACT_M = 6
+const CONTACT_BLUR_M = 0.6
+/** A cast shadow as the bake gives buildings (basemap.js): this colour at this strength × the sun's. */
+const CAST_COLOUR = '#18202e'
+const CAST_SHADE = 0.2
 /** The white of car park bay lines. */
 const BAY_PAINT = '#f4f4ef'
 const SHADOW_COLOUR = '#0e1624'
@@ -69,7 +100,10 @@ const PART = { fuselage: 0, body: 1, gear: 2, blades: 3, tug: 4, crew: 5, noseGe
 const PANELS = 10
 /** Two wing walkers at the wingtips during pushback, one part after the moving surfaces. */
 PART.walkers = PART.panel + PANELS
-const PARTS = PART.walkers + 1
+/** The turnaround vehicles with a second shape for driving (a belt loader's belt down), each a part after the walkers. */
+const TWO_STATE = ['belt', 'belt2']
+PART.travel = PART.walkers + 1
+const PARTS = PART.travel + TWO_STATE.length
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
 /** A bridge serves the stand nearest where it rests, within this distance (m). */
@@ -223,12 +257,31 @@ mat4 partMatrix() {
 vec4 ownValues() { return texelFetch(uParts, ivec2(${ROW - 1}, gl_InstanceID), 0); }
 `
 
+// The scene grade, for any fragment shader: `graded(c)` is screen colour c as the scene would have it; uGrade is how
+// much of that to take, uNight the ground's night tint (rgb) and its strength now (a).
+const GRADE = `
+uniform float uGrade;
+uniform vec4 uNight;
+vec3 graded(vec3 c) {
+	float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+	vec3 g = mix(vec3(y), c, ${GRADE_SATURATION}) * vec3(${GRADE_PAPER.map((v) => v.toFixed(4)).join(', ')});
+	g = ${GRADE_FLOOR} + ${(1 - GRADE_FLOOR).toFixed(2)} * g;
+	float v = max(g.r, max(g.g, g.b));
+	float bent = min(v, ${GRADE_KNEE}) + ${(GRADE_CEILING - GRADE_KNEE).toFixed(2)} * (1.0 - exp(-max(v - ${GRADE_KNEE}, 0.0) / ${(GRADE_CEILING - GRADE_KNEE).toFixed(2)}));
+	return g * bent / max(v, 1e-4);
+}
+vec3 inScene(vec3 c) {
+	return mix(mix(c, graded(c), uGrade), uNight.rgb, uNight.a);
+}`
+
 // The outline: pushed out along its outline normal by a width in metres, in the world, so the instance's scale and
 // the part's own scale do not thin it.
 const OUTLINE_VERTEX = `${PARTS_VERTEX}
 attribute vec3 outlineNormal;
 uniform float uWidth;
+varying vec3 vPaint;
 void main() {
+	vPaint = color;
 	mat4 m = modelMatrix * instanceMatrix * partMatrix();
 	vec4 w = m * vec4(position, 1.0);
 	vec3 n = mat3(m) * outlineNormal;
@@ -236,25 +289,40 @@ void main() {
 	if (l > 1e-6) w.xyz += n / l * length(outlineNormal) * uWidth;
 	gl_Position = projectionMatrix * viewMatrix * w;
 }`
-const OUTLINE_FRAGMENT = `
+// Its colour: the fill's own (its paint in the shade's light, uLit, graded) darkened and mixed towards the ground's
+// ink, at the strength the ground's lines have; with no grade, the plain ink it was.
+const OUTLINE_FRAGMENT = `${GRADE}
 uniform vec3 uColour;
-void main() { gl_FragColor = vec4(uColour, 1.0); }`
+uniform vec3 uLit;
+varying vec3 vPaint;
+void main() {
+	vec3 fill = graded(pow(vPaint * uLit, vec3(1.0 / 2.2)));
+	vec3 line = mix(fill, mix(fill * ${OUTLINE_DARKEN}, vec3(${GROUND_INK.map((v) => v.toFixed(4)).join(', ')}), 0.5), ${INK_STRENGTH});
+	gl_FragColor = vec4(mix(mix(uColour, line, uGrade), uNight.rgb, uNight.a), 1.0);
+}`
 
 // The shadow: the model flattened onto the ground along the light (uLight is the ground shift east and south per metre
-// of height), writing how dark this aircraft's shadow is.
-const SHADOW_VERTEX = `${PARTS_VERTEX}
+// of height), writing how dark this aircraft's shadow is, into the picture's red. With uContact 1 it is the contact
+// shade instead, into the green: the model's plan shape straight down, darkest under what touches the ground and
+// none under what is CONTACT_M up (so a wheel and a vehicle sit on the apron, and an aircraft in the air has none).
+// SHADOW_PLAIN is the same for a model with no parts (a car, a person), which has only the contact shade.
+const shadowVertex = (parts) => `${parts ? PARTS_VERTEX : ''}
 uniform vec2 uLight;
+uniform float uContact;
 varying float vDark;
 void main() {
-	vec4 w = modelMatrix * instanceMatrix * partMatrix() * vec4(position, 1.0);
-	w.xz -= w.y * uLight;
+	vec4 w = modelMatrix * instanceMatrix * ${parts ? 'partMatrix() * ' : ''}vec4(position, 1.0);
+	vDark = mix(${parts ? 'ownValues().x' : '0.0'}, clamp(1.0 - w.y / ${CONTACT_M.toFixed(1)}, 0.0, 1.0), uContact);
+	w.xz -= w.y * uLight * (1.0 - uContact);
 	w.y = 0.0;
-	vDark = ownValues().x;
 	gl_Position = projectionMatrix * viewMatrix * w;
 }`
+const SHADOW_VERTEX = shadowVertex(true)
+const SHADOW_PLAIN = shadowVertex(false)
 const SHADOW_FRAGMENT = `
+uniform float uContact;
 varying float vDark;
-void main() { gl_FragColor = vec4(vDark); }`
+void main() { gl_FragColor = vec4(vDark * (1.0 - uContact), vDark * uContact, 0.0, 0.0); }`
 
 // The shadow picture laid on the screen: nine taps between texels, weighted 1-2-1, for a soft edge.
 const COMPOSITE_VERTEX = `
@@ -263,14 +331,24 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
 const COMPOSITE_FRAGMENT = `
 uniform sampler2D uShadow;
 uniform vec2 uStep;
+uniform vec2 uStepContact;
 uniform vec3 uColour;
 uniform float uShade;
+uniform float uContactShade;
 varying vec2 vUv;
 void main() {
+	// The cast shadow (red) and the contact shade (green, blurred wider), one over the other.
 	float s = 0.0;
+	float c = 0.0;
 	for (int i = -1; i <= 1; i++)
-		for (int j = -1; j <= 1; j++) s += texture2D(uShadow, vUv + vec2(i, j) * uStep).r * float((2 - abs(i)) * (2 - abs(j)));
-	gl_FragColor = vec4(uColour, uShade * s / 16.0);
+		for (int j = -1; j <= 1; j++) {
+			float w = float((2 - abs(i)) * (2 - abs(j)));
+			s += texture2D(uShadow, vUv + vec2(i, j) * uStep).r * w;
+			c += texture2D(uShadow, vUv + vec2(i, j) * uStepContact).g * w;
+		}
+	s *= uShade / 16.0;
+	c *= uContactShade / 16.0;
+	gl_FragColor = vec4(uColour, s + c * (1.0 - s));
 	#include <colorspace_fragment>
 }`
 
@@ -320,6 +398,8 @@ const LAMPS = {
 	strobeR: { colour: '#ffffff', size: 3.2, on: 4 },
 	landing: { colour: '#fff4d6', size: 3.4, on: 8 },
 	taxi: { colour: '#fff4d6', size: 2.4, on: 16 },
+	// A ground vehicle's beacon: lit by night while the vehicle is out, whatever the aircraft's switches.
+	amber: { colour: '#ffb020', size: 1.0, on: 0 },
 }
 
 /** Which of an aircraft's lamps are lit now, as bits: 1 navigation, 2 beacon, 4 strobes, 8 landing, 16 taxi. */
@@ -364,31 +444,59 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	scene.add(ambient)
 
 	// Flat fills in three close tones (shade, half-light, light) and crisp ink outlines, as the line-art tiles are drawn.
-	const tones = new THREE.DataTexture(new Uint8Array([168, 212, 255]), 3, 1, THREE.RedFormat)
+	const tones = new THREE.DataTexture(new Uint8Array(TONES[0]), 3, 1, THREE.RedFormat)
 	tones.minFilter = tones.magFilter = THREE.NearestFilter
 	tones.needsUpdate = true
 	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
 	const ink = { value: new THREE.Color(INK) }
 	const light = { value: new THREE.Vector2() }
+	// The scene grade's strength, the night's tint and the light on a shaded face, shared by every live material.
+	const grade = { value: 1 }
+	const nightTint = { value: new THREE.Vector4(...NIGHT_TINT, 0) }
+	const shadeLight = { value: new THREE.Color() }
+	/** Puts the scene grade at the end of a built-in material's fragment shader; `also` makes its other changes. */
+	const inScene = (m, key, also) => {
+		m.onBeforeCompile = (shader) => {
+			also?.(shader)
+			Object.assign(shader.uniforms, { uGrade: grade, uNight: nightTint })
+			shader.fragmentShader = `${GRADE}\n${shader.fragmentShader}`.replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\ngl_FragColor.rgb = inScene(gl_FragColor.rgb);')
+		}
+		m.customProgramCacheKey = () => key
+		return m
+	}
+	/** The fill of what is live but has no parts (cars on the roads and in the car parks, people); scenery keeps `painted`. */
+	const livePainted = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'live')
+	/** Their contact shade (they cast no shadow of their own). */
+	const plainContact = new THREE.ShaderMaterial({
+		vertexShader: SHADOW_PLAIN, fragmentShader: SHADOW_FRAGMENT, uniforms: { uLight: light, uContact: { value: 1 } }, depthTest: false, depthWrite: false,
+		blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+	})
+	/** `mesh` with its contact shade: a second mesh in the shadow picture that shares its instances. */
+	const grounded = (mesh) => {
+		const shade = new THREE.InstancedMesh(mesh.geometry, plainContact, mesh.instanceMatrix.count)
+		shade.instanceMatrix = mesh.instanceMatrix
+		shade.frustumCulled = false
+		shadowScene.add(shade)
+		mesh.userData.shade = shade
+		return mesh
+	}
 
 	/** A toon material whose vertices are moved by their part's matrix; only the fuselage (part 0) takes the `map`. */
 	const partsToon = (parts, map) => {
 		const m = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones, ...(map && { map }) })
-		m.onBeforeCompile = (shader) => {
+		return inScene(m, 'parts', (shader) => {
 			shader.uniforms.uParts = parts
 			shader.vertexShader = `${PARTS_VERTEX}\nvarying float vMapped;\n${shader.vertexShader}`
 				.replace('#include <beginnormal_vertex>', 'mat4 partM = partMatrix();\nvMapped = part < 0.5 ? 1.0 : 0.0;\n#include <beginnormal_vertex>\nobjectNormal = mat3(partM) * objectNormal;')
 				.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = (partM * vec4(transformed, 1.0)).xyz;')
 			shader.fragmentShader = `varying float vMapped;\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}')
-		}
-		m.customProgramCacheKey = () => 'parts'
-		return m
+		})
 	}
-	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, uniforms: { uParts: parts, uWidth: width, uColour: ink } })
-	// Overlapping shadows keep the darker of the two (MAX), rather than adding up.
-	const partsShadow = (parts) =>
+	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, uLit: shadeLight } })
+	// Overlapping shadows keep the darker of the two (MAX), rather than adding up. `contact` 1: the contact shade.
+	const partsShadow = (parts, contact = 0) =>
 		new THREE.ShaderMaterial({
-			vertexShader: SHADOW_VERTEX, fragmentShader: SHADOW_FRAGMENT, uniforms: { uParts: parts, uLight: light }, depthTest: false, depthWrite: false,
+			vertexShader: SHADOW_VERTEX, fragmentShader: SHADOW_FRAGMENT, uniforms: { uParts: parts, uLight: light, uContact: { value: contact } }, depthTest: false, depthWrite: false,
 			blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
 		})
 
@@ -402,13 +510,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		b.fill = partsToon(b.parts, map)
 		b.edgeMaterial = partsOutline(b.parts, b.width)
 		b.shadowMaterial = shadow ? partsShadow(b.parts) : undefined
+		b.contactMaterial = partsShadow(b.parts, 1)
 		b.fit = (n) => {
 			if (n <= b.cap) return
 			b.cap = Math.max(4, 2 ** Math.ceil(Math.log2(n)))
 			b.data = new Float32Array(ROW * b.cap * 4)
 			b.parts.value?.dispose()
 			b.parts.value = new THREE.DataTexture(b.data, ROW, b.cap, THREE.RGBAFormat, THREE.FloatType)
-			for (const m of [b.mesh, b.edge, b.shade]) m?.removeFromParent()
+			for (const m of [b.mesh, b.edge, b.shade, b.touch]) m?.removeFromParent()
 			b.mesh = new THREE.InstancedMesh(geometry, b.fill, b.cap)
 			b.edge = new THREE.InstancedMesh(geometry, b.edgeMaterial, b.cap)
 			b.edge.instanceMatrix = b.mesh.instanceMatrix
@@ -418,13 +527,16 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				b.shade.instanceMatrix = b.mesh.instanceMatrix
 				shadowScene.add(b.shade)
 			}
-			for (const m of [b.mesh, b.edge, b.shade]) if (m) m.frustumCulled = false
+			b.touch = new THREE.InstancedMesh(geometry, b.contactMaterial, b.cap)
+			b.touch.instanceMatrix = b.mesh.instanceMatrix
+			shadowScene.add(b.touch)
+			for (const m of [b.mesh, b.edge, b.shade, b.touch]) if (m) m.frustumCulled = false
 			moved = true
 		}
 		/** Shows the first `n` instances, their matrices and parts as written since. */
 		b.show = (n) => {
 			b.count = n
-			for (const m of [b.mesh, b.edge, b.shade]) if (m) {
+			for (const m of [b.mesh, b.edge, b.shade, b.touch]) if (m) {
 				m.count = n
 				m.visible = n > 0
 			}
@@ -517,7 +629,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const plain = (ref) => ref.replace(/^0+(?=\d)/, '')
 	const guided = new Set((airport.dockingGuidance ?? []).map(plain))
 	const marshalled = (airport.stands ?? []).filter((st) => airport.dockingGuidance?.length && !st.ref.startsWith('#') && !guided.has(plain(st.ref)))
-	const marshallers = new THREE.InstancedMesh(personShape('#ff7a1a', true), painted, Math.max(1, marshalled.length))
+	const marshallers = grounded(new THREE.InstancedMesh(personShape('#ff7a1a', true), livePainted, Math.max(1, marshalled.length)))
 	marshallers.frustumCulled = false
 	marshallers.count = 0
 	scene.add(marshallers)
@@ -538,7 +650,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	)
 	scene.add(lampHeads)
 	const parked = carsFor(airport.parking ?? [])
-	const cars = new THREE.InstancedMesh(carShape(), painted, Math.max(1, parked.length))
+	const cars = grounded(new THREE.InstancedMesh(carShape(), livePainted, Math.max(1, parked.length)))
 	cars.count = parked.length
 	{
 		const m = new THREE.Matrix4()
@@ -637,7 +749,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const fleets = {}
 	for (const [kind, shape] of [['car', carShape()], ['cab', carShape()], ['bus', busShape()]]) {
 		const n = Math.max(1, traffic.vehicles.filter((c) => c.kind === kind).length)
-		const mesh = new THREE.InstancedMesh(shape, painted, n)
+		const mesh = grounded(new THREE.InstancedMesh(shape, livePainted, n))
 		mesh.frustumCulled = false
 		mesh.count = 0
 		scene.add(mesh)
@@ -703,7 +815,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		new THREE.PlaneGeometry(2, 2),
 		new THREE.ShaderMaterial({
 			vertexShader: COMPOSITE_VERTEX, fragmentShader: COMPOSITE_FRAGMENT, transparent: true, depthTest: false, depthWrite: false,
-			uniforms: { uShadow: { value: shadowTarget.texture }, uStep: { value: new THREE.Vector2() }, uColour: { value: new THREE.Color(SHADOW_COLOUR) }, uShade: { value: 0 } },
+			uniforms: { uShadow: { value: shadowTarget.texture }, uStep: { value: new THREE.Vector2() }, uStepContact: { value: new THREE.Vector2() }, uColour: { value: new THREE.Color(SHADOW_COLOUR) }, uShade: { value: 0 }, uContactShade: { value: 0 } },
 		}),
 	)
 	composite.frustumCulled = false
@@ -712,6 +824,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	/** The road each turnaround vehicle takes to a stand, where the map has the service roads. */
 	const serviceWay = serviceWays(airport.service)
 	const tugGeometry = buildTug()
+	const tugBeacon = beaconOf('tug')
 	const kinds = new Map()
 	/** Kinds still being built, a step at a time; those on screen now go first. */
 	const queue = []
@@ -759,11 +872,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			...blades.map((g) => [g, PART.blades]),
 			[tugGeometry, PART.tug],
 			...SERVICE.map((name, v) => [crews[name]?.g, PART.crew + v]),
+			...TWO_STATE.map((name, v) => [crews[name]?.moving, PART.travel + v]),
 			[walkers(a.shape), PART.walkers],
 		])
 		yield
 		renderer.initTexture(a.livery)
-		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
+		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
 	}
@@ -779,9 +893,11 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const v = new THREE.Vector3()
 	const one = new THREE.Vector3()
 	const up = new THREE.Vector3(0, 1, 0)
+	const v3 = new THREE.Color()
+	const castColour = new THREE.Color(CAST_COLOUR)
 	const turn = new THREE.Euler(0, 0, 0, 'ZXY')
 	const identity = new THREE.Matrix4()
-	const tugAt = new THREE.Matrix4().makeTranslation(2.6, 0, 0)
+	const tugAt = new THREE.Matrix4().makeTranslation(0.2, 0, 0) // the towbar's head just ahead of the nose wheel
 	const S = new THREE.Matrix4()
 	let W = 1
 	let H = 1
@@ -863,7 +979,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
-			let key = `${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
+			let key = `${grade.value} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last) return
 			last = key
@@ -882,6 +998,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				}
 			marshallers.instanceMatrix.needsUpdate = true
 			marshallers.visible = marshallers.count > 0
+			marshallers.userData.shade.count = marshallers.count
+			marshallers.userData.shade.visible = marshallers.visible
 
 			// Road traffic, where the view can see it.
 			for (const mesh of Object.values(fleets)) mesh.count = 0
@@ -906,6 +1024,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				mesh.instanceMatrix.needsUpdate = true
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 				mesh.visible = mesh.count > 0
+				mesh.userData.shade.count = mesh.count
+				mesh.userData.shade.visible = mesh.visible
 			}
 
 			// The clouds drift, and darken with the night.
@@ -933,19 +1053,33 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const toSun = new THREE.Vector3(Math.sin(sunAt.az * D) * Math.cos(el), Math.sin(el), -Math.cos(sunAt.az * D) * Math.cos(el))
 			sun.position.copy(toSun)
 			// (three.js divides by π: these give about 0.95 in full light, 0.8 in half light and 0.7 in shade.)
-			sun.intensity = 1.9 * (1 - night) + 0.35 * night
-			sun.color.set(night > 0.5 ? '#9fb3d9' : '#fff6e8')
-			ambient.intensity = 1.05 * (1 - night) + 0.75 * night
-			ambient.color.set(night > 0.5 ? '#7d8fb8' : '#ffffff')
+			// With the scene grade the models keep the day's light and take the ground's night tint instead (one light for
+			// ground and models); `dim` is how much of the old night lighting is left.
+			const g = grade.value
+			const dim = night * (1 - g)
+			nightTint.value.w = night > 0.05 ? NIGHT_STRENGTH * night * g : 0
+			sun.intensity = 1.9 * (1 - dim) + 0.35 * dim
+			sun.color.set(dim > 0.5 ? '#9fb3d9' : '#fff6e8')
+			ambient.intensity = 1.05 * (1 - dim) + 0.75 * dim
+			ambient.color.set(dim > 0.5 ? '#7d8fb8' : '#ffffff')
+			// The light on a shaded face (the fill's darkest tone), for the outlines.
+			shadeLight.value.copy(ambient.color).multiplyScalar(ambient.intensity / Math.PI).add(v3.copy(sun.color).multiplyScalar(((sun.intensity / Math.PI) * tones.image.data[0]) / 255))
 			// The shadow falls along the sun's rays onto the ground; at night, faintly straight down (a contact shadow).
 			const l = shadow.k > 0.05 ? toSun : up
 			light.value.set(l.x / l.y, l.z / l.y)
-			const shade = shadow.k > 0.05 ? 0.12 + 0.2 * shadow.k : 0.12
+			// Graded, the cast shadow is the bake's (its colour, its strength × the sun's) and the contact shade does what
+			// the faint straight-down shadow did at night.
+			const shade = (shadow.k > 0.05 ? 0.12 + 0.2 * shadow.k : 0.12) * (1 - g) + CAST_SHADE * shadow.k * g
 			const blur = Math.min(SHADOW_BLUR_PX[1], Math.max(SHADOW_BLUR_PX[0], SHADOW_BLUR_M * s)) * dpr
-			composite.material.uniforms.uStep.value.set(blur / shadowTarget.width, blur / shadowTarget.height)
-			composite.material.uniforms.uShade.value = shade
+			const wide = Math.min(SHADOW_BLUR_PX[1] * 2, Math.max(SHADOW_BLUR_PX[0], CONTACT_BLUR_M * s)) * dpr
+			const cu = composite.material.uniforms
+			cu.uStep.value.set(blur / shadowTarget.width, blur / shadowTarget.height)
+			cu.uStepContact.value.set(wide / shadowTarget.width, wide / shadowTarget.height)
+			cu.uShade.value = shade
+			cu.uContactShade.value = CONTACT_SHADE * g
+			cu.uColour.value.set(SHADOW_COLOUR).lerp(castColour, g)
 
-			bridges.mesh.visible = bridges.edge.visible = !bake && s > 0.12
+			bridges.mesh.visible = bridges.edge.visible = bridges.touch.visible = !bake && s > 0.12
 			bridges.width.value = outlinePx(BRIDGE_M * s) / s
 			arms.width.value = bridges.width.value
 			// Each moving bridge, its parts placed in the world (three.js axes: x east, y up, z south).
@@ -970,7 +1104,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					arms.part(i, 3, m.makeTranslation(d.pivot[0] + u[0] * sp, 0, -(d.pivot[1] + u[1] * sp)).multiply(t.makeRotationY(yaw)))
 				})
 				arms.show(splits.length)
-				arms.mesh.visible = arms.edge.visible = !bake && s > 0.12 && splits.length > 0
+				arms.mesh.visible = arms.edge.visible = arms.touch.visible = !bake && s > 0.12 && splits.length > 0
 			}
 			edges.visible = !onTiles && s > 0.2
 			mastMesh.visible = s > 0.25
@@ -980,7 +1114,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
-			cars.visible = !onTiles && s > 0.3
+			cars.visible = cars.userData.shade.visible = !onTiles && s > 0.3
+			cars.userData.shade.count = cars.count
 			bayLines.visible = !onTiles && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
@@ -1005,7 +1140,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			let nDiscs = 0
 			pools.fit(items.length * 2)
 			discs.fit(items.length * 4)
-			lampsFit(items.length * 10)
+			lampsFit(items.length * (10 + 1 + CREWS))
 			shownCount = 0
 			items.forEach((it, i) => {
 				const kind = kindsNow[i]
@@ -1039,6 +1174,19 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				})
 				for (let j = kind.panels.length; j < PANELS; j++) kind.part(n, PART.panel + j, undefined)
 				kind.part(n, PART.tug, it.towed && s > 0.25 ? tugAt : undefined)
+				/**
+				 * A ground vehicle's amber beacon by night: `at` in the vehicle's frame, `mat` where the vehicle is. Steady, not
+				 * flashing, so that a parked aircraft's vehicles ask for no new frames (docs/SMOOTHNESS.md §3.3).
+				 */
+				const amber = (at, mat) => {
+					if (!at || night <= 0.3) return
+					v.copy(at).applyMatrix4(mat).applyMatrix4(root)
+					const a = lamps.geometry.attributes
+					a.position.setXYZ(nLamps, v.x, v.y, v.z)
+					a.lampColour.setXYZ(nLamps, lampColours.amber.r, lampColours.amber.g, lampColours.amber.b)
+					a.size.setX(nLamps++, Math.max(LAMPS.amber.size, 5 / s))
+				}
+				if (it.towed && s > 0.25) amber(tugBeacon, tugAt)
 				kind.part(n, PART.walkers, it.towed && s > 0.6 ? identity : undefined)
 				// The turnaround: each vehicle that comes to this aircraft drives in from the service road on its right, in turn,
 				// after it has parked; an aircraft already parked when the page opened has them all in place.
@@ -1049,7 +1197,17 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					const spot = kind.crewAt[c]
 					const comes = spot && since !== undefined && s > 0.45 && ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c]
 					const due = comes ? (tick - since) / 1000 - SERVICE_DUE_S[c] : -1
-					if (due < 0) return kind.part(n, PART.crew + c, undefined)
+					// A vehicle with two shapes drives in its travelling one and works in the other.
+					const travel = TWO_STATE.indexOf(name)
+					const show = (mat, arrived = true) => {
+						kind.part(n, PART.crew + c, arrived ? mat : undefined)
+						if (travel >= 0) kind.part(n, PART.travel + travel, arrived ? undefined : mat)
+						if (mat) amber(kind.crewBeacon[c], mat)
+					}
+					if (due < 0) return show(undefined)
+					/** The way it faces at work, and how far it has turned to that from the way it drives (0 to 1). */
+					const stand = spot[2] ?? 0
+					const turned = (share) => Math.min(1, Math.max(0, (share - 0.55) / 0.45))
 					const way = serviceWay([it.x, it.y], c)
 					if (way) {
 						// Along the service road, then straight to its place by the aircraft. The road is in map metres;
@@ -1068,16 +1226,17 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						const [a, b] = [pts[k - 1], pts[k]]
 						const share = Math.min(1, left / (stretch(k) || 1))
 						// Facing the way it drives; on the last stretch, straightening up to how it stands at work.
-						const yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]) * (k === pts.length - 1 ? 1 - Math.min(1, Math.max(0, (share - 0.55) / 0.45)) : 1)
+						const t = k === pts.length - 1 ? turned(share) : 0
+						const yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]) * (1 - t) + stand * t
 						m.makeTranslation(a[0] + (b[0] - a[0]) * share, 0, a[1] + (b[1] - a[1]) * share).multiply(m2.makeRotationY(yaw))
-						return kind.part(n, PART.crew + c, m)
+						return show(m, k === pts.length - 1 && share >= 1)
 					}
 					const p = Math.min(1, due / SERVICE_DRIVE_S)
 					const e = p * p * (3 - 2 * p)
 					// Facing the way it drives, straightening up over the last part of the way in.
-					const yaw = Math.atan2(SERVICE_FROM[1], -SERVICE_FROM[0]) * (1 - Math.min(1, Math.max(0, (p - 0.55) / 0.45)))
+					const yaw = Math.atan2(SERVICE_FROM[1], -SERVICE_FROM[0]) * (1 - turned(p)) + stand * turned(p)
 					m.makeTranslation(spot[0] + SERVICE_FROM[0] * (1 - e), 0, spot[1] + SERVICE_FROM[1] * (1 - e)).multiply(m2.makeRotationY(yaw))
-					kind.part(n, PART.crew + c, m)
+					show(m, p >= 1)
 				})
 				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
 
@@ -1127,7 +1286,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			renders++
 		},
 
-		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
+		/** Sets how much of the scene grade the live models take (docs/BLEND.md §3.1): 0 none, as they were; 1 full. */
+		grade(k) {
+			grade.value = Math.max(0, Math.min(1, k))
+			tones.image.data.set(TONES[0].map((a, i) => Math.round(a + (TONES[1][i] - a) * grade.value)))
+			tones.needsUpdate = true
+			last = ''
+		},
+
 		/** Whether baked tiles show under this layer: the static models are then in the tiles, not drawn here. */
 		tiled(on) {
 			if (on === onTiles) return
@@ -1155,6 +1321,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			dress()
 		},
 
+		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
 		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }

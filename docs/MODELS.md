@@ -148,3 +148,44 @@ No new airframes and no Blender here.
 
 (Claude Code: the Blender version installed, the choice in §2.3 and §5, what each model's sheet still gets wrong,
 the outline width chosen, and what was left.)
+
+### Set-up and the first two models, 3 Dec 2026
+
+Stopped here for the owner to look, as §4 asks. Nothing is committed.
+
+- **Blender 5.2.5 LTS**, from blender.org's disk image (checksum matched), in `/Applications`. Homebrew's cask is
+  already at 5.3.0, so it was not used. Nothing broke.
+- **Skills:** the fifteen `scenario-blender-*` skills, in `.claude/skills/` with `skills-lock.json` (3.4 MB, MIT).
+  Used: the lead's gate `bx_audit.deliverable()` and the export skill's `bx_export.export()`. The hard-surface skill's
+  method is used cut down (`tools/models/common.py` `_part`): one chamfer, hardened and weighted normals. Its own
+  toolkit works in millimetre bevels with three segments, which cost triangles and do not show at 8 px/m. The review
+  sheet is our own (`common.py` `sheet`), since §4.3 wants the page's view and true size, which `bx_review` has not.
+  The model scripts import the skills from `.claude/skills/`: a clean checkout needs that folder committed, or
+  `npx skills install` first. Owner to choose.
+- **§2.3: the packed file.** `tools/models/pack.mjs` turns `assets/models/*.glb` into `public/models/vehicles.json`
+  (positions in mm, normals, a palette and each vertex's colour, triangles, the beacon's place), read with one
+  `fetch` at the top of `aircraft3d.js`. Why not `GLTFLoader`: it is some 100 KB of loader for materials, textures
+  and scenes the page must then strip, and it loads each file on its own; the page wants only arrays for the
+  instancing that is there. Three models are 70 KB (8 KB gzipped). At this rate all twelve are near the 300 KB limit
+  uncompressed: if the server does not gzip, change the file to binary then.
+- **The turn** is settled in the export: Blender's x forward, y left, z up goes out as glTF's (x, z, -y), which is
+  the page's model frame as it stands (`B()` in `aircraft3d.js`). Tested with the tug, whose cab is off to one side:
+  the beacon, placed in Blender on the cab's roof, lands on the cab's roof in the page.
+- **Pushback tug** (`tug.py`, TLD TMX-150, 440 triangles): gate passes. Built to the maker's 4.5 × 2.0 × 1.99 m, which
+  is smaller than §3's rough 5 × 2.4. With the aircraft's nose up the screen the nose hides most of it and the bar;
+  from the side it reads at once. The cab was moved to the far end after the first look in the page, where it sat
+  under the nose. Still wrong: at 4 px/m it is a yellow block with a white dot.
+- **Belt loader** (`belt_loader.py`, TLD NBL, 436 triangles, belt down and up): gate passes. It now stands square to
+  the fuselage at the forward hold (it lay along it before), drives in with the belt down and works with it up
+  (`TWO_STATE` in `models.js`: a second part for the travelling shape; `at` carries the way it faces at work). The NBL
+  has an open seat beside the boom, not §3's cab at the low end; built as the maker has it. Still wrong: the belt's
+  front is fixed at 2.1 m, a narrowbody's sill, so on a widebody it stops short of the hold; the rails are under a
+  pixel wide at 4 px/m and show only as the outline.
+- **Beacons** are steady amber points by night, not flashing: a flash would ask for new frames round every parked
+  aircraft (`docs/SMOOTHNESS.md` §3.3).
+- **Added for looking:** `?tug=1` hooks a tug to every parked aircraft (the recording at the harness's moment has no
+  pushback); `shot.mjs --up deg` turns the view.
+- **Checks:** `npm test` ok. `tools/replay.mjs` reads nothing that changed. Draw calls 17 to 31 in the pictures
+  taken (limit 60 on the apron). Each script run twice gives the same GLB. No cracked outline seen at 8, 16 or
+  22 px/m. Pictures: `docs/reference/models-tug-belt-in-page.jpg`, `models-tug-belt-sheets.jpg`.
+- **Left:** the other ten vehicles of §3, §5, §6, and §7's before-and-after pictures.

@@ -9,3 +9,4 @@ out/
 public/tiles/
 public/tiles-styled/
 local/
+__pycache__/

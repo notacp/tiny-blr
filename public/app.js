@@ -21,6 +21,8 @@ const POLL_MS = 2500
 const params = new URLSearchParams(location.search)
 /** `?bake=1`: the page draws only the static map, one tile at a time, for tools/bake (HANDOFF §5, Phase 3). */
 const bake = params.get('bake') === '1'
+/** For looking at the pushback tug (docs/MODELS.md): ?tug=1 hooks one to every parked aircraft. */
+const showTug = params.get('tug') === '1'
 const PAD = bake ? 0 : 0.3
 /** Baked tiles: this many pixels square, at this many pixels per metre (HANDOFF §4.1). */
 const TILE_PX = 1024
@@ -583,7 +585,7 @@ function frame(ts) {
 			drawn.push({
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
-				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed, ghost: it.parked?.assumed,
+				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed || (showTug && it.phase === 'parked'), ghost: it.parked?.assumed,
 				serviced: it.phase === 'parked', phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
@@ -1081,6 +1083,8 @@ try {
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0' })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
+	// `?grade=0.5`: how much of the scene grade the live models take (docs/BLEND.md); full without it, none in the bake.
+	models?.grade(bake ? 0 : Number(params.get('grade') ?? 1))
 	tiles.settled.then(() => models?.baked((x, y) => !!tiles.layer?.has(x, y)))
 	resize()
 	sky()

@@ -131,6 +131,24 @@ function mirrored(geometry) {
 	return outward(g)
 }
 
+/** The vehicles modelled in Blender (tools/models/*.py), packed by tools/models/pack.mjs: one fetch for all of them. */
+const VEHICLES = await fetch(new URL('./models/vehicles.json', import.meta.url)).then((r) => r.json())
+
+/** A packed vehicle as a geometry in the model frame (x forward, y up, z right; metres), with its vertex colours. */
+function fromPack(name) {
+	const v = VEHICLES[name]
+	const palette = v.colours.map((c) => new THREE.Color(c))
+	const g = new THREE.BufferGeometry()
+	g.setAttribute('position', new THREE.Float32BufferAttribute(v.p.map((mm) => mm / 1000), 3))
+	g.setAttribute('normal', new THREE.Float32BufferAttribute(v.n.map((h) => h / 100), 3))
+	g.setAttribute('color', new THREE.Float32BufferAttribute(v.c.flatMap((k) => [palette[k].r, palette[k].g, palette[k].b]), 3))
+	g.setIndex(v.i)
+	return g
+}
+
+/** Where a packed vehicle's amber beacon is, in its own frame. */
+export const beaconOf = (name) => new THREE.Vector3(...VEHICLES[name].beacon)
+
 /** One geometry from several, each painted one colour (as a vertex colour), keeping uv where there is one. */
 function merge(parts) {
 	const pos = []
@@ -858,16 +876,12 @@ export function propeller(r, n = 6) {
 	return { blades: merge(blades), disc }
 }
 
-/** A pushback tug: a low body and a cab, ahead of the nose wheel. In the model frame, its rear at the origin. */
+/**
+ * A pushback tug with its towbar (tools/models/tug.py), ahead of the nose wheel: in the model frame, the towbar's head
+ * at the origin and the tug along +x.
+ */
 export function buildTug() {
-	const parts = [
-		[beam([0.3, 0, 0.75], [6.2, 0, 0.75], 2.6, 1.0), '#f0c020'],
-		[beam([4.6, 0.6, 1.25], [5.9, 0.6, 1.25], 1.0, 1.0), '#2b3038'],
-		[beam([0.4, 0, 1.35], [1.4, 0, 1.35], 2.4, 0.25), '#e0b018'],
-	]
-	for (const x of [1.0, 5.4]) for (const y of [1.2, -1.2]) parts.push([wheel(x, y, 0.45, 0.45, 0.35), COLOURS.tyre])
-	parts.push([beam([-2.4, 0, 0.55], [0.3, 0, 0.55], 0.14, 0.14), '#c23b2e'])
-	return merge(parts)
+	return fromPack('tug')
 }
 
 /**
@@ -1504,7 +1518,8 @@ export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2']
  * The vehicles that crowd round an aircraft on its stand, each its own geometry in the frame of the nose wheel
  * (model axes: x forward, z right), parked where it works: a ground power unit at the nose, a belt loader up to the
  * forward hold, a tug with baggage carts, a fuel truck under the right wing, a catering truck raised to a rear door,
- * and on a widebody a second loader at the rear hold. Returns { [name]: { g, at: [x, z] where it stands } }; which of
+ * and on a widebody a second loader at the rear hold. Returns { [name]: { g, at: [x, z] where it stands } } (a belt
+ * loader also has `moving`, `beacon` and a third number in `at`: see `loader` below); which of
  * them come to a given aircraft is decided by whoever draws them.
  */
 export function buildService(shape) {
@@ -1526,14 +1541,16 @@ export function buildService(shape) {
 		out[name] = { g, at }
 	}
 	const spot = (x, y) => [rel(x), -y] // model frame: x forward, z to the right (body y to the left)
-	vehicle('belt', (box, wheels, parts) => {
-		const x = L / 2 - 0.27 * L
-		const y = right(5.5)
-		box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
-		wheels(x - 3.2, x + 2.4, y, 2)
-		parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
-		return spot(x - 0.4, y)
-	})
+	/**
+	 * A belt loader (tools/models/belt_loader.py) square to the fuselage, the front of its belt at the hold door at
+	 * body x: it drives in with the belt down (`moving`) and works with it up (`g`). `at` carries, third, the way it
+	 * faces at work (radians, turned to the left from the aircraft's own heading).
+	 */
+	const loader = (name, x) => {
+		// The model's origin is the middle of its chassis: the belt's front is 3.96 m ahead of it and 0.3 m to its right.
+		out[name] = { g: fromPack('belt_loader_up'), moving: fromPack('belt_loader'), at: [...spot(x - 0.3, right(3.75)), Math.PI / 2], beacon: beaconOf('belt_loader') }
+	}
+	loader('belt', L / 2 - 0.21 * L)
 	vehicle('tug', (box, wheels) => {
 		const x = L / 2 - 0.36 * L
 		const y = right(13)
@@ -1569,14 +1586,6 @@ export function buildService(shape) {
 		wheels(x - 1.2, x + 1.2, y, 1.3)
 		return spot(x, y)
 	})
-	if (wide)
-		vehicle('belt2', (box, wheels, parts) => {
-			const x = -L / 2 + 0.3 * L
-			const y = right(5.5)
-			box(x - 3.2, x + 2.4, y, 0.75, 2.0, 0.7, '#f2f2ef')
-			wheels(x - 3.2, x + 2.4, y, 2)
-			parts.push([beam([rel(x - 2.8), y + 1.4, 1.0], [rel(x + 1.2), right(0.2), door], 1.0, 0.25), '#3b4048'])
-			return spot(x - 0.4, y)
-		})
+	if (wide) loader('belt2', -L / 2 + 0.3 * L + 1.2)
 	return out
 }
