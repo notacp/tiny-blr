@@ -395,4 +395,20 @@ overrule: `?outline=1.5` is the old line, `?outline=0.75` is half.
 - **What still looks wrong.** At 10 px/m the wing lines are one pixel and read as faint; the fuel caps are below a
   pixel. Air India's cheatline windows and Akasa's name on the far side are as before.
 
-**Left:** §7's remaining pictures (`models-apron-before-after.jpg`, one at night), the rest of the airlines' paint.
+### Clean-up, 4 Dec 2026
+
+- **Propeller types (§6.3).** Every propeller type now has the wing in plan: the flaps' and ailerons' hinge lines,
+  the break between the two flaps, two fuel caps, and the black de-icing boot along the whole leading edge of the
+  wing and of the tailplane (the boot is what an ATR shows most from above). Looked at on the ATR 72 on stand 4;
+  the other ten propeller types take the same lines by rule and were not looked at.
+- **The four airlines by night and at 4 px/m.** Nothing needed fixing. By night the wing lines stay faint, the
+  metal lip reads as a pale ring round the dark fan, and the cowl and winglet colours hold. At 4 px/m the lines
+  are below a pixel and the colours carry the paint.
+- **Pictures.** `models-apron-before-after.jpg`: the baseline's served A320 beside stands 83 and 81 now.
+  `models-night.jpg`: Akasa on stand 81 by night, and an apron bus on an airside road with its lamps on.
+- **The flight card's speed.** An aircraft in the air and not heard for 20 s showed the model's own speed, which
+  can be 0. It now shows the speed last reported, marked "last heard"; in the air with no speed ever reported the
+  row is left out sooner than say 0 kt. On the ground nothing changed.
+- `npm test` ok. Nothing here touches motion; the replay was not run again.
+
+**Left:** cowl and winglet colours for the other 37 airlines; the registration (see above).

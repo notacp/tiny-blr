@@ -715,23 +715,33 @@ export function buildAircraft(type, cat, paint) {
 		}
 	}
 
-	if (!prop) {
+	{
 		// The wing in plan, which is what is seen most from above (docs/MODELS.md §6.3): thin strips a little above
 		// its top. `f` is a share of the chord back from the leading edge, `y` metres out from the centre line.
-		const top = (y, f) => [xr - sweep * (y - R) - f * chordAt(y), y, wz + dihedral * (y - R) + 0.055 * chordAt(y) * (f < 0.5 ? 1 : 2 * (1 - f)) + 0.02]
+		const top = (y, f) => [xr - sweep * (y - R) - f * chordAt(y), y, wz + dihedral * (y - R) + (prop ? 0.065 : 0.055) * chordAt(y) * (f < 0.5 ? 1 : 2 * (1 - f)) + 0.02]
 		const span = sw - R
 		const strip = (y0, f0, y1, f1, w, colour) => {
 			const g = beam(top(y0, f0), top(y1, f1), w, 0.03)
 			parts.push([g, colour], [mirrored(g), colour])
 		}
-		// The hinge line of the flaps and spoilers, then of the aileron; the breaks between them.
-		strip(R + 0.02 * span, 0.68, R + 0.72 * span, 0.68, 0.09, COLOURS.line)
-		strip(R + 0.74 * span, 0.74, R + 0.95 * span, 0.74, 0.09, COLOURS.line)
-		for (const k of [0.36, 0.73]) strip(R + k * span, 0.68, R + k * span, 0.98, 0.09, COLOURS.line)
-		// A darker leading edge inboard, the walkway's line beside the fuselage, and two fuel caps.
-		strip(R + 0.03 * span, 0.035, R + 0.34 * span, 0.035, 0.3, COLOURS.line)
-		strip(R + 0.09 * span, 0.12, R + 0.09 * span, 0.64, 0.11, COLOURS.walk)
-		for (const k of [0.42, 0.6]) strip(R + k * span, 0.36, R + k * span + 0.3, 0.36, 0.3, COLOURS.cap)
+		if (prop) {
+			// A turboprop's straight wing: the flaps' hinge line out to the aileron's, the break between the two flaps,
+			// the black de-icing boot along the whole leading edge, and two fuel caps.
+			strip(R + 0.03 * span, 0.72, R + 0.66 * span, 0.72, 0.08, COLOURS.line)
+			strip(R + 0.68 * span, 0.76, R + 0.97 * span, 0.76, 0.08, COLOURS.line)
+			for (const k of [0.4, 0.67]) strip(R + k * span, 0.72, R + k * span, 0.98, 0.08, COLOURS.line)
+			strip(R + 0.03 * span, 0.03, R + 0.98 * span, 0.03, 0.22, COLOURS.walk)
+			for (const k of [0.45, 0.7]) strip(R + k * span, 0.4, R + k * span + 0.25, 0.4, 0.25, COLOURS.cap)
+		} else {
+			// The hinge line of the flaps and spoilers, then of the aileron; the breaks between them.
+			strip(R + 0.02 * span, 0.68, R + 0.72 * span, 0.68, 0.09, COLOURS.line)
+			strip(R + 0.74 * span, 0.74, R + 0.95 * span, 0.74, 0.09, COLOURS.line)
+			for (const k of [0.36, 0.73]) strip(R + k * span, 0.68, R + k * span, 0.98, 0.09, COLOURS.line)
+			// A darker leading edge inboard, the walkway's line beside the fuselage, and two fuel caps.
+			strip(R + 0.03 * span, 0.035, R + 0.34 * span, 0.035, 0.3, COLOURS.line)
+			strip(R + 0.09 * span, 0.12, R + 0.09 * span, 0.64, 0.11, COLOURS.walk)
+			for (const k of [0.42, 0.6]) strip(R + k * span, 0.36, R + k * span + 0.3, 0.36, 0.3, COLOURS.cap)
+		}
 	}
 
 	// Wingtip devices: a blade rising from the tip, leaning out by its kind; the 737 MAX's has a second blade below.
@@ -770,6 +780,12 @@ export function buildAircraft(type, cat, paint) {
 		const at = (k) => [tpRoot.x + (tpTip.x - tpRoot.x) * k - 0.68 * (tpRoot.c + (tpTip.c - tpRoot.c) * k), tpRoot.y + (tpTip.y - tpRoot.y) * k, tpRoot.z + (tpTip.z - tpRoot.z) * k + 0.035 * (tpRoot.c + (tpTip.c - tpRoot.c) * k) + 0.02]
 		const g = beam(at(0.08), at(0.94), 0.08, 0.03)
 		parts.push([g, COLOURS.line], [mirrored(g), COLOURS.line])
+		if (prop) {
+			// A turboprop's tailplane has a black de-icing boot along its leading edge too.
+			const le = (k) => { const q = at(k); const c = tpRoot.c + (tpTip.c - tpRoot.c) * k; return [q[0] + 0.65 * c, q[1], q[2]] }
+			const boot = beam(le(0.08), le(0.96), 0.16, 0.03)
+			parts.push([boot, COLOURS.walk], [mirrored(boot), COLOURS.walk])
+		}
 	}
 
 	// Engines
