@@ -1115,7 +1115,7 @@ try {
 		const mapped = await fetch('/ground/trees.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 		if (mapped && airport.ground) airport.ground.trees = mapped.trees
 	}
-	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1' })
+	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1', outline: +(params.get('outline') ?? 1) })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
 	// `?grade=0.5` fixes how much of the scene grade the live models take (docs/BLEND.md); none in the bake.
 	if (bake || params.has('grade')) models?.grade(bake ? 0 : Number(params.get('grade')))

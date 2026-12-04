@@ -298,4 +298,39 @@ real map, `?night=0&tug=1&turnaround=1`).
 - **What still looks wrong.** A car is 36 px long at 8 px/m and its lamps and bumpers do not show; the glass and
   the wheels do. No van or small truck was made (§5 asks for three cars and a bus once the kit is dropped).
 
-**Left:** §6, §7's remaining pictures.
+### Four fixes before §6, 4 Dec 2026
+
+- **Fire tender, second round** (`docs/reference/fix-fire-tender.jpg`). It was a red slab: its glass was dark on
+  dark red, its wheels were under the body, its monitor was a thin grey bar. Now the glass wraps the cab's corners
+  over a white band; the chassis is narrow under a raised body, so each wheel (0.72 m radius, pale hub) shows whole
+  from the side; the monitor is white on the red roof over the cab, its barrel 3 m long with a dark nozzle; the
+  roof has two hatches and each side three lockers and a yellow stripe. 704 triangles. In the page the two tenders
+  stand nose towards the opening view, so there the wheels are behind the cab; they show from the side (Turn).
+- **Bridges** (`docs/reference/fix-bridges.jpg`). `stats().docked` was 0 for two reasons. First, where it was read:
+  the page hands the models only the aircraft in view, so with the view elsewhere every bridge is drawn back; at a
+  bridge stand it was 1. Second, a real fault: a bridge was tied to the stand nearest its end, and where three
+  stands share one piece of apron (13, 14, 15; 20 to 22: a widebody's centre line between two narrowbody lines)
+  that is often not the stand in use. Stand 14's aircraft had no bridge, and was given stairs and a bus as a remote
+  stand. Now each parked jet takes the bridge whose rotunda is nearest its forward door, on its left and within
+  50 m (a widebody the two nearest), and "remote" means no bridge took it. All five bridge stands with a jet in the
+  recording dock (2, 7, 14, 20, V60).
+- **Stand 119** (`docs/reference/fix-stand-119.jpg`). Nothing is wrong: the aircraft stands 0.0 m from the stand's
+  point, on its heading (96° against 95.5°). 118, 119 and 120 are one such group: 119 is the widebody's line
+  between the other two, 20 m from each. The fuselage is drawn about 30 px above its line at 8 px/m because it is
+  5 m up and the view is 45° down, and it hides the line, so the eye takes the 118 and 120 lines for its own.
+- **Cars by night** (`docs/reference/fix-cars-night.jpg`). They read as cars but carried no lights. Each road
+  vehicle now shows a headlamp ahead and a tail lamp behind once the night is 0.3 on (two sets of points, two draw
+  calls, by night only).
+- **Found on the way.** A cab with its roof sign was driving on the apron: the map's service roads there carried
+  the landside mix. Roads that touch an apron now carry cars only.
+- **Checks.** `npm test` ok. The pack is 325 KB.
+
+### The outline (§6.1), 4 Dec 2026
+
+`docs/reference/models-outline-trial.jpg`: stands 7, 81 and 83, and 119 at 8 and 4 px/m, by day, with the outline at
+1.0 px (as it was), 0.67 and 0.5, beside crops of `tinysfo-apron.jpg`. Left at **0.67** (`OUTLINE_PX`): the line
+no longer thickens the vehicles' small parts, and a white wing still parts from the pale apron; at 0.5 the wings'
+edges begin to go. The difference is small at either scale. `?outline=k` multiplies the width, for the owner to
+overrule: `?outline=1.5` is the old line, `?outline=0.75` is half.
+
+**Left:** §6.2 to §6.4 (paint), §7's remaining pictures.

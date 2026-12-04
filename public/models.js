@@ -26,8 +26,8 @@ import { pace, reached, along, facing } from './pace.js'
 
 const TILT = Math.SQRT1_2
 const D = Math.PI / 180
-/** The outline's width in CSS pixels, at most. */
-const OUTLINE_PX = 1.0
+/** The outline's width in CSS pixels, at most. Two thirds of the 1.0 it was (docs/MODELS.md §6.1; `?outline=1.5` shows the old line). */
+const OUTLINE_PX = 0.67
 /** The thinnest outline, in CSS pixels, and the model length on screen (CSS px) from which it is drawn full width. */
 const OUTLINE_MIN_PX = 0.4
 const OUTLINE_FULL_AT_PX = 120
@@ -88,8 +88,6 @@ const SERVICE_DUE_S = [0, 20, 40, 60, 90, 110, 10, 30]
 const REMOTE_ONLY = ['stairs', 'bus']
 /** These wait this long on their spot (s) and then drive away as they came: the bus takes an arrival's passengers. */
 const SERVICE_STAY_S = { bus: 180 }
-/** An aircraft within this of a bridge's stand point (m) is on that stand. */
-const ON_STAND_M = 15
 /** Fire tenders parked outside the building of this name: how many, how far apart (m), and how far out from its wall their middles are (m). */
 const FIRE_STATION = /Rescue and Fire/i
 const FIRE_TENDERS = { count: 2, apart: 12, out: 11 }
@@ -135,8 +133,6 @@ PART.travel = PART.walkers + 1
 const PARTS = PART.travel + TWO_STATE.length
 /** How far the moving surfaces turn when fully out, in degrees: flaps at their landing setting. */
 const PANEL_DEG = { flap: 35, spoiler: 45, slat: 20 }
-/** A bridge serves the stand nearest where it rests, within this distance (m). */
-const BRIDGE_STAND_M = 45
 /** Trees are drawn in patches this many metres square, each left out when out of view. */
 const TREE_CELL_M = 500
 /** Houses and lamp posts are grouped by patches of ground this size (m), likewise. */
@@ -160,6 +156,8 @@ const TRAFFIC_STEP_MS = 33
 /** The landside cars' shapes (tools/models/cars.py), and which of them a car is from any number of its own: half saloons, the rest hatchbacks and SUVs. */
 const CAR_KINDS = ['car_saloon', 'car_hatch', 'car_suv']
 const carKind = (n) => [0, 0, 1, 2][Math.floor(Math.abs(n) * 7.31) % 4]
+/** Road vehicles show their lamps when the night is at least this far on (0 day, 1 night). */
+const ROAD_LAMPS_FROM = 0.3
 const CAB_COLOUR = '#f4f4f0'
 const BUS_COLOURS = ['#3d7a5a', '#c0392b', '#f2f2ee']
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
@@ -450,9 +448,10 @@ function lampsOn(it, night) {
 /**
  * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr), tiled(on), stats() }, or undefined
  * where WebGL is not to be had (the page then draws its flat aircraft instead). With `bake`, the picture is kept after
- * drawing (so the bake can copy it) and the jet bridges, which move, are left out.
+ * drawing (so the bake can copy it) and the jet bridges, which move, are left out. `outline` scales every outline's
+ * width, for trying a thinner line (docs/MODELS.md §6.1).
  */
-export function createModels(canvas, airport, { bake = false, clouds: cloudy = true, turnarounds = false } = {}) {
+export function createModels(canvas, airport, { bake = false, clouds: cloudy = true, turnarounds = false, outline = 1 } = {}) {
 	let renderer
 	try {
 		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: bake })
@@ -637,24 +636,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const arms = batch(assemble(bridgeUnit()), undefined, { shadow: false })
 	arms.fit(Math.max(1, splits.length))
 	for (let i = 0; i < splits.length; i++) arms.mesh.setMatrixAt(i, new THREE.Matrix4())
-	// Each bridge's stand (the nearest to where it rests), and which door it serves there: on a stand with two bridges,
-	// the one further forward takes the first door.
-	// (Stands with no number in the map, '#…', count too: a bridge serves whatever stands at its end.)
-	const standsAll = airport.stands ?? []
-	const docks = splits.map((b) => {
-		let stand
-		let best = BRIDGE_STAND_M
-		for (const st of standsAll) {
-			const d = Math.hypot(b.end[0] - st.pos[0], b.end[1] - st.pos[1])
-			if (d < best) [best, stand] = [d, st]
-		}
-		return { ...b, stand, door: 0, cur: [...b.end], sill: BRIDGE.floor, yaw: undefined }
-	})
-	for (const st of standsAll) {
-		const mine = docks.filter((d) => d.stand === st)
-		const f = [Math.sin((st.hdg * Math.PI) / 180), Math.cos((st.hdg * Math.PI) / 180)]
-		mine.sort((a, b) => b.end[0] * f[0] + b.end[1] * f[1] - (a.end[0] * f[0] + a.end[1] * f[1])).forEach((d, i) => (d.door = i))
-	}
+	// A bridge is not tied to a stand: where three stands share one piece of apron (a widebody's centre line between
+	// two narrowbody lines, as at 13 to 15), the stand nearest a bridge's end is often not the one in use. Each frame
+	// every parked jet takes the bridge nearest its door instead (`served`, below).
+	const docks = splits.map((b) => ({ ...b, cur: [...b.end], sill: BRIDGE.floor, yaw: undefined }))
+	/** The aircraft a bridge has reached out to this frame: dock to { it, door (0 the forward door, 1 the next) }; and those aircraft's ids. */
+	const served = new Map()
+	const bridged = new Set()
 	let bridgeClock = performance.now()
 	/** Two wing walkers, a little beyond each wingtip, in the frame of the nose wheel (model axes: x forward, z right). */
 	const walkers = (shape) => {
@@ -836,6 +824,18 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		scene.add(mesh)
 		fleets[kind] = mesh
 	}
+	// By night every road vehicle shows a headlamp ahead and a tail lamp behind: two sets of points, moved with the traffic.
+	const roadLamps = [['#fff1c8', 1], ['#ff3b30', -1]].map(([color, end]) => {
+		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(Math.max(1, traffic.vehicles.length) * 3), 3))
+		const points = new THREE.Points(g, new THREE.PointsMaterial({ map: glow, color, size: 6, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }))
+		points.frustumCulled = false
+		points.visible = false
+		points.userData.end = end
+		scene.add(points)
+		return points
+	})
+	/** Half a road vehicle's length (m): where its lamps are. */
+	const halfLength = (v) => (v.kind === 'bus' ? 6 : 2.2)
 	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
 	const vehicleColour = (c) => (c.kind === 'ops' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
 
@@ -1026,29 +1026,58 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const tick = performance.now()
 			const dtB = Math.min(1, (tick - bridgeClock) / 1000)
 			bridgeClock = tick
+			// Which bridge serves which aircraft: every parked jet drawn (seen to park, or parked by its plan alone) takes
+			// the bridge whose rotunda is nearest its forward door, on its left and within reach; a widebody takes the two
+			// nearest, the one further forward to the first door. Turboprops board by stairs at BLR.
+			/** Where a bridge's cab stands at `it`'s door `door` (map metres), and the way to the aircraft's left. */
+			const doorOf = (it, sh, door) => {
+				const doors = AIRFRAMES[it.type]?.doors
+				const along = door === 0 ? (doors?.[0] ?? 0.13 * sh.L) : (doors?.[1] ?? 0.3 * sh.L)
+				const f = [Math.sin((it.hdg * Math.PI) / 180), Math.cos((it.hdg * Math.PI) / 180)]
+				const left = [-f[1], f[0]]
+				const k = sh.L / 2 - along - sh.noseX
+				const out = sh.R + BRIDGE_STANDOFF_M
+				return { c: [it.x + f[0] * k + left[0] * out, it.y + f[1] * k + left[1] * out], left, f }
+			}
+			served.clear()
+			bridged.clear()
+			{
+				const pairs = []
+				for (const it of items) {
+					if (!it.serviced) continue
+					const sh = shapeOf(it.type, it.cat)
+					if (sh.prop) continue
+					const { c, left, f } = doorOf(it, sh, 0)
+					for (const d of docks) {
+						const far = Math.hypot(c[0] - d.pivot[0], c[1] - d.pivot[1])
+						if (far < BRIDGE_REACH_M && (d.pivot[0] - c[0]) * left[0] + (d.pivot[1] - c[1]) * left[1] > 0) pairs.push({ far, d, it, wide: sh.wide, ahead: d.pivot[0] * f[0] + d.pivot[1] * f[1] })
+					}
+				}
+				pairs.sort((a, b) => a.far - b.far)
+				const taken = new Map()
+				for (const pair of pairs) {
+					const mine = taken.get(pair.it) ?? []
+					if (served.has(pair.d) || mine.length >= (pair.wide ? 2 : 1)) continue
+					mine.push(pair)
+					taken.set(pair.it, mine)
+					served.set(pair.d, { it: pair.it, door: 0 })
+				}
+				for (const [it, mine] of taken) {
+					bridged.add(it.id)
+					if (mine.length === 2) served.get(mine[0].ahead < mine[1].ahead ? mine[0].d : mine[1].d).door = 1
+				}
+			}
 			for (const d of docks) {
 				let target = d.end
 				let sill = BRIDGE.floor
 				let face
-				// Any aircraft drawn parked there, seen to park or parked by its plan alone.
-				const it = d.stand && items.find((i) => i.serviced && Math.hypot(i.x - d.stand.pos[0], i.y - d.stand.pos[1]) < 15)
-				const sh = it && shapeOf(it.type, it.cat)
-				// A second bridge serves only a widebody's second door; a narrowbody takes one bridge.
-				// Turboprops board by stairs at BLR; only jets take a bridge.
-				if (it && !sh.prop && (d.door === 0 || sh.wide)) {
-					const doors = AIRFRAMES[it.type]?.doors
-					// The first bridge to the forward door, a second to the next main door.
-					const along = d.door === 0 ? (doors?.[0] ?? 0.13 * sh.L) : (doors?.[1] ?? 0.3 * sh.L)
-					const f = [Math.sin((it.hdg * Math.PI) / 180), Math.cos((it.hdg * Math.PI) / 180)]
-					const left = [-f[1], f[0]]
-					const k = sh.L / 2 - along - sh.noseX
-					const out = sh.R + BRIDGE_STANDOFF_M
-					const c = [it.x + f[0] * k + left[0] * out, it.y + f[1] * k + left[1] * out]
-					if (Math.hypot(c[0] - d.pivot[0], c[1] - d.pivot[1]) < BRIDGE_REACH_M) {
-						target = c
-						sill = sh.zc - (sh.Rz ?? sh.R) * 0.55
-						face = [-left[0], -left[1]]
-					}
+				const got = served.get(d)
+				if (got) {
+					const sh = shapeOf(got.it.type, got.it.cat)
+					const { c, left } = doorOf(got.it, sh, got.door)
+					target = c
+					sill = sh.zc - (sh.Rz ?? sh.R) * 0.55
+					face = [-left[0], -left[1]]
 				}
 				const gap = Math.hypot(target[0] - d.cur[0], target[1] - d.cur[1])
 				const move = Math.min(gap, BRIDGE_SPEED * dtB)
@@ -1093,6 +1122,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 
 			// Road traffic, where the view can see it.
 			for (const mesh of Object.values(fleets)) mesh.count = 0
+			let lamped = 0 // road vehicles showing their lamps
 			if (moving) {
 				const nowMs = Date.now()
 				const share = outShare(nowMs)
@@ -1110,7 +1140,19 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
 					mesh.setMatrixAt(mesh.count, m)
 					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
+					if (night > ROAD_LAMPS_FROM && at.fade === 1) {
+						const k = halfLength(v)
+						const f = [Math.sin((at.hdg * Math.PI) / 180) * k, Math.cos((at.hdg * Math.PI) / 180) * k]
+						for (const lamps of roadLamps) lamps.geometry.attributes.position.setXYZ(lamped, at.x + f[0] * lamps.userData.end, 0.8, -(at.y + f[1] * lamps.userData.end))
+						lamped++
+					}
 				}
+			}
+			for (const lamps of roadLamps) {
+				lamps.visible = lamped > 0
+				lamps.geometry.setDrawRange(0, lamped)
+				lamps.geometry.attributes.position.needsUpdate = true
+				lamps.material.size = Math.max(4, Math.min(16, 1.8 * s))
 			}
 			for (const mesh of Object.values(fleets)) {
 				mesh.geometry.attributes.fade.needsUpdate = true
@@ -1181,7 +1223,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			cu.uColour.value.set(on ? castColour : SHADOW_COLOUR)
 
 			bridges.mesh.visible = bridges.edge.visible = bridges.touch.visible = !bake && s > 0.12
-			bridges.width.value = outlinePx(BRIDGE_M * s) / s
+			bridges.width.value = (outline * outlinePx(BRIDGE_M * s)) / s
 			arms.width.value = bridges.width.value
 			// Each moving bridge, its parts placed in the world (three.js axes: x east, y up, z south).
 			{
@@ -1253,7 +1295,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const n = kind.n++
 				// From far out an aircraft would be a couple of pixels long: it is never drawn shorter than this.
 				const k = Math.max(1, 15 / (sh.L * s))
-				kind.width.value = outlinePx(sh.L * s * k) / s
+				kind.width.value = (outline * outlinePx(sh.L * s * k)) / s
 				root.compose(v.set(it.x, it.z, -it.y), q.setFromAxisAngle(up, (90 - it.hdg) * D), one.setScalar(k))
 				kind.mesh.setMatrixAt(n, root)
 				// The body tilts about its main wheels.
@@ -1294,7 +1336,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// The turnaround: each vehicle that comes to this aircraft drives in from the service road on its right, in turn,
 				// after it has parked; an aircraft already parked when the page opened has them all in place.
 				const since = it.serviced ? serviceStart(it.id) : undefined
-				const remote = since !== undefined && !kind.s.prop && !docks.some((d) => d.stand && Math.hypot(it.x - d.stand.pos[0], it.y - d.stand.pos[1]) < ON_STAND_M)
+				const remote = since !== undefined && !kind.s.prop && !bridged.has(it.id)
 				let hash = 0
 				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
 				SERVICE.forEach((name, c) => {

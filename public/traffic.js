@@ -53,12 +53,19 @@ function seeded(seed) {
 export function trafficFor(airport, near = () => true) {
 	const lanes = []
 	const vehicles = []
+	/** Whether (x, y) is on an apron: a road there is airside, and no cab or city bus drives it. */
+	const onApron = ([x, y]) => (airport.aprons ?? []).some(({ poly }) => {
+		let odd = false
+		for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (poly[i][1] > y !== poly[j][1] > y && x < ((poly[j][0] - poly[i][0]) * (y - poly[i][1])) / (poly[j][1] - poly[i][1]) + poly[i][0]) odd = !odd
+		return odd
+	})
 	airport.roads.forEach((road, n) => {
 		const spec = ROADS[road.cls]
 		if (!spec || road.line.length < 2) return
 		const mid = road.line[road.line.length >> 1]
 		if (!near(mid[0], mid[1])) return
 		const half = (WIDTH[road.cls] ?? 6) / 4
+		const airside = road.line.some(onApron)
 		for (const way of [1, -1]) {
 			// The road's line, driven one way, moved half a carriageway to the driver's left.
 			const pts = way > 0 ? road.line : [...road.line].reverse()
@@ -78,7 +85,7 @@ export function trafficFor(airport, near = () => true) {
 			for (let k = 0; k < count; k++) {
 				const pick = rnd()
 				let acc = 0
-				const kind = KINDS.find((c) => (acc += c.share) >= pick)?.kind ?? 'car'
+				const kind = airside ? 'car' : (KINDS.find((c) => (acc += c.share) >= pick)?.kind ?? 'car')
 				vehicles.push({ lane, s0: rnd() * length, v: spec.speed * (kind === 'bus' ? 0.8 : 0.85 + rnd() * 0.3), kind, rank: rnd(), colour: rnd() })
 			}
 		}
