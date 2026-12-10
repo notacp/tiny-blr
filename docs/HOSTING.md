@@ -544,3 +544,31 @@ stretch), so they stay one. Live under `wrangler dev`, 5 minutes:
 The same plans take at most 4.4 ms in Node. `wrangler dev` runs workerd with a debugger attached, so the real figure
 needs a deployed object (the two-hour test). With the alarms, the motion figures are 0 / 0 everywhere (§7.6), at
 alarms 50, 100, 150 and 250 ms apart.
+
+### 7.9 The one-hour test on workers.dev (4 Dec 2026, 19:25 to 20:26 IST)
+
+**The run.** Deployed with the owner's yes, `npm start` not running, kept watched by fetching `/api/live` every
+2.5 s (787 fetches), then deleted. After deletion the account listed neither the script nor any Durable Object
+namespace, and the address answered 404.
+
+**CPU per alarm**, Cloudflare's own figure (`cpuTime` in `wrangler tail`). `wrangler tail` sampled: it caught 1,776
+of the hour's roughly 9,400 alarms. So these are a sample, though a large one.
+
+| kind | sampled | median ms | p99 | worst | over 10 ms |
+|---|---|---|---|---|---|
+| look-up | 735 | 0 | 1 | 2 | 0 |
+| update | 701 | 0 | 3 | 17 | 1 |
+| new plan and line | 260 | 0 | 14 | 20 | 6 |
+| take-in | 38 | 0 | 3 | 3 | 0 |
+| prepare | 19 | 5 | 12 | 12 | 3 |
+| weather | 4 | 1 | 21 | 21 | 1 |
+
+**Killed and retried:** none killed for CPU: every outcome was `ok`, except 7 `canceled`, which used 0 ms of CPU.
+None was retried; every logged alarm had `retryCount` 0.
+
+**Requests** (Cloudflare analytics):
+- **The Worker:** 792 invocations, no errors. `/api/live` and `/api/health`; static files are not counted.
+- **The Durable Object:** 10,192 invocations, of which about 9,400 were alarms.
+
+**adsb.lol:** asked 168 times. It answered 429 from about minute 53 onwards, and the object rested it. adsb.fi
+answered 403 throughout.

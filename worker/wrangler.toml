@@ -22,3 +22,7 @@ new_sqlite_classes = ["Field"]
 # The owner's contact for the User-Agent (src/config.mjs): set here or in the dashboard, not committed with a value.
 [vars]
 UA_CONTACT = ""
+
+# Cloudflare's own record of each turn (CPU time, outcome), for the test deployment (docs/HOSTING.md §7.9).
+[observability]
+enabled = true

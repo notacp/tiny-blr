@@ -88,16 +88,30 @@ export class Field extends DurableObject {
 		if (url.pathname === '/board') return Response.json(this.world.board(now))
 		// Counts only: what it follows, how the feeds answer, and each kind of alarm's time (ms; under wrangler dev only,
 		// where the clock moves while code runs).
-		if (url.pathname === '/health') return Response.json({ feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])), slow: this.slow })
+		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n }, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])), slow: this.slow })
 		return new Response('', { status: 404 })
 	}
 
-	async alarm() {
+	async alarm(info) {
 		await this.ready
 		const now = Date.now()
 		const w = this.world
 		const waiting = () => w.waiting()
+		// One line a turn, for Cloudflare's logs (wrangler tail): what it did, for whom, and whether it is a retry of
+		// one that failed. Its CPU time is Cloudflare's own figure for the turn.
+		const told = { kind: 'idle', retry: info?.retryCount ?? 0, tracks: w.tracks.size }
+		try {
+			await this.turn(now, told)
+		} finally {
+			console.log(JSON.stringify({ alarm: told.kind, id: told.id, retry: told.retry, tracks: told.tracks }))
+		}
+	}
+
+	async turn(now, told) {
+		const w = this.world
+		const waiting = () => w.waiting()
 		if (now >= this.nextPoll && this.watched(now)) {
+			told.kind = 'take'
 			this.nextPoll = now + EVERY.adsb
 			const reports = await this.positions(now)
 			const t = Date.now()
@@ -109,15 +123,19 @@ export class Field extends DurableObject {
 			w.updateNext(now)
 			const ms = Date.now() - t
 			this.note(w.lastPiece ?? 'update', ms)
+			Object.assign(told, { kind: w.lastPiece ?? 'none', id: who?.reg ?? who?.hex })
 			if (ms > 10 && this.slow.length < 200) this.slow.push({ at: now, kind: w.lastPiece, id: who?.reg ?? who?.hex, ms, tracks: w.tracks.size, age_s: Math.round((now - this.born) / 1000) })
 		} else if (now >= this.nextWeather) {
 			this.nextWeather = now + EVERY.metar
+			told.kind = 'weather'
 			await this.job('weather', async () => w.setMetar(await feeds.metar()))
 		} else if (now >= this.nextNowcast) {
 			this.nextNowcast = now + EVERY.nowcast
+			told.kind = 'nowcast'
 			await this.job('nowcast', async () => w.setNowcast(await feeds.nowcast()))
 		} else {
 			const t = Date.now()
+			told.kind = 'lookup'
 			await this.lookup(now)
 			this.note('lookup', Date.now() - t)
 		}
