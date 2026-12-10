@@ -572,3 +572,38 @@ None was retried; every logged alarm had `retryCount` 0.
 
 **adsb.lol:** asked 168 times. It answered 429 from about minute 53 onwards, and the object rested it. adsb.fi
 answered 403 throughout.
+
+### 7.10 Draft to adsb.lol, for the owner to send
+
+To their Zulip, or to info@adsb.lol. Not sent; his to send, in his name. The User-Agent is §7.3's, with the owner's
+`UA_CONTACT` in it once he has set it in `.env`.
+
+> Subject: Tiny BLR, a free live model of Bengaluru airport: our use of your API, and checking our key
+>
+> Hello,
+>
+> I have built Tiny BLR, a small live model of Kempegowda International Airport, Bengaluru (VOBL). It draws the
+> aircraft at and around the field, on the ground as well as in the air, on a toy-like map. It is free, has no
+> adverts and collects nothing about its viewers; its source will be public under the GPL. Your data is credited
+> on the page: "Flight data: adsb.lol contributors, ODbL 1.0", linked.
+>
+> However many people watch, one server asks you, only while someone is watching, for aircraft within 40 nm of
+> 13.1986 N, 77.7066 E. It keeps within the free key's 1,000 requests a day, spreading them over the day: about one
+> every 30 s while aircraft move on the ground, a few minutes apart when all is still. It identifies itself with the
+> User-Agent `tiny-blr/0.2 (Tiny BLR, a free live model of Bengaluru airport; contact <UA_CONTACT>)`. It runs on
+> Cloudflare.
+>
+> Three questions:
+>
+> 1. Is this within your terms, and is the credit as you would like it?
+> 2. How can I confirm that our key is being applied? Answers with and without the `x-api-key` header look the
+>    same to us (200, `"msg": "No error"`, no limit headers). On 4 Dec, after 168 requests in an hour with the key
+>    set, we were answered 429. Is there a header, an account page or an endpoint that shows the key's use and what
+>    is left today?
+> 3. Is there an allowance for a free public page like this one, or is feeding from a receiver the way to more
+>    requests?
+>
+> Thank you for adsb.lol.
+>
+> <name>
+> <the page's address, once public>

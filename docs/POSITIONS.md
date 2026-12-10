@@ -169,3 +169,42 @@ contact.
   - One request without the key failed before a later one succeeded.
   - To know, read the key's use on adsb.lol's side (its account page, if it has one), or ask them.
 - **Requests used:** FlyItalyADSB 18, adsb.lol 5 with the key and 2 without.
+
+### 6.2 §4 step 1: the hosted mode (10 Dec 2026)
+
+Done, with no network:
+- **`World.hosted`** (`src/world.mjs`; `worker/field.mjs` sets it).
+  - On the ground it plays nothing beyond the last report. In the air, a straight coast of at most 20 s.
+  - The truth starts going as it was heard going, so lines run through heard places at the speed heard there.
+- **The delay** follows 1.5 times the 90th percentile of the gaps seen between ground reports. It is never less than
+  the gap the host expects, kept within 45 to 150 s, and moves at most 5 s a minute.
+- **The poll** carries the delay and each aircraft's last heard place (`last`).
+- **The page:**
+  - It follows the delay by at most 0.1 s a second, so its clock never runs back. Taking each new delay at once was
+    what made the replay roll back at every page fetch.
+  - Drawn more than 15 s behind, the clock shows the time being drawn, and the panel says "Drawn about a minute
+    behind (45 s), between places aircraft were heard."
+- **`tools/replay.mjs`** has `--hosted` and `--thin-ground` / `--thin-air`. Its new figure,
+  `seconds_ahead_of_report`, counts aircraft drawn after their last report, moving away from where they were heard
+  and more than 10 m past it (in the air, after the 20 s coast).
+
+**On the 4 Dec stretch**, as frames rolling backwards / pivots / seconds overlapping / seconds drawn beyond the last
+report:
+
+| | as `npm start` | hosted |
+|---|---|---|
+| as recorded | 0 / 0 / 0 / 338 | **0 / 0 / 0 / 0** |
+| ground every 30 s | 0 / 0 / **18** / many | **0 / 0 / 0 / 0** (also with the alarms) |
+| ground every 90 s, air every 10 s | 0 / 0 / 0 / many | **0 / 0 / 0 / 0** |
+| ground every 90 s, air whole | 0 / 0 / 0 / many | 37 / 0 / 0 / 0 |
+
+All pinned in `test/replay-figures.mjs`. The last case is held at no more than 37 frames: VT-IBK, at a delay of 145 s,
+drawn before most first reports of a recording that starts mid-stream. Not yet understood.
+
+**Run locally under `wrangler dev`** (hosted, with adsb.lol and adsb.fi as heard from the owner's machine): a delay of
+45 s, 21 aircraft, each with its last heard place, and the panel as above. The page asks for three files the deploy
+does not ship (404); not yet looked at.
+
+**Not done in step 1:** the picture pair in `docs/reference/` (the same minute from full data and from 30 s data).
+
+**Not started:** steps 2 and 3.
