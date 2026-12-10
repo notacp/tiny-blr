@@ -5,6 +5,8 @@
 // --polls replays another recording than tools/fixtures/positions.ndjson (e.g. tools/fixtures/igo384l.ndjson).
 // --alarm-gap ms: as the Cloudflare port runs the model (docs/HOSTING.md §4): each poll only taken in, then one aircraft
 // brought up to date per alarm, this many ms apart (World.updateNext), and the page fetching the lines every 2.5 s.
+// --thin-ground s, --thin-air s: an aircraft's report is kept only s seconds or more after the last kept (on the
+// ground, in the air), as thin as the hosted page's sources are (docs/POSITIONS.md §3.2).
 // The page is taken to fetch the lines every 2.5 s, as public/app.js does (HANDOFF.md §7.2's figures are so).
 // --instant hands them over the moment they change instead, as this tool did before 4 Dec 2026.
 // --worst lists the moments with the most faults (aircraft, kind, 20 s window); compare totals before and after a change.
@@ -22,6 +24,20 @@ const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'ut
 const pollsAt = rest.indexOf('--polls')
 const polls = readFileSync(pollsAt >= 0 ? rest[pollsAt + 1] : path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const routes = JSON.parse(readFileSync(path.join(fixtures, 'routes.json'), 'utf8'))
+const thinAt = (flag) => (rest.includes(flag) ? Number(rest[rest.indexOf(flag) + 1]) * 1000 : 0)
+const THIN = { ground: thinAt('--thin-ground'), air: thinAt('--thin-air') }
+if (THIN.ground || THIN.air) {
+	const kept = new Map() // hex -> time of the last report kept
+	for (const p of polls) {
+		p.reports = p.reports.filter((r) => {
+			const gap = r.ground ? THIN.ground : THIN.air
+			const had = kept.get(r.hex)
+			if (gap && had !== undefined && r.t - had < gap && r.t !== had) return false
+			kept.set(r.hex, r.t)
+			return true
+		})
+	}
+}
 // XPLANE=1: with the X-Plane layout laid over the map, as the server has it (src/xplane.mjs). Off by default, so
 // that the figures stay comparable with the baseline's.
 if (process.env.XPLANE === '1') {
