@@ -126,4 +126,46 @@ unclear. From the city it would not hear the ground at the airport; the key is w
 
 ## 6. Results
 
-(Claude Code.)
+### 6.1 FlyItalyADSB and adsb.lol from Cloudflare (10 Dec 2026, 12:14 to 12:17 UTC)
+
+A throwaway Worker (`tiny-blr-fia-test`), deployed with the owner's yes. Both keys were secrets piped from `.env` and
+never printed. It asked FlyItalyADSB (`/v2/lat/13.1986/lon/77.7066/dist/74`, `X-Api-Key`) every 10 s for 3 minutes,
+and adsb.lol (40 nm, its key) once a minute. Then it was deleted, its secrets with it: the address answers 404, and
+the account's scripts no longer list it. `UA_CONTACT` is not in `.env`, so the User-Agent named Tiny BLR without a
+contact.
+
+- **FlyItalyADSB answers from Cloudflare:** 200 on all 18 asks, in 190 to 650 ms.
+- **Its `X-FIA` headers:**
+
+  | header | value |
+  |---|---|
+  | `x-fia-plan` | `free` |
+  | `x-fia-limit-per-min` | `30` |
+  | `x-fia-quota-month` | `300000` |
+  | `x-fia-used-month` | counted 0 to 17. It does not always rise (11, then 9, then 10): read it as approximate |
+  | `x-fia-picture-age-ms` | 92 to 1,420 |
+  | `x-fia-cell` | `it` |
+  | `x-fia-code`, `x-fia-live` | short codes |
+
+- **Aircraft, in the same minutes:**
+
+  | minute (UTC) | FlyItalyADSB, all / on the ground | adsb.lol, all / on the ground |
+  |---|---|---|
+  | 12:14 | 11 / 0 | 21 / 8 |
+  | 12:15 | 12 / 0 | 21 / 9 |
+  | 12:16 | 11 / 0 | 21 / 8 |
+
+  FlyItalyADSB has about the aircraft in the air that adsb.lol has (12 or 13 there), and none on the ground. adsb.lol
+  stays the only ground source.
+- **The same shape:** both are the ADS-B Exchange v2 answer.
+  - At the top, both have `ac`, `now` and `total`. FlyItalyADSB adds `count`; adsb.lol adds `ctime`, `msg` and
+    `ptime`.
+  - Each aircraft has 49 fields in common. Only FlyItalyADSB has `dbFlags`, `rId` and `recentReceiverIds`; only
+    adsb.lol has `dir` and `dst`.
+  - So `src/feeds.mjs`'s reading of `adsbLol` and `adsbFi` reads it as it is.
+- **Was the adsb.lol key applied? Not known from the answer.**
+  - The key was there and sent (`x-api-key`).
+  - With the key and without, adsb.lol answered alike: 200, `msg` "No error", the same headers, none about limits.
+  - One request without the key failed before a later one succeeded.
+  - To know, read the key's use on adsb.lol's side (its account page, if it has one), or ask them.
+- **Requests used:** FlyItalyADSB 18, adsb.lol 5 with the key and 2 without.
