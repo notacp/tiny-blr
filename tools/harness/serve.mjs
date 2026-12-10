@@ -4,6 +4,9 @@
 // so aircraft carry on along their planned paths for a few minutes. RECORDING=, ROUTES= and AIRPORT= replace the
 // fixture files, e.g. RECORDING=data/positions.ndjson AIRPORT=data/airport.json for the server's own recording.
 // The X-Plane layout in data/xplane-vobl.json is laid over the map when it is there (XPLANE=0: not).
+// A page run on a clock of its own (tools/harness/overlaps.mjs) says in each ask what time it is (header x-now, Unix
+// ms): the recording is then taken in up to that moment, and the picture is of that moment, so the page can be
+// stepped through the whole recording.
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -29,10 +32,11 @@ const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const T0 = polls[0].now
 let last = T0
-for (const p of polls) {
-	if (p.now - T0 > at * 1000) break
-	world.ingest(p.reports, p.now)
-	last = p.now
+/** The next poll not yet taken in. */
+let next = 0
+for (; next < polls.length && polls[next].now - T0 <= at * 1000; next++) {
+	world.ingest(polls[next].reports, polls[next].now)
+	last = polls[next].now
 }
 const started = Date.now()
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary' }
@@ -46,6 +50,11 @@ http
 			res.end(out.body)
 		}
 		if (url.pathname === '/api/airport') return send(200, airport)
+		const told = +(req.headers['x-now'] ?? 0)
+		if (url.pathname === '/api/live' && told) {
+			for (; next < polls.length && polls[next].now <= told; next++) world.ingest(polls[next].reports, polls[next].now)
+			return send(200, { feeds: {}, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told })
+		}
 		if (url.pathname === '/api/live') return send(200, { feeds: {}, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)

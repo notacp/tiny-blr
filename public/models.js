@@ -113,6 +113,12 @@ const SERVICE_TURN_M = 9
 const RAISE_WAIT_S = 1
 const RAISE_S = 4
 const SERVICE_BUSY_MS = Math.max(SERVICE_DUE_S[5] + SERVICE_WAY_S + RAISE_WAIT_S + RAISE_S, SERVICE_DUE_S[7] + 2 * SERVICE_WAY_S + SERVICE_STAY_S.bus) * 1000
+/** A geometry's extent (a Box3 in its own frame), worked out once: for the probe (see createModels). */
+const boxes = new WeakMap()
+const boxOf = (g) => {
+	if (!boxes.has(g)) boxes.set(g, (g.computeBoundingBox(), g.boundingBox.clone()))
+	return boxes.get(g)
+}
 /** 0 to 1, eased at both ends. */
 const smooth = (k) => {
 	const t = Math.min(1, Math.max(0, k))
@@ -453,9 +459,11 @@ function lampsOn(it, night) {
  * Sets up the layer on `canvas`. Returns { update(items, env), resize(W, H, dpr), tiled(on), stats() }, or undefined
  * where WebGL is not to be had (the page then draws its flat aircraft instead). With `bake`, the picture is kept after
  * drawing (so the bake can copy it) and the jet bridges, which move, are left out. `outline` scales every outline's
- * width, for trying a thinner line (docs/MODELS.md §6.1).
+ * width, for trying a thinner line (docs/MODELS.md §6.1). `probe` ({ render }, the page's ?probe=1, for
+ * tools/harness/overlaps.mjs only) has every frame's aircraft, vehicles, people and jet bridge parts laid out in
+ * `probe.frame`, as if seen close up, and nothing drawn unless `probe.render` is set.
  */
-export function createModels(canvas, airport, { bake = false, clouds: cloudy = true, turnarounds = false, outline = 1 } = {}) {
+export function createModels(canvas, airport, { bake = false, clouds: cloudy = true, turnarounds = false, outline = 1, probe } = {}) {
 	let renderer
 	try {
 		renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: bake })
@@ -938,6 +946,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		const a = buildAircraft(type, cat, paint)
 		yield
 		const crews = buildService(a.shape)
+		// (For the probe: each vehicle's extent in its own frame, taken before its geometry is merged into the aircraft's.)
+		const crewBox = probe && SERVICE.map((name) => crews[name]?.g && boxOf(crews[name].g))
 		yield
 		const blades = a.props.map((p) => propeller(p.r, p.n).blades.translate(p.x, p.z, -p.y))
 		// The aircraft's own pieces come first in the geometry, so that from far out, where no vehicle shows, only they
@@ -959,7 +969,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		])
 		yield
 		renderer.initTexture(a.livery)
-		Object.assign(k, { crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), crewMove: SERVICE.map((name) => crews[name]?.move), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
+		Object.assign(k, { crewBox, crewAt: SERVICE.map((name) => crews[name]?.at), crewBeacon: SERVICE.map((name) => crews[name]?.beacon), crewMove: SERVICE.map((name) => crews[name]?.move), s: a.shape, props: a.props, lights: a.lights.map((l) => ({ kind: l.kind, at: new THREE.Vector3(l.at[0], l.at[2], -l.at[1]) })), panels: a.panels.slice(0, PANELS).map(hinged) })
 		geometry.userData.own = own
 		batch(geometry, a.livery, {}, k)
 		k.ready = true
@@ -992,6 +1002,55 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let renders = 0
 	let shownCount = 0
 
+	// The probe (see createModels): what was placed this frame, in map metres. Aircraft are { cls: 'aircraft', id, x,
+	// y, z, hdg, type, cat, phase }; the rest ground rectangles { cls, kind, id, own: the aircraft it belongs to, o: its
+	// middle, f: the way it faces (unit), a: half its length, b: half its width, z0 to z1: the heights it fills (m),
+	// spot: a turnaround vehicle standing at work on its spot }.
+	const probed = []
+	const walkerShape = probe && personShape('#ffd21f')
+	/** Lays a rectangle of extent `bb` (a Box3 in the model frame: x forward, y up, z right) standing at map (x, y), facing hdg (degrees). */
+	const lay = (bb, x, y, hdg, more) => {
+		const f = [Math.sin(hdg * D), Math.cos(hdg * D)]
+		const cx = (bb.min.x + bb.max.x) / 2
+		const cz = (bb.min.z + bb.max.z) / 2
+		probed.push({ o: [x + f[0] * cx + f[1] * cz, y + f[1] * cx - f[0] * cz], f, a: (bb.max.x - bb.min.x) / 2, b: (bb.max.z - bb.min.z) / 2, z0: bb.min.y, z1: bb.max.y, ...more })
+	}
+	/** A point x forward, z right (m) of an aircraft's nose wheel, in map metres. */
+	const onAircraft = (it, x, z) => {
+		const f = [Math.sin(it.hdg * D), Math.cos(it.hdg * D)]
+		return [it.x + f[0] * x + f[1] * z, it.y + f[1] * x - f[0] * z]
+	}
+	/** A jet bridge's part as a rectangle: middle o, facing unit f, half length a, half width b, from height z0 to z1 (m). */
+	const part = (cls, id, o, f, a, b, z0, z1) => probed.push({ cls, kind: cls, id, o, f, a, b, z0, z1 })
+	/** The jet bridges' parts as bridgeUnit and buildWalkways make them: what stands on the ground ('bridge-ground') and what is held up at floor height ('bridge-high'). */
+	const probeBridges = () => {
+		const { floor, width: w, height: hgt } = BRIDGE
+		docks.forEach((d, i) => {
+			const reach = Math.hypot(d.cur[0] - d.pivot[0], d.cur[1] - d.pivot[1]) || 1
+			const u = [(d.cur[0] - d.pivot[0]) / reach, (d.cur[1] - d.pivot[1]) / reach]
+			const len = Math.max(1, reach - 1.6)
+			const rise = d.sill - floor
+			const face = d.face ?? u
+			const at = (k) => [d.pivot[0] + u[0] * k, d.pivot[1] + u[1] * k]
+			part('bridge-high', `bridge ${i} rotunda`, d.pivot, u, 2.2, 2.2, floor - 0.25, floor + hgt + 0.25)
+			part('bridge-ground', `bridge ${i} post`, d.pivot, u, 0.45, 0.45, 0, floor)
+			part('bridge-high', `bridge ${i} tunnel`, at(len / 2), u, len / 2, w / 2, floor, floor + hgt + 0.2)
+			// The cab: 3.2 m deep with its hood 0.6 m beyond the door face, 3.6 m across.
+			part('bridge-high', `bridge ${i} cab`, [d.cur[0] + face[0] * 0.3, d.cur[1] + face[1] * 0.3], face, 1.9, 1.8, floor + rise, floor + rise + hgt + 0.3)
+			part('bridge-ground', `bridge ${i} wheels`, at(0.65 * len), u, 0.42, 1.26, 0, floor)
+		})
+		splits.forEach((b, i) => {
+			for (let j = 1; j < b.fixed.length; j++) {
+				const [p, q] = [b.fixed[j - 1], b.fixed[j]]
+				const l = Math.hypot(q[0] - p[0], q[1] - p[1])
+				if (l < 0.5) continue
+				const f = [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
+				part('bridge-high', `walkway ${i}.${j}`, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], f, l / 2, w / 2, floor, floor + hgt + 0.2)
+				part('bridge-ground', `walkway ${i}.${j} leg`, q, f, 0.3, 0.3, 0, floor)
+			}
+		})
+	}
+
 	return {
 		resize(w, h, ratio) {
 			W = w
@@ -1010,6 +1069,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		 */
 		update(items, { view, night, sun: sunAt, shadow }) {
 			const s = view.scale
+			if (probe) probed.length = 0
 			// Building new kinds, for at most BUILD_MS (but at least a step) a frame.
 			frameNo++
 			for (const it of items) kindOf(it.type, it.cat, it.paint)
@@ -1102,20 +1162,21 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
 			let key = `${gradeSet} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
-			if (key === last) return
+			if (key === last && !probe) return
 			last = key
 
 			// Marshallers, at the stands their aircraft are taxiing in to (or have just stopped on).
 			marshallers.count = 0
-			if (s > 0.6)
+			if (s > 0.6 || probe)
 				for (const st of marshalled) {
-					const coming = items.some((i) => i.stand === st.ref && ((i.phase === 'taxi-in' && Math.hypot(i.x - st.pos[0], i.y - st.pos[1]) < MARSHAL_FROM_M) || (i.serviced && tick - (parkedSince.get(i.id) ?? -1e9) < MARSHAL_AFTER_MS)))
+					const coming = items.find((i) => i.stand === st.ref && ((i.phase === 'taxi-in' && Math.hypot(i.x - st.pos[0], i.y - st.pos[1]) < MARSHAL_FROM_M) || (i.serviced && tick - (parkedSince.get(i.id) ?? -1e9) < MARSHAL_AFTER_MS)))
 					if (!coming) continue
 					const f = [Math.sin((st.hdg * Math.PI) / 180), Math.cos((st.hdg * Math.PI) / 180)]
 					const p = [st.pos[0] + f[0] * MARSHAL_AHEAD_M, st.pos[1] + f[1] * MARSHAL_AHEAD_M]
 					// Facing the aircraft, back along the stand's heading.
 					const m = new THREE.Matrix4().makeTranslation(p[0], 0, -p[1]).multiply(new THREE.Matrix4().makeRotationY(((90 - st.hdg - 180) * Math.PI) / 180))
 					marshallers.setMatrixAt(marshallers.count++, m)
+					if (probe) lay(boxOf(marshallers.geometry), p[0], p[1], st.hdg + 180, { cls: 'person', kind: 'marshaller', id: `marshaller ${st.ref}`, own: coming.id })
 				}
 			marshallers.instanceMatrix.needsUpdate = true
 			marshallers.visible = marshallers.count > 0
@@ -1164,6 +1225,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				mesh.instanceMatrix.needsUpdate = true
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 				mesh.visible = mesh.count > 0
+			}
+			// The probe has every vehicle out, wherever the view is.
+			if (probe) {
+				const share = outShare(Date.now())
+				traffic.vehicles.forEach((v, i) => {
+					const at = vehicleAt(traffic, v, Date.now() / 1000, share)
+					if (at) lay(boxOf(fleets[fleetOf(v)].geometry), at.x, at.y, at.hdg, { cls: AIRSIDE_SHAPES[v.kind] ? 'airside' : 'road', kind: v.kind, id: `${v.kind} ${i}` })
+				})
+				probeBridges()
 			}
 			trafficShade.count = shaded
 			trafficShade.visible = shaded > 0
@@ -1297,6 +1367,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const kind = kindsNow[i]
 				if (!kind) return
 				shownCount++
+				if (probe) probed.push({ cls: 'aircraft', id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, type: it.type, cat: it.cat, phase: it.phase })
 				const sh = kind.s
 				const n = kind.n++
 				// From far out an aircraft would be a couple of pixels long: it is never drawn shorter than this.
@@ -1324,7 +1395,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					kind.part(n, PART.panel + j, m)
 				})
 				for (let j = kind.panels.length; j < PANELS; j++) kind.part(n, PART.panel + j, undefined)
-				kind.part(n, PART.tug, it.towed && s > 0.25 ? tugAt : undefined)
+				kind.part(n, PART.tug, it.towed && (s > 0.25 || probe) ? tugAt : undefined)
+				if (probe && it.towed) lay(boxOf(tugGeometry), ...onAircraft(it, 0.2, 0), it.hdg, { cls: 'pushtug', kind: 'pushtug', id: `${it.id} pushtug`, own: it.id })
 				/**
 				 * A ground vehicle's amber beacon by night: `at` in the vehicle's frame, `mat` where the vehicle is. Steady, not
 				 * flashing, so that a parked aircraft's vehicles ask for no new frames (docs/SMOOTHNESS.md §3.3).
@@ -1338,7 +1410,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					a.size.setX(nLamps++, Math.max(LAMPS.amber.size, 5 / s))
 				}
 				if (it.towed && s > 0.25) amber(tugBeacon, tugAt)
-				kind.part(n, PART.walkers, it.towed && s > 0.6 ? identity : undefined)
+				kind.part(n, PART.walkers, it.towed && (s > 0.6 || probe) ? identity : undefined)
+				if (probe && it.towed) for (const side of [-1, 1]) lay(boxOf(walkerShape), ...onAircraft(it, sh.mainX - 0.12 * sh.L - sh.noseX, side * (sh.S / 2 + 2)), it.hdg, { cls: 'person', kind: 'walker', id: `${it.id} walker ${side}`, own: it.id })
 				// The turnaround: each vehicle that comes to this aircraft drives in from the service road on its right, in turn,
 				// after it has parked; an aircraft already parked when the page opened has them all in place.
 				const since = it.serviced ? serviceStart(it.id) : undefined
@@ -1347,7 +1420,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				for (const ch of String(it.id)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
 				SERVICE.forEach((name, c) => {
 					const spot = kind.crewAt[c]
-					const comes = spot && since !== undefined && s > 0.45 && (REMOTE_ONLY.includes(name) ? remote : turnarounds || ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c])
+					const comes = spot && since !== undefined && (s > 0.45 || probe) && (REMOTE_ONLY.includes(name) ? remote : turnarounds || ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c])
 					const due = comes ? (tick - since) / 1000 - SERVICE_DUE_S[c] : -1
 					// A piece that moves (a belt loader's boom, a catering truck's body) is a part of its own: as it drives
 					// until the vehicle has stood a moment, then to where it works. `stood`: how long the vehicle has
@@ -1390,6 +1463,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					const yaw = going + ((((stand - going) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI) * smooth(1 - (drive.length - gone) / SERVICE_TURN_M)
 					m.makeTranslation(x, 0, z).multiply(m2.makeRotationY(yaw))
 					show(m, due - drive.total)
+					if (probe && kind.crewBox[c]) lay(kind.crewBox[c], ...onAircraft(it, x, z), it.hdg - yaw / D, { cls: 'crew', kind: name, id: `${it.id} ${name}`, own: it.id, spot: away <= 0 && due >= drive.total })
 				})
 				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
 
@@ -1424,6 +1498,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			lamps.geometry.setDrawRange(0, nLamps)
 			lamps.visible = nLamps > 0
 
+			if (probe) probe.frame = probed
+			if (probe && !probe.render) return
 			if (moved) {
 				for (const sc of [scene, shadowScene, groundScene]) sc.updateMatrixWorld(true)
 				moved = false
@@ -1480,6 +1556,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		},
 
 		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
+		probe,
 		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }
