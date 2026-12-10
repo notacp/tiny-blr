@@ -1,9 +1,10 @@
 // What the Cloudflare worker serves as static files (docs/HOSTING.md §4.1), copied into worker/dist (not committed):
 // the page and its code, public/models, public/ground, public/vendor, the styled tiles the page loads
-// (public/tiles-styled/{0..5} and its manifest), and of public/tiles only those with no styled tile. Not painted/,
+// (public/tiles-styled/{0..5} and its manifest), and the plain tiles (public/tiles/{0..5}): public/tiles.js asks for
+// the plain tile as well as the styled one wherever the plain set has it (to fill and blend), so they all ship. Not painted/,
 // rejected/, meta/ or the .txt lists. Reports files and MB, and any file over Cloudflare's 25 MiB.
 // usage: node tools/deploy/assets.mjs
-import { readdirSync, statSync, mkdirSync, copyFileSync, rmSync, existsSync } from 'node:fs'
+import { readdirSync, statSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -20,7 +21,7 @@ for (const f of walk(pub)) {
 		if (sub === 'manifest.json' || levels.test(sub)) picked.push(r)
 	} else if (r.startsWith('tiles/')) {
 		const sub = r.slice('tiles/'.length)
-		if (sub === 'manifest.json' || (levels.test(sub) && !existsSync(path.join(pub, 'tiles-styled', sub)))) picked.push(r)
+		if (sub === 'manifest.json' || levels.test(sub)) picked.push(r)
 	} else if (!r.endsWith('.txt')) picked.push(r)
 }
 rmSync(dist, { recursive: true, force: true })
