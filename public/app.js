@@ -16,6 +16,18 @@ import { createTiles } from './tiles.js'
  * has been drawn, so a position a few seconds old can still be fitted in smoothly ahead of what is on screen.
  */
 const delay = () => data?.delay ?? 12
+/**
+ * The delay drawn at: it follows the server's (which, for the hosted page, follows how far apart reports are,
+ * docs/POSITIONS.md §3.2) by at most a tenth of a second a second, so the clock drawn only ever runs a little slower
+ * or faster, never back.
+ */
+let shownDelay
+const followDelay = (dt) => {
+	// (Taken whole the first time: nothing has been drawn yet.)
+	if (!data) return delay()
+	shownDelay = shownDelay === undefined || dt >= 3 ? delay() : shownDelay + Math.max(-0.1 * dt, Math.min(0.1 * dt, delay() - shownDelay))
+	return shownDelay
+}
 const POLL_MS = 2500
 /** The map is drawn this much larger than the window on every side, as a share of it, so that a drag rarely leaves it. */
 const params = new URLSearchParams(location.search)
@@ -530,7 +542,7 @@ function frame(ts) {
 		touch()
 		if (k === 1) fly = undefined
 	}
-	const t = serverNow() / 1000 - delay()
+	const t = serverNow() / 1000 - followDelay(dt)
 
 	items = []
 	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
@@ -829,7 +841,11 @@ function weatherText(m) {
 }
 
 function renderHud() {
-	$('clock').textContent = clock.format(serverNow()) + ' IST'
+	// Drawn well behind (the hosted page, docs/POSITIONS.md §3.2): the clock is the time being drawn, and the panel says
+	// how far behind that is.
+	const behind = shownDelay ?? delay()
+	$('clock').textContent = clock.format(serverNow() - (behind > 15 ? behind * 1000 : 0)) + ' IST'
+	$('behind').textContent = behind > 15 ? `Drawn about ${behind < 90 ? 'a minute' : Math.round(behind / 60) + ' minutes'} behind (${Math.round(behind)} s), between places aircraft were heard.` : 'Live.'
 	if (!data) return
 	$('wx').textContent = weatherText(data.metar)
 	$('wx').title = data.metar?.raw ?? ''

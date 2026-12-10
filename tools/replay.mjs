@@ -7,6 +7,9 @@
 // brought up to date per alarm, this many ms apart (World.updateNext), and the page fetching the lines every 2.5 s.
 // --thin-ground s, --thin-air s: an aircraft's report is kept only s seconds or more after the last kept (on the
 // ground, in the air), as thin as the hosted page's sources are (docs/POSITIONS.md §3.2).
+// --hosted: the model as the hosted page has it (World.hosted: drawn further behind, only between heard places).
+// seconds_ahead_of_report: how long aircraft are drawn beyond their last report: after it, moving away from where they
+// were heard and more than 10 m past it (in the air, after a 20 s coast); 0 is what the hosted mode promises.
 // The page is taken to fetch the lines every 2.5 s, as public/app.js does (HANDOFF.md §7.2's figures are so).
 // --instant hands them over the moment they change instead, as this tool did before 4 Dec 2026.
 // --worst lists the moments with the most faults (aircraft, kind, 20 s window); compare totals before and after a change.
@@ -49,8 +52,15 @@ const gapAt = rest.indexOf('--alarm-gap')
 const ALARM_GAP = gapAt >= 0 ? Number(rest[gapAt + 1]) : 0
 const PAGE_POLL = rest.includes('--instant') && !ALARM_GAP ? 0 : 2500
 if (ALARM_GAP) world.deferred = new Set()
+if (rest.includes('--hosted')) {
+	world.hosted = true
+	// The gap a host would expect from its sources: here, the thinning asked for, else the recording's own pace.
+	world.expectedGapMs = THIN.ground || 30_000
+}
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
-const FPS = 30, DT = 1 / FPS, DELAY = 12
+const FPS = 30, DT = 1 / FPS
+let DELAY // s; what the model says it is (data.delay), which the hosted mode changes
+let aheadFrames = 0
 const movers = new Map()
 const series = new Map() // id -> [[t,x,y,z,hdg,phase,extra]]
 let data
@@ -89,6 +99,9 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	const next = polls[pi]?.now
 	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; nextAlarm = nextPage = now; continue } // the recording paused here
 	if (next === undefined && now > polls.at(-1).now + 6000) break
+	// The page's delay follows the model's by at most 0.1 s a second (public/app.js followDelay).
+	if (data?.delay !== undefined) DELAY = DELAY === undefined ? data.delay : DELAY + Math.max(-0.1 * DT, Math.min(0.1 * DT, data.delay - DELAY))
+	DELAY ??= 12
 	const t = now / 1000 - DELAY
 	const ground = []
 	const list = [...movers.values()]
@@ -99,6 +112,14 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 		const [S, L] = dims(ac.type, ac.cat)
 		const m = mover.step(ac, e.tau ?? t, DT, { wheelbase: L * 0.34, rate: e.rate ?? 1 })
 		e.pose = { p: m.pos, hdg: m.hdg }
+		// Drawn beyond its last report: after it, moving away from where it was heard and more than 10 m past it (on the
+		// ground; in the air after a 20 s coast).
+		if (ac.heard && ac.last && m.speed > 0.5 && (e.tau ?? t) * 1000 > ac.heard + (m.pos[2] < 2 ? 1000 : 21_000)) {
+			const away = Math.hypot(m.pos[0] - ac.last[0], m.pos[1] - ac.last[1])
+			const was = e.lastPos ?? m.pos
+			if (away > 10 && away > Math.hypot(was[0] - ac.last[0], was[1] - ac.last[1])) aheadFrames++
+		}
+		e.lastPos = m.pos
 		if (m.pos[2] < 2) ground.push({ id: ac.id, p: m.pos, hdg: m.hdg, type: ac.type, cat: ac.cat })
 		let s = series.get(ac.id); if (!s) series.set(ac.id, (s = []))
 		// Backing off to give way (separation.js) is meant, as a pushback is: counted apart, not as rolling backwards.
@@ -159,7 +180,7 @@ for (const [id, s] of series) {
 const r = (v, d = 1) => Number(v.toFixed(d))
 console.log(JSON.stringify({
 	aircraft: series.size,
-	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0), overlap_seconds: r(overlapFrames / FPS, 0), seconds_backing_off: r(backingFrames / FPS, 0) },
+	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0), overlap_seconds: r(overlapFrames / FPS, 0), seconds_backing_off: r(backingFrames / FPS, 0), seconds_ahead_of_report: r(aheadFrames / FPS, 0), delay_s: DELAY },
 	air: { seconds: r(A.frames / FPS, 0), yaw_p99: r(pct(A.yaw, 0.99)), yaw_max: r(pct(A.yaw, 1)), accel_p99: r(pct(A.acc, 0.99), 1), speed_jumps: A.jumps },
 }, null, 1))
 if (rest.includes('--worst')) console.log([...overlapping].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, n]) => `${k} overlap ${r(n / FPS, 0)} s`).join('\n'))

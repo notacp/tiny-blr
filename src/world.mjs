@@ -79,6 +79,11 @@ const wide = (type, cat) => dims(type, cat)[0] > CODE_D_M
 /** The page draws this far behind real time, and the line is left alone up to this long after what is being drawn. */
 export const DELAY_MS = 12_000
 const FREEZE_MS = 3_500
+/** The hosted page draws at least and at most this far behind, in ms (World.followGaps). */
+const HOSTED_MIN_MS = 45_000
+const HOSTED_MAX_MS = 150_000
+/** In the air the hosted page coasts an aircraft on straight from its last report for this long, in ms, then drops it. */
+const HOSTED_COAST_MS = 20_000
 /** Taxi speed on a taxiway and along a runway, and the speed a landing has slowed to when it turns off, in m/s. */
 const TAXI_MS = 10
 const RUNWAY_MS = 15
@@ -169,6 +174,17 @@ export class World {
 		 * (updateNext): set `deferred` to a Set. Unset, each poll does them all at once.
 		 */
 		this.deferred = undefined
+		/**
+		 * Hosted (docs/POSITIONS.md §3.2, set by worker/): reports are far apart, so the page draws further behind
+		 * (delayMs, which follows the gaps between ground reports) and only ever between places an aircraft was heard:
+		 * no plan is played beyond its last report on the ground, nor more than a short straight coast in the air.
+		 */
+		this.hosted = false
+		this.delayMs = DELAY_MS
+		/** Recent gaps between an aircraft's ground reports, in ms, for the hosted delay. */
+		this.gaps = []
+		/** The gap the host expects between its ground reports, from its sources' pace (ms): the delay is never less. */
+		this.expectedGapMs = undefined
 		this.replanDue = new Set()
 		/** callsign -> where it flies (see feeds.route), or null when that is not known. */
 		this.routes = new Map()
@@ -699,6 +715,7 @@ export class World {
 		// every aircraft starts afresh from where it is now heard.
 		const rested = this.tookIn && now - this.tookIn > 60_000
 		if (rested) for (const tr of this.tracks.values()) tr.line = undefined
+		if (this.hosted) this.followGaps(now)
 		this.tookIn = now
 		// Each aircraft is followed through one network for as long as that network keeps hearing it: two networks
 		// rarely agree to the second on when a position was heard, and swapping between them would shake the aircraft.
@@ -736,7 +753,7 @@ export class World {
 					// It is drawn from where it stood, unless it is now heard somewhere it must have gone to unwatched. Left on a
 					// stand only by guesswork a short while ago, it is drawn leaving that stand for where it really is.
 					const near = pk.assumed && now - pk.since < 10 * MIN ? 1500 : 150
-					if (!rested && dist([r.x, r.y], [pk.x, pk.y]) < near) tr.line = [[now - DELAY_MS, pk.x, pk.y, 0, 0, 0, 0, pk.hdg]]
+					if (!rested && dist([r.x, r.y], [pk.x, pk.y]) < near) tr.line = [[now - this.delayMs, pk.x, pk.y, 0, 0, 0, 0, pk.hdg]]
 					if (pk.role === 'arr' && now - pk.since < 40 * MIN) tr.landedAt = tr.obs.lan ?? pk.since
 				}
 			}
@@ -766,6 +783,10 @@ export class World {
 			return
 		}
 		tr.heard = f.t
+		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN) {
+			this.gaps.push(f.t - last.t)
+			if (this.gaps.length > 200) this.gaps.shift()
+		}
 		if (last && f.ground && last.ground) {
 			const d = dist([f.x, f.y], [last.x, last.y])
 			// Standing still. A surface position wanders by a few metres, which is not travel.
@@ -989,6 +1010,19 @@ export class World {
 		for (const runwayCost of [3, 6]) if (to !== undefined) this.routeOn(from, to, p, dir, last.gs, { runwayCost })
 	}
 
+	/**
+	 * The hosted page's delay: 1.5 times the longest gap now expected between an aircraft's ground reports (their
+	 * 90th percentile lately), no less than 45 s and no more than 150 s, moving towards that by no more than 5 s a
+	 * minute, so that nothing drawn jumps.
+	 */
+	followGaps(now) {
+		const g = this.gaps.slice().sort((a, b) => a - b)
+		const p90 = Math.max(g.length ? g[Math.min(g.length - 1, Math.floor(0.9 * g.length))] : 0, this.expectedGapMs ?? 0)
+		const want = clamp(1.5 * p90, HOSTED_MIN_MS, HOSTED_MAX_MS)
+		const step = this.tookIn ? ((now - this.tookIn) / MIN) * 5000 : Infinity
+		this.delayMs = this.tookIn ? this.delayMs + clamp(want - this.delayMs, -step, step) : want
+	}
+
 	/** How many pieces are waiting, when the host does them one at a time (updateNext). */
 	waiting() {
 		return (this.deferred?.size ?? 0) + this.replanDue.size
@@ -1048,6 +1082,24 @@ export class World {
 	 * after that, phases: [time, name] for each stage, info: { stand, rw, via } }.
 	 */
 	plan(tr, now) {
+		const out = this.planAhead(tr, now)
+		if (!this.hosted) return out
+		// Hosted: where it was heard, and nothing played beyond (on the ground), or a short straight coast (in the air).
+		const last = tr.fixes.at(-1)
+		const t = last.t
+		const now_ = out.phases.filter((ph) => ph[0] <= t).at(-1)?.[1] ?? out.phases[0]?.[1] ?? (last.ground ? 'holding' : 'overflight')
+		out.phases.splice(0, Infinity, [t, now_])
+		out.pts.splice(0, Infinity)
+		for (const k of ['go', 'holdAt', 'leave', 'waits', 'short']) delete out.info[k]
+		if (!last.ground && last.gs > 1 && last.trk !== undefined) {
+			const d = unit(last.trk)
+			const s = HOSTED_COAST_MS / 1000
+			out.pts.push([t + HOSTED_COAST_MS, last.x + d[0] * last.gs * s, last.y + d[1] * last.gs * s, Math.max(0, last.z + (last.vs ?? 0) * s)])
+		}
+		return out
+	}
+
+	planAhead(tr, now) {
 		const last = tr.fixes.at(-1)
 		const p = [last.x, last.y]
 		const pts = []
@@ -1514,7 +1566,7 @@ export class World {
 	splice(tr, now) {
 		const last = tr.fixes.at(-1)
 		const plan = [tr.plan.start, ...tr.plan.pts.filter((q) => q[0] > tr.plan.start[0])]
-		let F = now - DELAY_MS + FREEZE_MS
+		let F = now - this.delayMs + FREEZE_MS
 		if (!tr.line?.length) {
 			// Nothing is drawn of an aircraft in the air until it is known which way it is going.
 			if (!last.ground && !(last.gs > 1)) return
@@ -1548,7 +1600,10 @@ export class World {
 			const lift = tr.line.find((q) => q[0] > F && q[3] > 1)
 			if (lift && lift[0] < F + 90_000) F = lift[0] + 4000
 		}
-		const truth = lay(plan)
+		// Hosted, the truth on the ground is where it was heard, going as it was heard going: lines run through heard
+		// places at the speed heard there, and stop only when the reports run out.
+		const heardVel = this.hosted && last.ground && plan.length === 1 && last.gs > 1.2 && last.trk !== undefined ? [unit(last.trk)[0] * last.gs, unit(last.trk)[1] * last.gs, 0] : undefined
+		const truth = lay(plan, heardVel)
 		const T = (t) => at(truth, t)
 		// What the line says it is doing goes with the line, so that the page's phase, place and speed agree: as drawn up
 		// to F, then `extra` over the way across, then the truth's own from where the line joins it, at `from`.
@@ -1845,7 +1900,7 @@ export class World {
 			const planned = tr.plan.pts.length > 0
 			let drop = false
 			if (tr.synthetic) {
-				if (now > lineEnd + DELAY_MS) {
+				if (now > lineEnd + this.delayMs) {
 					drop = true
 					this.parked.delete(tr.reg)
 				}
@@ -1857,14 +1912,14 @@ export class World {
 				}
 			} else if (tr.plan.info.stand && tr.role === 'arr' && !tr.plan.info.short) {
 				// A landing followed to its stand by plan alone is left standing there.
-				if (quiet > 75_000 && now > lineEnd + DELAY_MS) {
+				if (quiet > 75_000 && now > lineEnd + this.delayMs) {
 					const s = this.stands.find((x) => x.ref === tr.plan.info.stand)
 					drop = this.settle(tr, s.ref, s.pos, s.hdg, true, now)
 				}
-			} else if (last.ground) drop = quiet > 90_000 && now > lineEnd + DELAY_MS && ((planned && !tr.plan.info.waits) || quiet > 6 * MIN)
+			} else if (last.ground) drop = quiet > 90_000 && now > lineEnd + this.delayMs && ((planned && !tr.plan.info.waits) || quiet > 6 * MIN)
 			// In the air, heard or not, before the page reaches the end of its line (rounds come every 6 s or so): it would
 			// stop dead and hang there. (Heard, its line always reaches further.)
-			else drop = now > lineEnd + DELAY_MS - 8000
+			else drop = now > lineEnd + this.delayMs - 8000
 			if (drop) this.tracks.delete(tr.hex)
 		}
 		for (const [reg, pk] of this.parked) {
@@ -1933,6 +1988,8 @@ export class World {
 				altFt: last.altFt,
 				gs: r1(last.gs),
 				heard: tr.synthetic ? undefined : tr.heard,
+				// Where it was last heard (m), for the card and for checking that nothing is drawn beyond it.
+				last: tr.synthetic ? undefined : [Math.round(last.x), Math.round(last.y)],
 				src: tr.synthetic ? 'airport milestones' : tr.src,
 				v: tr.v,
 				path: tr.line.map(point),
@@ -1948,7 +2005,7 @@ export class World {
 			})
 		}
 		const parked = [...this.parked.values()].map((p) => ({ ...p, x: r1(p.x), y: r1(p.y), flight: flight(this.flights.get(p.flight)) }))
-		return { now, delay: DELAY_MS / 1000, aircraft, parked, runways: { dir: this.activeDir(now), arr: this.rwUse.arr, dep: this.rwUse.dep }, metar: this.metar, nowcast: this.nowcast, stats: this.stats(now), events: this.events.slice(-12) }
+		return { now, delay: Math.round(this.delayMs) / 1000, aircraft, parked, runways: { dir: this.activeDir(now), arr: this.rwUse.arr, dep: this.rwUse.dep }, metar: this.metar, nowcast: this.nowcast, stats: this.stats(now), events: this.events.slice(-12) }
 	}
 
 	stats(now) {

@@ -29,6 +29,10 @@ export class Field extends DurableObject {
 		super(ctx, env)
 		this.world = new World(structuredClone(airport), {}, rules)
 		this.world.deferred = new Set()
+		// The hosted page (docs/POSITIONS.md §3.2): drawn further behind, only between heard places. The gap to expect
+		// between ground reports is adsb.lol's pace here (30 s until §3.4's pacing sets it from the allowance).
+		this.world.hosted = true
+		this.world.expectedGapMs = 30_000
 		this.status = {}
 		this.lastAsked = 0
 		this.watching = 0

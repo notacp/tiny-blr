@@ -23,4 +23,16 @@ assert.equal(alarms.pivots_on_the_spot_frames, 0, 'pivots, one piece per alarm')
 // VT-IIH at 54.7 s raced 32 m back to where it was heard: with no road left to roll on along, it was joined to its
 // truth at a moment before the truth's report began (fixed 4 Dec 2026).
 assert.equal(alarms.frames_backwards, 0, 'frames rolling backwards, one piece per alarm')
+// The hosted mode (docs/POSITIONS.md §3.2): drawn further behind and only between heard places, on the 4 Dec stretch
+// as recorded and thinned as the hosted page's sources would give it. Nothing is drawn beyond its last report; with
+// the ground every 30 s nothing overlaps (18 s did before the hosted mode), nothing rolls back or pivots.
+const zero = (name, g) => assert.deepEqual([g.seconds_ahead_of_report, g.overlap_seconds, g.frames_backwards, g.pivots_on_the_spot_frames], [0, 0, 0, 0], `${name}: ahead of its report, overlap, rolling backwards, pivots`)
+zero('hosted', run('--hosted'))
+zero('hosted, ground every 30 s', run('--hosted', '--thin-ground', '30'))
+zero('hosted, ground every 30 s, alarms', run('--hosted', '--thin-ground', '30', '--alarm-gap', '100'))
+zero('hosted, ground every 90 s, air every 10 s', run('--hosted', '--thin-ground', '90', '--thin-air', '10'))
+// Still open (docs/POSITIONS.md §6.2): with the air reports kept whole, VT-IBK rolls back once. Not to grow.
+const h90 = run('--hosted', '--thin-ground', '90')
+assert.deepEqual([h90.seconds_ahead_of_report, h90.overlap_seconds, h90.pivots_on_the_spot_frames], [0, 0, 0], 'hosted, ground every 90 s')
+assert.ok(h90.frames_backwards <= 37, `hosted, ground every 90 s: rolling backwards ${h90.frames_backwards}`)
 console.log('ok')
