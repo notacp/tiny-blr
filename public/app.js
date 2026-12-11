@@ -11,6 +11,7 @@ import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
 import { createTiles } from './tiles.js'
+import { flightCard, welcome, liveLine, weatherLine, troubleLine } from './shared/cards.js'
 
 /**
  * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
@@ -130,8 +131,6 @@ let meterRenders = 0
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })
 const hm = (ms) => (ms ? time.format(ms) : '—')
-/** A span of seconds as people say it: 40 s, 12 min, 3 h 5 min. */
-const ago = (s) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`)
 const serverNow = () => Date.now() + offset
 
 // The map picture
@@ -427,7 +426,7 @@ async function poll() {
 		data = d
 		if (d.hosted) creditHosted(d)
 		// Open-Meteo is credited from the first time its estimate reaches the page.
-		if (d.nowcast && !$('credit-meteo')) $('credit').append(' · Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
+		if (d.nowcast && !$('credit-meteo')) $('credit-more').append(document.createElement('br'), 'Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
 		const seen = new Set()
 		for (const ac of d.aircraft) {
 			seen.add(ac.id)
@@ -435,11 +434,15 @@ async function poll() {
 			if (!ac.path && had) ac.path = had.ac.path
 			if (had) had.ac = ac
 			else movers.set(ac.id, { ac, mover: makeMover() })
+			// Kept for its card once it stands parked and is no longer sent as a mover (docs/CARDS.md §4.4).
+			if (ac.route || ac.aircraft) known.set(ac.id, { route: ac.route, aircraft: ac.aircraft })
 		}
 		for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
 		$('msg').style.display = 'none'
+		pollFailed = false
 	} catch (e) {
 		console.error(e)
+		pollFailed = true
 		if (!data) show(`Waiting for the server… (${e.message})`)
 	}
 	// Not while the tab is hidden; back in view, at once (and only one round of polls ever runs).
@@ -447,6 +450,9 @@ async function poll() {
 	if (!document.hidden) pollTimer = setTimeout(poll, data?.hosted ? HOSTED_POLL_MS : POLL_MS)
 }
 let pollTimer = 0
+let pollFailed = false
+/** id -> { route, aircraft }: what a moving aircraft's card said of it, for when it stands parked. */
+const known = new Map()
 document.addEventListener('visibilitychange', () => {
 	if (document.hidden) return
 	clearTimeout(pollTimer)
@@ -470,14 +476,14 @@ function creditHosted(d) {
 	const pos = Object.keys(POSITIONS_CREDIT).filter((k) => d.feeds[k] && !d.feeds[k].off).map((k) => POSITIONS_CREDIT[k])
 	adsbdbShown ||= d.aircraft.some((a) => a.route?.src === 'adsbdb')
 	const parts = [pos.length && `Positions ${pos.join('; ')}`, `Routes and aircraft ${link('https://github.com/vradarserver/standing-data', 'VRS standing data')}${adsbdbShown ? `, routes also ${link('https://www.adsbdb.com/', 'adsbdb')}` : ''}`, d.feeds.weather && 'Weather aviationweather.gov']
-	const html = parts.filter(Boolean).map((p) => ` · ${p}`).join('')
+	const html = parts.filter(Boolean).map((p) => `<br>${p}`).join('')
 	if ($('credit-data').innerHTML !== html) $('credit-data').innerHTML = html
 }
 const show = (text) => Object.assign($('msg'), { textContent: text }).style.setProperty('display', 'flex')
 
 let board
 async function pollBoard() {
-	if ($('board').style.display === 'flex') {
+	if ($('d-flights').open) {
 		try {
 			board = await (await fetch('/api/board', { cache: 'no-store' })).json()
 			renderBoard()
@@ -910,155 +916,161 @@ function label(it) {
 
 // Panels
 
-const WX = { BR: 'mist', FG: 'fog', HZ: 'haze', RA: 'rain', DZ: 'drizzle', TS: 'thunderstorm', SH: 'showers', FU: 'smoke', DU: 'dust' }
-function weatherText(m) {
-	// Not loaded yet, or the airport's report is missing from the feed.
-	if (!m?.raw) return data ? 'not reported' : '…'
-	const wx = (m.wx ?? []).map((c) => Object.entries(WX).filter(([k]) => c.includes(k)).map(([, v]) => v).join(' ')).filter(Boolean)
-	const sky = wx.length ? wx.join(', ') : m.cloud?.some((c) => /BKN|OVC/.test(c)) ? 'cloudy' : m.cloud?.length ? 'some cloud' : 'clear'
-	const wind = !m.wind || m.wind.kt < 2 ? 'calm' : `${m.wind.dir === undefined ? 'variable' : String(m.wind.dir).padStart(3, '0') + '°'} ${m.wind.kt} kt`
-	return `${m.temp ?? '–'}° ${sky}, wind ${wind}`
+/** The position sources, by the server's names for them. */
+const POSITION_NAMES = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', flyItaly: 'FlyItalyADSB' }
+const FEED_NAMES = { ...POSITION_NAMES, routes: 'Routes', aircraft: 'Aircraft', weather: 'Weather', nowcast: 'Weather between reports', flights: 'Airport feed' }
+/** Sets an element's text, and leaves it untouched (no layout) when that is what it already says. */
+const setText = (id, text) => {
+	const el = $(id)
+	if (el.textContent !== (text ?? '')) el.textContent = text ?? ''
+	el.hidden = !text
 }
+/** The same for its markup: the panel is filled every second and must not be rebuilt when nothing has changed. */
+const htmlOf = new Map()
+const setHtml = (id, html) => {
+	if (htmlOf.get(id) === html) return
+	htmlOf.set(id, html)
+	$(id).innerHTML = html
+}
+/** The time being drawn (ms): behind real time by the delay, as the aircraft are. */
+const drawnNow = () => serverNow() - (shownDelay ?? delay()) * 1000
 
+/**
+ * The panel (docs/CARDS.md §3): on its face what the page is, the time drawn, what is going on and the weather; under
+ * About the data, why it is behind and by how much, which sources answer and how much of adsb.lol's allowance is used.
+ */
 function renderHud() {
-	// Drawn well behind (the hosted page, docs/POSITIONS.md §3.2): the clock is the time being drawn, and the panel says
-	// how far behind that is. The "watching since" beside the hour's counts is on that time too.
 	const behind = shownDelay ?? delay()
 	const drawn = serverNow() - (behind > 15 ? behind * 1000 : 0)
 	$('clock').textContent = clock.format(drawn) + ' IST'
+	setText('welcome', welcome(behind))
+	document.body.classList.toggle('night', night > 0.5)
+	if (!data) return
 	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
-	// empty until the drawn time reaches the first (ms). Said so, with how long that is, rather than left blank.
+	// empty until the drawn time reaches the first (ms).
 	const starts = [...movers.values()].map((e) => e.ac.path?.[0]?.[0]).filter((t) => t !== undefined)
 	const first = starts.length ? Math.min(...starts) * 1000 : undefined
-	$('behind').textContent = behind <= 15 ? 'Live.' : !data?.aircraft.length ? `No aircraft heard yet; drawn ${aboutMinutes(behind)} behind, between places aircraft are heard.` : first > drawn ? `Gathering what was heard: drawn ${aboutMinutes(behind)} behind, aircraft appear in about ${Math.ceil((first - drawn) / 1000)} s.` : `Drawn about ${aboutMinutes(behind)} behind (${Math.round(behind)} s), between places aircraft were heard.`
-	if (!data) return
-	$('wx').textContent = weatherText(data.metar)
-	$('wx').title = data.metar?.raw ?? ''
 	const r = data.runways
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
-	$('rw').textContent = fresh(r.arr) || fresh(r.dep) ? [fresh(r.arr) && `landing ${r.arr.id}`, fresh(r.dep) && `departing ${r.dep.id}`].filter(Boolean).join(', ') : `direction ${r.dir} (from wind)`
 	const moving = items.filter((it) => !it.parked && it.phase !== 'parked').length
-	// Since when the server has been listening, while that is under an hour: until then what it has not seen is not
-	// a count of nothing (docs/ROUTES.md §3.2).
+	const waitS = behind > 15 && first > drawn ? Math.ceil((first - drawn) / 1000) : undefined
+	setText('live-line', liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving, parked: items.length - moving, waitS, none: !items.length && !waitS }))
+	setText('wx', weatherLine(data.metar))
+	$('wx').title = data.metar?.raw ?? ''
+	setText('trouble', troubleLine(data.feeds) ?? (pollFailed ? 'Lost touch with the model; trying again.' : undefined))
+	const used = Object.keys(POSITION_NAMES).filter((k) => data.feeds[k] && !data.feeds[k].off)
+	setText('credit-short', (used.length ? used : ['adsbLol']).map((k) => POSITION_NAMES[k]).join(', '))
+	if ($('d-data').open) setHtml('about', aboutData(behind, drawn, first))
+}
+
+/** About the data: three or four short sentences, then the figures. */
+function aboutData(behind, drawn, first) {
 	const since = watchingSince()
-	$('count').textContent = since && items.length === moving ? `${moving} moving; parked aircraft not yet heard` : `${moving} moving, ${items.length - moving} parked`
 	const s = data.stats
-	// (Not yet drawn up to when it began watching: from then.)
-	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out${since && s.watched ? ` (watching ${since <= drawn ? 'since' : 'from'} ${hm(since)})` : ''}`
-	$('hour').title = s.watched ? 'Landings and take-offs this model has seen in the last hour' : 'From the airport feed'
+	const r = data.runways
+	const hosted = data.hosted
+	const used = Object.keys(POSITION_NAMES).filter((k) => data.feeds[k] && !data.feeds[k].off).map((k) => POSITION_NAMES[k])
+	const words = [
+		`Positions come from volunteers’ receivers on the ground${used.length ? ` (${used.join(', ')})` : ''}, which pick up what each aircraft’s transponder sends out about where it is.`,
+		hosted ? `This page draws them ${Math.round(behind)} s behind, and only between places an aircraft was heard: it asks for positions less often than a copy run at home, so that one day’s allowance lasts.` : `They are drawn ${Math.round(behind)} s behind, so that each new position can be fitted in smoothly.`,
+		`On the ground the receivers often lose an aircraft for a minute or more (“not heard”); ${hosted ? 'it then waits where it was last heard' : 'it is then drawn along the way it was expected to go, and put right when it is heard again'}.`,
+		since ? `This model began watching at ${hm(since)}: it did not see what happened before then, and shows a parked aircraft only once it has heard it.` : undefined,
+		first > drawn && behind > 15 ? `It is still gathering what was heard: the first aircraft appear in about ${Math.ceil((first - drawn) / 1000)} s.` : undefined,
+	].filter(Boolean)
 	const mins = (v) => (v === undefined ? '–' : Math.round(v))
-	const taxiKnown = s.taxiInMin !== undefined || s.taxiOutMin !== undefined
-	$('taxi').textContent = taxiKnown ? `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min` : '—'
-	// Shown only once there is something to say.
-	$('taxi').parentElement.style.display = taxiKnown ? '' : 'none'
-	// A position source shows only where it is asked. adsb.lol with its count today and its gap; spent, or a source
-	// left out (no key, a 403), it says so.
-	const extra = (f) => (f?.spent ? `: ${f.error}` : f?.why ? ` (${f.why})` : f?.of ? ` ${f.asked}/${f.of}, every ${Math.round(f.gap / 1000)} s` : '')
-	$('feeds').innerHTML = Object.entries(FEED_NAMES).filter(([k]) => data.feeds[k] || !['adsbFi', 'flyItaly'].includes(k)).map(([k, name]) => {
+	const at = (u) => u && `${u.id} (last seen ${hm(u.at)})`
+	const rows = [
+		['Drawn behind', `${Math.round(behind)} s`],
+		since && ['Watching since', hm(since)],
+		['Last hour', `${s.landedHour} landed, ${s.departedHour} took off${s.watched ? ', as seen here' : ''}`],
+		(s.taxiInMin !== undefined || s.taxiOutMin !== undefined) && ['Typical taxi', `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min`],
+		['Runways', r.arr || r.dep ? [r.arr && `landing ${at(r.arr)}`, r.dep && `departing ${at(r.dep)}`].filter(Boolean).join(', ') : `direction ${r.dir}, from the wind`],
+	].filter(Boolean)
+	// Each source asked: a light, its name, and adsb.lol's count today and pace, or why it is off or failing.
+	const extra = (f) => (f?.spent ? `: ${f.error}` : f?.why ? ` (${f.why})` : f?.of ? ` ${f.asked}/${f.of} today, every ${Math.round(f.gap / 1000)} s` : '')
+	const feeds = Object.entries(FEED_NAMES).filter(([k]) => data.feeds[k] || k === 'adsbLol').map(([k, name]) => {
 		const f = data.feeds[k]
 		return `<span title="${esc(f?.error ?? (f ? `${f.n ?? ''} ok` : 'not asked yet'))}"><i class="dot ${f && !f.off ? (f.ok ? 'ok' : 'bad') : ''}"></i>${name}${f?.off ? ' off' : ''}${esc(extra(f))}</span>`
 	}).join('')
-	document.body.classList.toggle('night', night > 0.5)
+	return `${words.map((w) => `<p>${esc(w)}</p>`).join('')}${rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}<div class="feeds">${feeds}</div>${data.metar?.raw ? `<div class="metar">${esc(data.metar.raw)}</div>` : ''}`
 }
-
-/** A delay in s, to the nearest half minute: 92 s is a minute and a half, not 2 minutes. */
-const aboutMinutes = (s) => {
-	const n = Math.max(0.5, Math.round(s / 30) / 2)
-	return n === 0.5 ? 'half a minute' : n === 1 ? 'a minute' : n === 1.5 ? 'a minute and a half' : Number.isInteger(n) ? `${n} minutes` : `${['two', 'three', 'four', 'five'][Math.floor(n) - 2] ?? Math.floor(n)} and a half minutes`
-}
-
-const FEED_NAMES = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', flyItaly: 'FlyItalyADSB', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
 
 /** When the server began listening, if that is under an hour ago (it stops while no page is open); else undefined. */
 const watchingSince = () => (data?.watching && data.now - data.watching < 3600_000 ? data.watching : undefined)
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+/** A runway's end by its name (09L), for how far out an approach is and who is first in the queue. */
+const runwayEnd = (id) => airport.runways.flatMap((r) => r.ends).find((e) => e.id === id)
+/** How near (m) a holding aircraft must be to a runway's end to be taken as waiting for it. */
+const HOLD_NEAR_M = 800
+/** The runway end nearest to `o`, within HOLD_NEAR_M. */
+const nearestEnd = (o) => airport.runways.flatMap((r) => r.ends).map((e) => [e, Math.hypot(o.x - e.pos[0], o.y - e.pos[1])]).filter(([, d]) => d < HOLD_NEAR_M).sort((a, b) => a[1] - b[1])[0]?.[0]
+/** What the page adds to the server's word for a card (public/shared/cards.js flightCard). */
+function cardContext(it) {
+	const ac = it.ac
+	// Waiting where it was last heard, an aircraft may have no runway in its plan: the runway end it waits by is its own.
+	const endOf = (o) => (o.ac.rw ? runwayEnd(o.ac.rw) : o.phase === 'holding' ? nearestEnd(o) : undefined)
+	const end = endOf(it)
+	const off = (o) => Math.hypot(o.x - end.pos[0], o.y - end.pos[1])
+	// On approach: how far out, to the km. Holding: its place among those waiting for the same runway, nearest first.
+	const km = end && it.phase === 'approach' ? Math.round(off(it) / 1000) : undefined
+	const queue = end && it.phase === 'holding' ? items.filter((o) => o.phase === 'holding' && endOf(o) === end) : []
+	const place = queue.length > 1 ? 1 + queue.filter((o) => off(o) < off(it)).length : undefined
+	return { rw: end?.id, now: drawnNow(), heardNow: serverNow(), year: new Date(serverNow()).getUTCFullYear(), hosted: !!data?.hosted, watching: watchingSince(), km, place, servicing: it.phase === 'parked' && models?.serviced?.(it.id), known: known.get(it.id), feed: FEED_NAMES[ac.src] ?? ac.src }
+}
+
+/** How long a selected aircraft may be missing (ms) before its card says it has left: not for a blink between lines. */
+const GONE_MS = 3000
+let goneSince
+let cardTitle
+/** Whether the selected aircraft has been over the area (drawn) since its card opened: one picked on the board while
+ * still far out has not left it. */
+let seenIn = false
+/** The card's height so far (px): it does not shrink at each poll as lines come and go, only when it is reopened. */
+let reserve = 0
+const keepHeight = () => {
+	reserve = 0
+	$('card').style.minHeight = ''
+}
+/** The flight card (docs/CARDS.md §4): its face, Follow, and Details closed at first. Nothing selected, no card. */
 function renderCard() {
-	const it = items.find((x) => x.id === selected)
 	const card = $('card')
+	const found = selected && items.find((x) => x.id === selected)
+	if (found && inArea(found.x, found.y)) seenIn = true
+	// Gone from what the server sends, or flown out of the area where aircraft are drawn.
+	const it = found && (!seenIn || inArea(found.x, found.y)) ? found : undefined
 	if (!it) {
-		card.style.display = 'none'
+		if (selected && !card.hidden) {
+			goneSince ??= performance.now()
+			if (performance.now() - goneSince > GONE_MS) {
+				toast(`${cardTitle} has left the area`)
+				select(undefined)
+			}
+		} else card.hidden = true
 		return
 	}
-	const ac = it.ac
-	const f = ac.flight
-	const ms = f?.ms ?? {}
-	const steps = []
-	// A step with no time yet shows none (not a dash, which read as a fault).
-	const step = (name, t, done = t && t <= serverNow()) => steps.push(`<li class="${done ? 'done' : ''}"><span>${esc(name)}</span><b>${t ? hm(t) : ''}</b></li>`)
-	const seen = ac.seen ?? {}
-	// A step that happened before the aircraft was first heard: said so, and why. If the server only began listening
-	// about then, it was not watching; otherwise no receiver heard it.
-	const since = watchingSince()
-	const missed = (name) => step(since && seen.first && seen.first.t - since < 90_000 ? `${name}: before ${hm(since)}, not watching` : `${name}: not heard`)
-	let unheard = false
-	const rt = ac.route
-	const arriving = f ? f.kind === 'arr' : ac.role === 'arr'
-	if (f?.kind === 'arr') {
-		step('Left ' + (f.place ?? 'origin'), ms.tfo)
-		step('Entered Indian airspace', ms.fir)
-		step('On final', ms.fnl)
-		step('Landed', ms.lan)
-		step('On block', ms.onb)
-	} else if (f?.kind === 'dep') {
-		step('Off block', ms.aobt)
-		step('Airborne', ms.atot)
-	} else if (ac.role === 'arr') {
-		// First heard already on the ground: its landing was not seen.
-		unheard = !seen.lan && it.z < 3 && (seen.onb || !it.parked)
-		if (unheard) missed('Landed')
-		else step('Landed (seen)', seen.lan)
-		step('On stand (seen)', seen.onb)
-	} else if (ac.role === 'dep') {
-		// Airborne or rolling with no pushback seen: it left its stand before it was heard.
-		unheard = !seen.aobt && (seen.atot || (!it.parked && !['parked', 'pushback'].includes(it.phase)))
-		if (unheard) missed('Off stand')
-		else step('Off stand (seen)', seen.aobt)
-		// First heard already flying: its take-off was not seen either.
-		if (!seen.atot && it.z > 3) missed('Airborne')
-		else step('Airborne (seen)', seen.atot)
-	}
-	const mins = (a, b) => (a && b ? `${Math.round((b - a) / 60_000)} min` : undefined)
-	const taxi = f ? (f.kind === 'arr' ? mins(ms.lan, ms.onb) : mins(ms.aobt, ms.atot)) : arriving ? mins(seen.lan, seen.onb) : mins(seen.aobt, seen.atot)
-	const place = (pl) => pl && `${pl.city ?? pl.name} (${pl.code})`
-	const where = f ? (f.kind === 'arr' ? `from ${f.city ?? f.place}` : `to ${f.city ?? f.place}`) : rt ? (rt.to?.code === 'BLR' ? `from ${place(rt.from)}` : rt.from?.code === 'BLR' ? `to ${place(rt.to)}` : `${place(rt.from)} to ${place(rt.to)}`) : undefined
-	// With no route, the line under the name says which end is not known.
-	const unknown = !f && !rt && (ac.role === 'dep' ? 'destination not known' : ac.role === 'arr' ? 'origin not known' : undefined)
-	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
-	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${FEED_NAMES[ac.src] ?? ac.src}` : `Not heard for ${ago(quiet)}: ${data?.hosted ? (it.z > 3 ? 'drawn straight on from there, briefly' : 'drawn only as far as where it was heard') : it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
-	// In the air and quiet for 20 s the model's own speed can be 0: show the speed it last reported and say so, and
-	// no row at all sooner than "0 kt" for something that is flying.
-	const fresh = quiet !== undefined && quiet < 20
-	const stale = it.z > 3 && !fresh && ac.gs > 0
-	const kt = Math.round((fresh || stale ? ac.gs : it.speed) / 0.5144) || 0
-	const rows = [
-		f && ['Scheduled', hm(f.sched) + (f.est && Math.abs(f.est - f.sched) > 60_000 ? `, now ${hm(f.est)}` : '')],
-		f && ['Status', f.status],
-		f && [f.kind === 'arr' ? 'Arrives at' : 'Leaves from', [f.terminal, f.gate && `gate ${f.gate}`, f.belt && `belt ${f.belt}`].filter(Boolean).join(', ')],
-		ac.aircraft?.model && ['Aircraft', [ac.aircraft.model, ac.aircraft.built && `built ${ac.aircraft.built}`].filter(Boolean).join(', ')],
-		ac.aircraft?.operator && ac.aircraft.operator !== (f?.airline ?? rt?.airline) && ['Operator', ac.aircraft.operator],
-		// A stand worked out from the aircraft's plan, not seen, is said to be a guess.
-		ac.stand && ['Stand', ac.standGuessed ? `${ac.stand} (guessed)` : ac.stand],
-		ac.rw && ['Runway', ac.rw],
-		// The taxiways it takes, until it is on the runway or flying.
-		!it.parked && it.z < 1 && !['parked', 'lined up', 'take-off', 'climb', 'landing', 'final', 'approach', 'overflight'].includes(it.phase) && ac.via?.length && ['Taxi via', ac.via.join(' ')],
-		taxi && [arriving ? 'Taxi in took' : 'Taxi out took', taxi],
-		!it.parked && it.z > 3 && ['Height', `${Math.round(it.z / FT / 50) * 50} ft above the field`],
-		!it.parked && it.phase !== 'parked' && !(it.z > 3 && kt === 0) && ['Speed', `${kt} kt${stale ? ', last heard' : ''}`],
-	].filter(Boolean)
-	card.innerHTML = `
-		<h2>${esc(f?.flight ?? rt?.flight ?? ac.callsign ?? ac.reg ?? ac.id)} <span>${it.parked ? '' : `<button id="follow" class="${follow ? 'on' : ''}" title="Keep this aircraft in the middle (F)">${follow ? 'Following' : 'Follow'}</button>`} <a id="close" title="Close">×</a></span></h2>
-		<div class="sub">${esc([f?.airline ?? rt?.airline ?? livery(ac.callsign).name ?? ac.aircraft?.operator, where ?? unknown, rt?.via && 'calls here on the way'].filter(Boolean).join(' · ') || 'Flight not known')}</div>
-		<div class="chips"><span class="chip phase">${esc(it.phase)}</span>${[ac.type, ac.reg, ac.callsign].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join('')}</div>
-		${rows.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
-		${steps.length ? `<ul class="steps">${steps.join('')}</ul>` : ''}
-		<div class="note">${source}.${unheard && seen.first ? ` First heard ${hm(seen.first.t)} ${esc(/^(stand|runway|taxiway)/.test(seen.first.where) ? 'on ' + seen.first.where : seen.first.where)}.` : ''}</div>`
-	card.style.display = 'block'
-	$('close').onclick = () => select(undefined)
-	if ($('follow')) $('follow').onclick = () => {
-		follow = !follow
-		renderCard()
-	}
+	goneSince = undefined
+	const c = flightCard(it, cardContext(it))
+	cardTitle = c.title
+	card.style.setProperty('--stripe', c.stripe)
+	const line = (cls, text) => (text ? `<div class="${cls}">${esc(text)}</div>` : '')
+	setHtml('face', [['who', c.who], ['route', c.route], ['doing', c.doing], ['arrived', c.arrived], ['plane', c.plane], ['nums', c.numbers], ['journey', c.journey]].map(([cls, t]) => line(cls, t)).join(''))
+	setHtml('details', `${c.details.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}<p class="note">${esc(c.data)}</p>`)
+	// A parked aircraft goes nowhere: no Follow.
+	$('follow').hidden = !!it.parked
+	$('follow').classList.toggle('on', follow)
+	$('follow').textContent = follow ? 'Following' : 'Follow'
+	card.hidden = false
+	reserve = Math.max(reserve, card.offsetHeight)
+	card.style.minHeight = `${reserve}px`
+}
+let toastTimer = 0
+/** A brief word at the foot of the screen, gone after a few seconds. */
+function toast(text) {
+	setText('toast', text)
+	clearTimeout(toastTimer)
+	toastTimer = setTimeout(() => ($('toast').hidden = true), 4000)
 }
 
 let boardKind = 'arr'
@@ -1088,11 +1100,8 @@ function renderBoard() {
 $('rows').onclick = (e) => {
 	const row = e.target.closest('.flight.live')
 	const it = row && items.find((x) => x.id === row.dataset.reg)
-	if (it) {
-		select(it.id)
-		const g = [it.x * view.r[0] + it.y * view.r[1], it.x * view.u[0] + it.y * view.u[1] + it.z]
-		fly = { t0: performance.now(), from: [view.cx, view.cy, view.scale], to: [g[0], g[1], Math.max(view.scale, 1.2)] }
-	}
+	// Opening a card does not move the map; its Follow does (docs/CARDS.md §5).
+	if (it) select(it.id)
 }
 for (const kind of ['arr', 'dep']) $(`t-${kind}`).onclick = () => {
 	boardKind = kind
@@ -1100,11 +1109,18 @@ for (const kind of ['arr', 'dep']) $(`t-${kind}`).onclick = () => {
 	$('t-dep').classList.toggle('on', kind === 'dep')
 	renderBoard()
 }
-$('b-board').onclick = () => {
-	const on = $('board').style.display !== 'flex'
-	$('board').style.display = on ? 'flex' : 'none'
-	$('b-board').classList.toggle('on', on)
-	if (on) fetch('/api/board').then((r) => r.json()).then((b) => ((board = b), renderBoard())).catch(() => {})
+$('d-flights').ontoggle = () => {
+	if ($('d-flights').open) fetch('/api/board').then((r) => r.json()).then((b) => ((board = b), renderBoard())).catch(() => {})
+}
+$('d-data').ontoggle = () => renderHud()
+// On a phone the panel is a title bar that opens.
+$('hud-bar').onclick = () => $('hud').classList.toggle('open')
+// The foot's "more" opens Credits.
+$('more').onclick = (e) => {
+	e.preventDefault()
+	$('hud').classList.add('open')
+	$('d-credits').open = true
+	$('d-credits').scrollIntoView({ block: 'nearest' })
 }
 $('b-labels').onclick = () => $('b-labels').classList.toggle('on', (labels = !labels))
 $('b-flip').onclick = () => {
@@ -1114,9 +1130,37 @@ $('b-flip').onclick = () => {
 $('b-home').onclick = home
 
 function select(id) {
-	if (id !== selected) follow = false
+	if (id !== selected) {
+		follow = false
+		goneSince = undefined
+		seenIn = false
+		$('more-d').open = false
+		$('card').classList.remove('up')
+		keepHeight()
+	}
 	selected = id
 	renderCard()
+}
+$('close').onclick = () => select(undefined)
+$('follow').onclick = () => {
+	follow = !follow
+	renderCard()
+}
+$('more-d').ontoggle = keepHeight
+// On a phone the card is a sheet: pulled up (or tapped) it shows Details, pulled down it folds them, then closes.
+let gripFrom
+$('grip').onpointerdown = (e) => {
+	gripFrom = e.clientY
+	$('grip').setPointerCapture(e.pointerId)
+}
+$('grip').onpointerup = (e) => {
+	const dy = e.clientY - (gripFrom ?? e.clientY)
+	const up = $('card').classList.contains('up')
+	gripFrom = undefined
+	if (dy > 20 && !up) return select(undefined)
+	const want = Math.abs(dy) < 8 ? !up : dy < 0
+	$('card').classList.toggle('up', want)
+	$('more-d').open = want
 }
 
 // Input
@@ -1191,14 +1235,12 @@ stage.addEventListener('wheel', (e) => {
 stage.addEventListener('dblclick', (e) => zoomAt(e.clientX, e.clientY, 1.8))
 window.addEventListener('keydown', (e) => {
 	if (e.key === 'Escape') select(undefined)
+	else if (e.key === 'h') home()
 	else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4)
 	else if (e.key === '-') zoomAt(W / 2, H / 2, 1 / 1.4)
 	else if (e.key === 'l') $('b-labels').click()
 	else if (e.key === 'r') $('b-flip').click()
-	else if (e.key === 'f' && selected) {
-		follow = !follow
-		renderCard()
-	}
+	else if (e.key === 'f' && selected && !$('follow').hidden) $('follow').click()
 })
 window.addEventListener('resize', () => {
 	resize()
@@ -1219,7 +1261,7 @@ try {
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
 	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
-	if (airport.xplane) $('credit').append(' · Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
+	if (airport.xplane) $('credit-more').append(document.createElement('br'), 'Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
 	// The ground's true colours from Sentinel-2 (tools/ground/sentinel.py), under the painted map where it reaches.
 	const ground = await fetch('/ground/sentinel.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 	if (ground) {
@@ -1253,7 +1295,7 @@ try {
 		sky()
 		renderHud()
 		renderCard()
-		if ($('board').style.display === 'flex') renderBoard()
+		if ($('d-flights').open) renderBoard()
 	}, 1000)
 	next()
 	// For looking at the model from the console.

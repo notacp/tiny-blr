@@ -1830,6 +1830,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 
 		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
 		probe,
+		/** Whether aircraft `id`'s turnaround has a vehicle at work beside it in the picture (the card says so). */
+		serviced: (id) => crewLast.some((c) => c.own === id && c.standing),
 		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }

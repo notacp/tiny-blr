@@ -3,7 +3,8 @@
 // /api/live is the model's picture at that moment of tools/fixtures/positions.ndjson; its clock runs on from there,
 // so aircraft carry on along their planned paths for a few minutes. RECORDING=, ROUTES= and AIRPORT= replace the
 // fixture files, e.g. RECORDING=data/positions.ndjson AIRPORT=data/airport.json for the server's own recording.
-// The X-Plane layout in data/xplane-vobl.json is laid over the map when it is there (XPLANE=0: not).
+// The X-Plane layout in data/xplane-vobl.json is laid over the map when it is there (XPLANE=0: not); so are the
+// aircraft's identities in data/aircraft.json (IDENTITY=0: not).
 // A page run on a clock of its own (tools/harness/overlaps.mjs) says in each ask what time it is (header x-now, Unix
 // ms): the recording is then taken in up to that moment, and the picture is of that moment, so the page can be
 // stepped through the whole recording.
@@ -30,6 +31,12 @@ const polls = readFileSync(process.env.RECORDING ?? path.join(fixtures, 'positio
 const routes = process.env.ROUTES === '' ? {} : JSON.parse(readFileSync(process.env.ROUTES ?? path.join(fixtures, 'routes.json'), 'utf8'))
 const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
+// Who each aircraft is (model, year built), from the server's own VRS lookups in data/aircraft.json when they are
+// there (IDENTITY= another file, IDENTITY=0 none), as server.mjs does: the cards then name the aircraft.
+const idFile = process.env.IDENTITY ?? path.join(root, 'data/aircraft.json')
+if (process.env.IDENTITY !== '0') try {
+	for (const [k, v] of Object.entries(JSON.parse(readFileSync(idFile, 'utf8')))) if (v) world.identity.set(k, v)
+} catch {}
 const T0 = polls[0].now
 let last = T0
 /** The next poll not yet taken in. */

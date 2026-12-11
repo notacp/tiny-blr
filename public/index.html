@@ -21,46 +21,64 @@
 	#live, #models, #tiles { inset: 0; width: 100%; height: 100%; }
 	#models { pointer-events: none; }
 	.card { position: fixed; background: var(--paper); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px rgb(15 25 40 / 0.12); }
-	#hud { top: 12px; left: 12px; width: 268px; padding: 12px 14px; }
-	h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; }
+	[hidden] { display: none !important; }
+	/* The panel: a title with the time drawn, a welcome, the live line, the weather, three buttons, and rows that open. */
+	#hud { top: 12px; left: 12px; width: 300px; padding: 12px 14px; max-height: calc(100vh - 44px); overflow: auto; }
+	h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; flex: 1; }
 	h1 span { font-size: 13px; font-weight: 500; color: var(--soft); font-variant-numeric: tabular-nums; }
-	.sub { color: var(--soft); margin: 1px 0 8px; }
-	.row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px solid var(--line); }
-	.row b { font-weight: 550; text-align: right; }
-	.row span { color: var(--soft); white-space: nowrap; }
-	.feeds { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; color: var(--soft); font-size: 12px; }
-	.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #b8c0ca; margin-right: 5px; }
-	.dot.ok { background: var(--good); } .dot.bad { background: var(--bad); }
-	.buttons { display: flex; gap: 6px; margin-top: 10px; }
+	#hud-bar { display: flex; align-items: baseline; gap: 8px; }
+	#hud-bar .chev { display: none; }
+	.lead { margin: 6px 0 8px; }
+	.line { margin: 0 0 3px; }
+	.soft { color: var(--soft); }
+	.trouble { margin: 6px 0 0; padding: 4px 8px; border-radius: 8px; background: rgb(214 69 69 / 0.12); color: var(--bad); font-weight: 550; }
+	.buttons { display: flex; gap: 6px; margin: 10px 0 4px; }
 	button { font: inherit; color: var(--ink); background: var(--chip); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
 	button:hover, button.on { border-color: var(--accent); color: var(--accent); }
-	#card { left: 12px; bottom: 34px; width: 268px; padding: 12px 14px; display: none; max-height: 52vh; overflow: auto; }
-	#card h2 { margin: 0; font-size: 18px; font-weight: 650; display: flex; justify-content: space-between; }
-	#card h2 a { color: var(--soft); text-decoration: none; cursor: pointer; font-weight: 400; }
-	#card h2 button { font-size: 12px; padding: 2px 8px; margin-right: 6px; vertical-align: 2px; font-weight: 500; }
-	.chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
-	.chip { background: var(--chip); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
-	.chip.phase { background: var(--accent); color: #fff; }
-	.steps { margin: 8px 0 0; padding: 0; list-style: none; }
-	.steps li { display: flex; justify-content: space-between; padding: 3px 0 3px 14px; position: relative; color: var(--soft); }
-	.steps li::before { content: ""; position: absolute; left: 2px; top: 9px; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--soft); }
-	.steps li.done { color: var(--ink); } .steps li.done::before { background: var(--good); border-color: var(--good); }
-	.steps li b { font-weight: 550; font-variant-numeric: tabular-nums; }
-	.note { color: var(--soft); font-size: 12px; margin-top: 8px; }
-	#board { top: 12px; right: 12px; width: 340px; max-height: calc(100vh - 60px); display: none; overflow: hidden; flex-direction: column; }
+	.buttons button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 4px 4px; font-size: 11px; }
+	.buttons svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+	.fold { border-top: 1px solid var(--line); }
+	.fold > summary { cursor: pointer; padding: 6px 0; font-weight: 550; list-style: none; display: flex; justify-content: space-between; }
+	.fold > summary::-webkit-details-marker { display: none; }
+	.fold > summary::after { content: "+"; color: var(--soft); font-weight: 400; }
+	.fold[open] > summary::after { content: "–"; }
+	.fold p { margin: 0 0 6px; }
+	.row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px solid var(--line); }
+	.row b { font-weight: 550; text-align: right; overflow-wrap: anywhere; }
+	.row span { color: var(--soft); white-space: nowrap; }
+	.feeds { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0; color: var(--soft); font-size: 12px; }
+	.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #b8c0ca; margin-right: 5px; }
+	.dot.ok { background: var(--good); } .dot.bad { background: var(--bad); }
+	.metar { font: 11px ui-monospace, monospace; color: var(--soft); overflow-wrap: anywhere; }
+	#credit-full { font-size: 12px; color: var(--soft); padding-bottom: 6px; }
+	#credit-full a, #credit a, #about a { color: inherit; }
+	/* The flight card: the airline's colour down its edge, the route as its largest line, Follow, and Details folded. */
+	#card { top: 12px; right: 12px; width: 300px; padding: 12px 14px 8px 18px; max-height: calc(100vh - 44px); overflow: auto; }
+	#card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; border-radius: 12px 0 0 12px; background: var(--stripe, #6f7f95); }
+	#card .x { position: absolute; top: 6px; right: 8px; border: 0; background: none; font-size: 20px; line-height: 1; padding: 2px 6px; color: var(--soft); }
+	#grip { display: none; }
+	.who { font-weight: 550; color: var(--soft); padding-right: 24px; }
+	.route { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; margin: 1px 0 6px; padding-right: 18px; }
+	.doing { margin-bottom: 4px; }
+	.plane, .nums, .journey, .arrived { color: var(--soft); }
+	.nums { font-variant-numeric: tabular-nums; color: var(--ink); }
+	#follow { display: block; width: 100%; margin: 10px 0 6px; font-weight: 600; background: var(--accent); border-color: var(--accent); color: #fff; }
+	#follow.on { background: var(--chip); color: var(--accent); }
+	.note { color: var(--soft); font-size: 12px; margin: 6px 0 4px; }
+	#toast { left: 50%; bottom: 40px; transform: translateX(-50%); padding: 8px 14px; font-weight: 550; }
+	#board { display: flex; flex-direction: column; max-height: 45vh; margin: 0 -14px; }
 	#board .tabs { display: flex; border-bottom: 1px solid var(--line); }
-	#board .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 10px; font-weight: 550; color: var(--soft); border-bottom: 2px solid transparent; }
+	#board .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 6px; font-weight: 550; color: var(--soft); border-bottom: 2px solid transparent; }
 	#board .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
 	#rows { overflow: auto; }
-	.flight { display: grid; grid-template-columns: 44px 62px 1fr auto; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); align-items: baseline; }
+	.flight { display: grid; grid-template-columns: 40px 58px 1fr auto; gap: 6px; padding: 6px 14px; border-bottom: 1px solid var(--line); align-items: baseline; font-size: 12px; }
 	.flight.live { cursor: pointer; } .flight.live:hover { background: var(--chip); }
 	.flight .t { font-variant-numeric: tabular-nums; font-weight: 550; }
-	.flight .s { color: var(--soft); font-size: 12px; text-align: right; }
+	.flight .s { color: var(--soft); text-align: right; }
 	.flight .c { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.flight .n::after { content: "●"; color: transparent; margin-left: 4px; font-size: 9px; }
 	.flight.live .n::after { color: var(--good); }
 	#credit { position: fixed; left: 12px; bottom: 8px; font-size: 11px; color: var(--soft); background: var(--paper); padding: 2px 8px; border-radius: 6px; }
-	#credit a { color: inherit; }
 	#intro { position: fixed; inset: 0; z-index: 20; overflow: hidden; background: #b9c2cf; transition: opacity 0.9s ease; }
 	#intro.gone { opacity: 0; pointer-events: none; }
 	#intro .sky { position: absolute; inset: -50%; background:
@@ -79,10 +97,23 @@
 	@media (prefers-reduced-motion: reduce) { #intro .sky, #intro .plane { animation: none; } }
 	#msg { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 15px; color: var(--ink); }
 	@media (max-width: 720px) {
-		#hud, #card { width: calc(100vw - 24px); } #board { width: calc(100vw - 24px); top: auto; bottom: 34px; max-height: 50vh; } .hide-narrow { display: none; }
-		/* On a phone the map comes first: a compact panel, a card that leaves the map in view, a smaller credit line. */
-		#hud { padding: 10px 12px; } #hud .sub, #hud .feeds { display: none; } #hud .buttons { margin-top: 6px; }
-		#card { max-height: 36vh; bottom: 40px; } #credit { font-size: 9px; right: 12px; line-height: 1.35; }
+		/* On a phone the map comes first: the panel is a title bar that opens, the card a sheet from the bottom showing
+		   its face, pulled up for Details. Closed, neither covers more than a third of the map. */
+		#hud { left: 8px; right: 8px; top: 8px; width: auto; padding: 8px 12px; max-height: 70vh; }
+		#hud-bar { cursor: pointer; }
+		#hud-bar .chev { display: block; color: var(--soft); font-size: 16px; line-height: 1; transition: transform 0.2s; }
+		#hud.open #hud-bar .chev { transform: rotate(180deg); }
+		#hud:not(.open) #hud-body > :not(.trouble) { display: none; }
+		#card { top: auto; left: 0; right: 0; bottom: 22px; width: auto; max-height: 33vh; border-radius: 14px 14px 0 0; padding-top: 14px; }
+		#card.up { max-height: 75vh; }
+		#card::before { border-radius: 14px 0 0 0; }
+		#grip { display: block; position: absolute; left: 0; right: 0; top: 0; height: 22px; touch-action: none; cursor: grab; }
+		#grip::after { content: ""; position: absolute; left: 50%; top: 6px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); }
+		#card:not(.up) #more-d { display: none; }
+		#more-d > summary { display: none; }
+		#follow { margin: 8px 0 4px; }
+		#toast { bottom: 30px; }
+		#credit { left: 0; right: 0; bottom: 0; border-radius: 0; font-size: 10px; text-align: center; }
 	}
 </style>
 </head>
@@ -90,30 +121,50 @@
 <div id="stage"><canvas id="base"></canvas><canvas id="tiles"></canvas><canvas id="over"></canvas><canvas id="models"></canvas><div id="grain"></div><canvas id="live"></canvas></div>
 
 <div id="hud" class="card">
-	<h1>Tiny BLR <span id="clock"></span></h1>
-	<div class="sub">Kempegowda International, Bengaluru. <span id="behind">Live.</span></div>
-	<div class="row hide-narrow"><span>Weather</span><b id="wx">…</b></div>
-	<div class="row hide-narrow"><span>Runways</span><b id="rw">…</b></div>
-	<div class="row"><span>On the map</span><b id="count">…</b></div>
-	<div class="row hide-narrow"><span>Last hour</span><b id="hour">…</b></div>
-	<div class="row hide-narrow"><span>Typical taxi</span><b id="taxi">…</b></div>
-	<div class="feeds" id="feeds"></div>
-	<div class="buttons">
-		<button id="b-board">Flights</button>
-		<button id="b-labels">Labels</button>
-		<button id="b-flip" title="Look from the other side">Turn</button>
-		<button id="b-home" title="Show the whole airfield">Reset</button>
+	<header id="hud-bar"><h1>Tiny BLR <span id="clock"></span></h1><span class="chev" aria-hidden="true">▾</span></header>
+	<div id="hud-body">
+		<p id="welcome" class="lead">A small live model of Bengaluru airport. The aircraft are real. Click one to follow it.</p>
+		<p id="live-line" class="line"></p>
+		<p id="wx" class="line soft" hidden></p>
+		<p id="trouble" class="trouble" hidden></p>
+		<div class="buttons">
+			<button id="b-labels" title="Show every aircraft’s name (L)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="4" width="16" height="9" rx="4.5"/><path d="M10 13v3.5"/></svg>Labels</button>
+			<button id="b-flip" title="Look from the other side (R)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 9.5A6 6 0 1 0 14.2 14"/><path d="M16.5 4.5v5h-5"/></svg>Turn</button>
+			<button id="b-home" title="Show the whole airfield (H)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7.5V3h4.5M12.5 3H17v4.5M17 12.5V17h-4.5M7.5 17H3v-4.5"/></svg>Reset</button>
+		</div>
+		<details id="d-flights" class="fold"><summary>Flights</summary>
+			<div id="board">
+				<div class="tabs"><button id="t-arr" class="on">Arrivals</button><button id="t-dep">Departures</button></div>
+				<div id="rows"></div>
+			</div>
+		</details>
+		<details id="d-data" class="fold"><summary>About the data</summary><div id="about"></div></details>
+		<details id="d-credits" class="fold"><summary>Credits</summary>
+			<div id="credit-full">
+				<p>Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL</a>
+				<br>Ground: contains modified Copernicus Sentinel data 2026, <a href="https://esa-worldcover.org/" target="_blank" rel="noopener">ESA WorldCover</a> 2021, CC BY 4.0
+				<br>Trees: canopy height <a href="https://registry.opendata.aws/dataforgood-fb-forests/" target="_blank" rel="noopener">Meta and WRI</a>, CC BY 4.0<span id="credit-data">
+				<br>Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> contributors, <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL 1.0</a>; <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>
+				<br>Routes and aircraft <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a>, routes also <a href="https://www.adsbdb.com/" target="_blank" rel="noopener">adsbdb</a>
+				<br>Flights bengaluruairport.com
+				<br>Weather aviationweather.gov</span><span id="credit-more"></span>
+				<br>3D drawn with <a href="https://threejs.org/" target="_blank" rel="noopener">three.js</a>, MIT licence</p>
+				<p>Not affiliated with the airport or any airline. Not for navigation.</p>
+			</div>
+		</details>
 	</div>
 </div>
 
-<div id="card" class="card"></div>
-
-<div id="board" class="card">
-	<div class="tabs"><button id="t-arr" class="on">Arrivals</button><button id="t-dep">Departures</button></div>
-	<div id="rows"></div>
+<div id="card" class="card" hidden>
+	<div id="grip" title="Pull up for details"></div>
+	<button id="close" class="x" title="Close (Esc)" aria-label="Close">×</button>
+	<div id="face"></div>
+	<button id="follow" title="Keep this aircraft in the middle (F)">Follow</button>
+	<details id="more-d" class="fold"><summary>Details</summary><div id="details"></div></details>
 </div>
+<div id="toast" class="card" hidden></div>
 
-<div id="credit">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Ground: contains modified Copernicus Sentinel data 2026, <a href="https://esa-worldcover.org/" target="_blank" rel="noopener">ESA WorldCover</a> 2021 · Trees: canopy height <a href="https://registry.opendata.aws/dataforgood-fb-forests/" target="_blank" rel="noopener">Meta and WRI</a><span id="credit-data"> · Positions <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> · Routes and aircraft <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">VRS standing data</a>, routes also <a href="https://www.adsbdb.com/" target="_blank" rel="noopener">adsbdb</a> · Flights bengaluruairport.com · Weather aviationweather.gov</span></div>
+<div id="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · flight data <span id="credit-short">adsb.lol</span> · <a id="more" href="#credits">more</a></div>
 <div id="msg"></div>
 <!-- While the airport loads: an aircraft cruising over the clouds, then the clouds part. -->
 <div id="intro">
