@@ -425,6 +425,7 @@ async function poll() {
 		if (offsets.length > 7) offsets.shift()
 		offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
 		data = d
+		if (d.hosted) creditHosted(d)
 		// Open-Meteo is credited from the first time its estimate reaches the page.
 		if (d.nowcast && !$('credit-meteo')) $('credit').append(' · Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
 		const seen = new Set()
@@ -452,6 +453,26 @@ document.addEventListener('visibilitychange', () => {
 	poll()
 	wake()
 })
+const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
+/** Each position source, as the hosted page credits it (docs/POSITIONS.md §3.6). */
+const POSITIONS_CREDIT = {
+	adsbLol: `${link('https://adsb.lol', 'adsb.lol')} contributors, ${link('https://opendatacommons.org/licenses/odbl/1-0/', 'ODbL 1.0')}`,
+	adsbFi: link('https://adsb.fi', 'adsb.fi'),
+	flyItaly: `${link('https://flyitalyadsb.com', 'FlyItalyADSB')}, ${link('https://creativecommons.org/licenses/by-sa/4.0/', 'CC BY-SA 4.0')}`,
+}
+let adsbdbShown = false
+/**
+ * The hosted page credits only the sources it uses, as its answer says (`feeds`): the position sources asked and not
+ * left out, VRS for routes and aircraft (adsbdb once one of its routes has been shown), the weather once fetched. The
+ * Mac's page keeps the credit line in index.html.
+ */
+function creditHosted(d) {
+	const pos = Object.keys(POSITIONS_CREDIT).filter((k) => d.feeds[k] && !d.feeds[k].off).map((k) => POSITIONS_CREDIT[k])
+	adsbdbShown ||= d.aircraft.some((a) => a.route?.src === 'adsbdb')
+	const parts = [pos.length && `Positions ${pos.join('; ')}`, `Routes and aircraft ${link('https://github.com/vradarserver/standing-data', 'VRS standing data')}${adsbdbShown ? `, routes also ${link('https://www.adsbdb.com/', 'adsbdb')}` : ''}`, d.feeds.weather && 'Weather aviationweather.gov']
+	const html = parts.filter(Boolean).map((p) => ` · ${p}`).join('')
+	if ($('credit-data').innerHTML !== html) $('credit-data').innerHTML = html
+}
 const show = (text) => Object.assign($('msg'), { textContent: text }).style.setProperty('display', 'flex')
 
 let board
@@ -592,7 +613,8 @@ function frame(ts) {
 	items = []
 	const ways = []
 	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
-	const list = [...movers.values()]
+	// Hosted, nothing is drawn before its line starts: only between places it was heard (docs/POSITIONS.md §6.7).
+	const list = [...movers.values()].filter((e) => !(data?.hosted && e.ac.path?.length && t < e.ac.path[0][0]))
 	for (const e of list) e.id = e.ac.id
 	separate(list, t, dt, phaseAt)
 	for (const entry of list) {
@@ -900,10 +922,15 @@ function weatherText(m) {
 
 function renderHud() {
 	// Drawn well behind (the hosted page, docs/POSITIONS.md §3.2): the clock is the time being drawn, and the panel says
-	// how far behind that is.
+	// how far behind that is. The "watching since" beside the hour's counts is on that time too.
 	const behind = shownDelay ?? delay()
-	$('clock').textContent = clock.format(serverNow() - (behind > 15 ? behind * 1000 : 0)) + ' IST'
-	$('behind').textContent = behind > 15 ? `Drawn about ${behind < 90 ? 'a minute' : Math.round(behind / 60) + ' minutes'} behind (${Math.round(behind)} s), between places aircraft were heard.` : 'Live.'
+	const drawn = serverNow() - (behind > 15 ? behind * 1000 : 0)
+	$('clock').textContent = clock.format(drawn) + ' IST'
+	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
+	// empty until the drawn time reaches the first (ms). Said so, with how long that is, rather than left blank.
+	const starts = [...movers.values()].map((e) => e.ac.path?.[0]?.[0]).filter((t) => t !== undefined)
+	const first = starts.length ? Math.min(...starts) * 1000 : undefined
+	$('behind').textContent = behind <= 15 ? 'Live.' : !data?.aircraft.length ? `No aircraft heard yet; drawn ${aboutMinutes(behind)} behind, between places aircraft are heard.` : first > drawn ? `Gathering what was heard: drawn ${aboutMinutes(behind)} behind, aircraft appear in about ${Math.ceil((first - drawn) / 1000)} s.` : `Drawn about ${aboutMinutes(behind)} behind (${Math.round(behind)} s), between places aircraft were heard.`
 	if (!data) return
 	$('wx').textContent = weatherText(data.metar)
 	$('wx').title = data.metar?.raw ?? ''
@@ -916,7 +943,8 @@ function renderHud() {
 	const since = watchingSince()
 	$('count').textContent = since && items.length === moving ? `${moving} moving; parked aircraft not yet heard` : `${moving} moving, ${items.length - moving} parked`
 	const s = data.stats
-	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out${since && s.watched ? ` (watching since ${hm(since)})` : ''}`
+	// (Not yet drawn up to when it began watching: from then.)
+	$('hour').textContent = `${s.landedHour} in, ${s.departedHour} out${since && s.watched ? ` (watching ${since <= drawn ? 'since' : 'from'} ${hm(since)})` : ''}`
 	$('hour').title = s.watched ? 'Landings and take-offs this model has seen in the last hour' : 'From the airport feed'
 	const mins = (v) => (v === undefined ? '–' : Math.round(v))
 	const taxiKnown = s.taxiInMin !== undefined || s.taxiOutMin !== undefined
@@ -931,6 +959,12 @@ function renderHud() {
 		return `<span title="${esc(f?.error ?? (f ? `${f.n ?? ''} ok` : 'not asked yet'))}"><i class="dot ${f && !f.off ? (f.ok ? 'ok' : 'bad') : ''}"></i>${name}${f?.off ? ' off' : ''}${esc(extra(f))}</span>`
 	}).join('')
 	document.body.classList.toggle('night', night > 0.5)
+}
+
+/** A delay in s, to the nearest half minute: 92 s is a minute and a half, not 2 minutes. */
+const aboutMinutes = (s) => {
+	const n = Math.max(0.5, Math.round(s / 30) / 2)
+	return n === 0.5 ? 'half a minute' : n === 1 ? 'a minute' : n === 1.5 ? 'a minute and a half' : Number.isInteger(n) ? `${n} minutes` : `${['two', 'three', 'four', 'five'][Math.floor(n) - 2] ?? Math.floor(n)} and a half minutes`
 }
 
 const FEED_NAMES = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', flyItaly: 'FlyItalyADSB', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
@@ -991,7 +1025,7 @@ function renderCard() {
 	// With no route, the line under the name says which end is not known.
 	const unknown = !f && !rt && (ac.role === 'dep' ? 'destination not known' : ac.role === 'arr' ? 'origin not known' : undefined)
 	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
-	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${FEED_NAMES[ac.src] ?? ac.src}` : `Not heard for ${ago(quiet)}: ${it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
+	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${FEED_NAMES[ac.src] ?? ac.src}` : `Not heard for ${ago(quiet)}: ${data?.hosted ? (it.z > 3 ? 'drawn straight on from there, briefly' : 'drawn only as far as where it was heard') : it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
 	// In the air and quiet for 20 s the model's own speed can be 0: show the speed it last reported and say so, and
 	// no row at all sooner than "0 kt" for something that is flying.
 	const fresh = quiet !== undefined && quiet < 20

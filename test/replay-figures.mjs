@@ -42,4 +42,12 @@ const steady = (name, g) => { zero(name, g); assert.ok(g.frame_speed_steps <= 18
 steady('hosted, delivered late', run('--hosted', ...late))
 steady('hosted, ground every 30 s, delivered late', run('--hosted', '--thin-ground', '30', ...late))
 steady('hosted, ground every 90 s, delivered late', run('--hosted', '--thin-ground', '90', ...late))
+// IGO6035 (VT-IFR), first heard climbing, was drawn standing on the runway facing north and then swung round (air yaw
+// 453 °/s); VT-YAV, heard on final and next on a taxiway, was flown straight down to it (air yaw 453 °/s, 100 s drawn
+// beyond its report). Synthetic fixtures (test/hosted-cases.mjs; fixed 11 Dec 2026, docs/POSITIONS.md §6.7).
+for (const f of ['vtifr', 'vtyav']) {
+	const all = JSON.parse(execFileSync(process.execPath, [replay, '--polls', fileURLToPath(new URL(`../tools/fixtures/${f}.ndjson`, import.meta.url)), '--hosted', ...late], { encoding: 'utf8' }))
+	zero(`${f}, hosted, delivered late`, all.ground)
+	assert.ok(all.air.yaw_max < 10, `${f}: air yaw ${all.air.yaw_max} °/s`)
+}
 console.log('ok')

@@ -412,3 +412,87 @@ The cost: the hosted page is drawn about 1.5 to 2 minutes behind (3 minutes when
 - **The object, per day:** about 10,100 alarms plus at most one fetch per poll, about 6,500 (the Worker's kept answer
   lasts until the next poll, about every 13 s with both sources), whatever the number of viewers: about **16,600**,
   under the 20,000 aimed at.
+
+### 6.7 What the owner saw on 11 Dec, 13:40 to 13:50 IST (`wrangler dev` only)
+
+**"Watching since" started afresh three times (13:37, 13:41, 13:48).**
+- **Cause: the page stopped asking.** `public/app.js` does not fetch while its tab is hidden. In the local trace store
+  (`worker/.wrangler/state/v3/observability`), the page fetched every 15 s from 13:24:07 to 13:36:15. Then it went
+  quiet three times: 66 s (13:36:15 to 13:37:21), 3 min 34 s (13:37:33 to 13:41:07) and 5 min 27 s (13:43:25 to
+  13:48:52). Each is longer than the object's 60 s watch, so it rested and the next fetch started a new watch, at
+  exactly those three times.
+- **Not the Worker's kept answer.** While the page fetched, 57 of 69 fetches reached the object, never more than 31 s
+  apart.
+- **Eviction made it worse.** After the second and third rests, the object was put away: at 13:41:07 and 13:48:52 it
+  read its storage again, and its first alarm had no tracks. `watching` was only in memory, so a rule kept there
+  would have been lost too.
+- **Fix (`worker/field.mjs`).**
+  - A rest of up to 10 minutes (`WATCH_GAP_MS`) keeps the same watch.
+  - `watching` and the last ask are written to storage (`watch`): on waking, at each 15 s save, and when it rests.
+  - Also kept now: the hosted delay and the gaps it follows (`World.dump`/`restore`), and adsb.lol's next ask (`lol.due`).
+  - No signal from the Worker is needed, so the request count is unchanged: one storage write per wake.
+
+**IGO6035 (VT-IFR) first heard climbing; drawn standing sideways on the runway at 0 kt, "climb", before its line began.**
+- **Cause.** An aircraft first heard flying was given a past of 25 s, back along its track. That past was taken below
+  the ground (105 m up, climbing at 9.5 m/s), so it started at 0 m, 1,040 m along 09L.
+- The page drew far behind, so it drew that first point, facing 0° (north), for 107 s before the line moved.
+- **Fix.**
+  - Hosted, the line starts at the first report, at the height, speed and track heard (`World.splice`).
+  - The hosted page (`public/app.js`, and `tools/replay.mjs` with `--hosted`) draws nothing before a line starts.
+  - A hosted line is never cut or begun again before its start. Before, each poll moved the start of an aircraft first
+    heard on the ground earlier, to where the page was drawing.
+
+**VT-YAV heard on final, next on a taxiway; drawn flying straight down onto it.**
+- **Cause.** Drawn in the air and now heard on the ground, it took the in-the-air join: one curve to the truth.
+- **Fix (`World.landFrom`, hosted).** The line runs down the approach to the runway it was lined up for (else the one
+  in use): touchdown 400 m in, roll-out, an exit ahead (`World.offRunway`, taken out of `arrive`), then the taxi route.
+  - It goes through each place heard on the ground since and not yet drawn, no sooner than it was heard there.
+  - The same holds while it is drawn still rolling out.
+- **Two causes found with it:**
+  - The hosted page draws 45 s behind the model's delay (kept 30 s, fetched every 15 s), but lines were trimmed 150 s
+    back from now, and ground aircraft were dropped by the model's delay alone. `World.lateMs` (45 s, set by the object)
+    keeps lines back to where the page draws, and ground aircraft until it gets there. In the air the drop is as before:
+    an answer may be drawn up to the delay behind.
+  - An arrival quiet on final was parked on its planned stand by plan alone (VT-YAV was left on stand 12 in the
+    object's storage), then drawn taxiing out of the stand. Hosted, no longer from the air.
+- **Limit.** If the next ground report comes after the model's delay less 8 s from the end of the air coast, the
+  aircraft has been dropped. It then appears where it was heard, with no landing drawn.
+
+**Fixtures:** `tools/fixtures/vtifr.ndjson` and `vtyav.ndjson`. They are synthetic: adsb.lol's history (`globe.adsb.lol`
+traces) answers this network "access blocked … automated scraping", and the object keeps no reports.
+- They are built from what was seen, at the hosted pace: polls every 13 to 20 s, FlyItalyADSB every 20 s in the air,
+  adsb.lol on the ground.
+- VT-IFR is first heard 18 s after lift-off from 09L.
+- VT-YAV is heard on final, last 2.5 km before touchdown. It is next heard 90 s later on the rapid exit east of A6,
+  then 42 s later on the parallel taxiway.
+- `test/hosted-cases.mjs` (in `npm test`) checks both, drawn 135 s plus 45 s behind as in that session. It fails on the
+  old model: VT-IFR's line starts 25 s before it was heard; VT-YAV's line went from 4.8 km out, 157 m up, straight to
+  the taxiway. `test/replay-figures.mjs` pins both as delivered late: 0 ahead, overlapping, backwards, pivots; air yaw
+  under 10 °/s (453 before).
+
+**Page text (`public/app.js`):**
+- Hosted, the card says "drawn only as far as where it was heard" on the ground, or "drawn straight on from there,
+  briefly" in the air. It no longer says "following its plan".
+- The delay goes to the nearest half minute: 92 s is "a minute and a half".
+- The clock and "watching since" are both on the time being drawn. Before the drawn time reaches the watch's start, it
+  says "watching from".
+- The hosted credit line names only the sources in the answer's `feeds`:
+  - the position sources asked and not left out (adsb.lol contributors, ODbL 1.0; FlyItalyADSB, CC BY-SA 4.0);
+  - VRS, and adsbdb once one of its routes is shown;
+  - aviationweather.gov once the weather is fetched.
+  `npm start`'s page keeps its own line.
+
+**Figures (`tools/replay.mjs`):**
+- The default output and every case not hosted: unchanged.
+- Hosted on the 4 Dec stretch: 0 ahead, overlapping, backwards and pivots, as pinned.
+  - Air yaw max goes from 446 to 787 °/s down to 0.5 to 2.2: aircraft first drawn standing at their line's start and
+    swung round.
+  - Air speed jumps go from 2 to 14 down to 0 to 3.
+  - Frame speed steps, ground every 90 s, delivered late: 18 to 1.
+  - Ground p99s rise a little over fewer frames (accel 1.82 to 2.40 m/s² as recorded; lateral 0.05 to 0.11 g at 90 s):
+    standing frames before lines start are no longer drawn.
+- `tools/fixtures/positions.ndjson`, hosted, delivered late (not pinned):
+  - frames backwards 1,345 to 495;
+  - overlap 13 to 0 s;
+  - ahead of report 23 to 0 s;
+  - air accel p99 113 to 15.

@@ -63,6 +63,8 @@ if (rest.includes('--hosted')) {
 	world.hosted = true
 	// The gap a host would expect from its sources: here, the thinning asked for, else the recording's own pace.
 	world.expectedGapMs = THIN.ground || 30_000
+	// Handed out late and fetched only so often, the page draws that much further behind (World.lateMs).
+	world.lateMs = KEPT ? KEPT + PAGE_EVERY : 0
 }
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const FPS = 30, DT = 1 / FPS
@@ -114,7 +116,8 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	DELAY ??= 12
 	const t = now / 1000 - DELAY
 	const ground = []
-	const list = [...movers.values()]
+	// Hosted, nothing is drawn before its line starts (public/app.js).
+	const list = [...movers.values()].filter((e) => !(world.hosted && t < e.ac.path[0][0]))
 	for (const e of list) e.id = e.ac.id
 	if (!rest.includes('--no-separate')) separate(list, t, DT, phaseAt)
 	for (const e of list) {

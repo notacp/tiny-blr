@@ -7,7 +7,7 @@
 	"scripts": {
 		"start": "node scripts/dev.mjs",
 		"serve": "node server.mjs",
-		"test": "node test/sim.mjs && node test/igo384l.mjs && node test/faults.mjs && node test/routes.mjs && node test/replay-figures.mjs && node test/pace.mjs && node test/feeds.mjs && node test/vehicle-overlaps.mjs"
+		"test": "node test/sim.mjs && node test/igo384l.mjs && node test/faults.mjs && node test/routes.mjs && node test/replay-figures.mjs && node test/pace.mjs && node test/feeds.mjs && node test/vehicle-overlaps.mjs && node test/hosted-cases.mjs"
 	},
 	"engines": {
 		"node": ">=20"

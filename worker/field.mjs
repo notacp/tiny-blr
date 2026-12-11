@@ -32,6 +32,12 @@ const LIVE_MS = 2000
 const KEPT_MS = 30_000
 /** The hosted pace of each source, in ms, where it is slower than the source's floor (FLOOR_MS): FlyItalyADSB every 20 s. */
 const PACE_MS = { flyItaly: 20_000 }
+/**
+ * A rest no longer than this, in ms, does not start the watch afresh ("watching since" on the panel): a viewer's tab
+ * hidden for a few minutes stops its fetches (public/app.js), the object rests a minute later and may be put away,
+ * and the viewer coming back is the same watch. (On 11 Dec it was started afresh three times in 12 minutes so.)
+ */
+const WATCH_GAP_MS = 10 * 60_000
 /** Each alarm's CPU is noted (under wrangler dev, where the clock moves while code runs) this many at most. */
 const NOTED = 20_000
 
@@ -47,6 +53,8 @@ export class Field extends DurableObject {
 		// between ground reports is adsb.lol's pace while busy (positions()).
 		this.world.hosted = true
 		this.world.expectedGapMs = 30_000
+		// The page draws its answer up to KEPT_MS late, fetched every 15 s (public/app.js): lines are kept back that far.
+		this.world.lateMs = KEPT_MS + 15_000
 		// Which sources are asked (FEEDS, wrangler.toml) and their keys, from the Worker's own settings.
 		this.feeds = (env.FEEDS ?? 'adsbLol,flyItaly').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
 		this.keys = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env[k.name] || undefined]))
@@ -69,7 +77,7 @@ export class Field extends DurableObject {
 
 	async load() {
 		const s = this.ctx.storage
-		const [state, learned, standFixes, routes, identities, lol] = await Promise.all(['state', 'learned', 'standFixes', 'routes', 'identities', 'lol'].map((k) => s.get(k)))
+		const [state, learned, standFixes, routes, identities, lol, watch] = await Promise.all(['state', 'learned', 'standFixes', 'routes', 'identities', 'lol', 'watch'].map((k) => s.get(k)))
 		const w = this.world
 		if (learned) w.learned = learned
 		if (standFixes) w.standFixes = standFixes
@@ -81,6 +89,10 @@ export class Field extends DurableObject {
 		this.lol = lol ?? { day: '', n: 0, last: 0, until: 0 }
 		/** Each position source's last ask and rest (feeds.positions); adsb.lol's is `lol`, kept. */
 		this.asked = { adsbLol: this.lol }
+		// Since when it has watched, and when a page last asked: kept, so that an object put away while resting and
+		// started afresh carries on the same watch.
+		this.watching = watch?.since ?? 0
+		this.lastAsked = watch?.asked ?? 0
 		if (state) w.restore(state, Date.now())
 	}
 
@@ -107,10 +119,11 @@ export class Field extends DurableObject {
 			// A page asking wakes the alarms if they rest, and asks the sources at once (as their paces allow).
 			const woken = !this.watched(now)
 			if (woken) {
-				this.watching = now
+				if (!this.watching || now - this.lastAsked > WATCH_GAP_MS) this.watching = now
 				this.nextPoll = 0
 			}
 			this.lastAsked = now
+			if (woken) await this.ctx.storage.put('watch', { since: this.watching, asked: now })
 			if (woken || (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now)
 			// (`hosted`: the page fetches less often; `kept`: the longest the Worker hands this out, which the page draws
 			// further behind by; public/app.js.)
@@ -182,12 +195,14 @@ export class Field extends DurableObject {
 			while (told.lookups < LOOKUPS_PER_ALARM && (await this.lookup(now))) told.lookups++
 			if (told.lookups) this.note('lookup', Date.now() - t)
 		}
-		if (now - this.savedAt > SAVE_MS) {
+		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it. All is
+		// written first: the object may be put away while it rests.
+		const resting = !this.watched(Date.now()) && !w.waiting()
+		if (resting || now - this.savedAt > SAVE_MS) {
 			this.savedAt = now
-			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol })
+			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, asked: this.lastAsked } })
 		}
-		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it.
-		if (!this.watched(Date.now()) && !w.waiting()) return
+		if (resting) return
 		const next = w.waiting() ? now + PIECE_MS : this.nextPoll
 		await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1))
 	}
@@ -215,7 +230,7 @@ export class Field extends DurableObject {
 			console.log(JSON.stringify({ day, adsbLolKey: !!this.keys.adsbLol, flyItalyKey: !!this.keys.flyItaly, feeds: this.feeds }))
 		}
 		// adsb.lol when the gap set after its last answer has passed (pace()), and only while some of its count is left.
-		const got = await feeds.positions(this.feeds, this.keys, this.asked, now, this.mark.bind(this), (n) => n === 'adsbLol' ? now >= (this.lolDue ?? 0) && lol.n < this.perDay : now - (this.asked[n]?.last ?? 0) >= (PACE_MS[n] ?? 0))
+		const got = await feeds.positions(this.feeds, this.keys, this.asked, now, this.mark.bind(this), (n) => n === 'adsbLol' ? now >= (lol.due ?? 0) && lol.n < this.perDay : now - (this.asked[n]?.last ?? 0) >= (PACE_MS[n] ?? 0))
 		// (Its count is kept at once: an object started afresh must not forget what it has used today.)
 		if (got.asked.includes('adsbLol')) {
 			lol.n++
@@ -232,7 +247,8 @@ export class Field extends DurableObject {
 		const lol = this.lol
 		const busy = this.world.busy(now)
 		const gap = lolGap(now, lol.n, busy, this.perDay)
-		this.lolDue = lol.last + gap
+		// (Kept with its count: started afresh, the object keeps adsb.lol's pace.)
+		lol.due = lol.last + gap
 		// The page is drawn behind by 1.5 times the gap expected between ground reports, which adsb.lol alone gives.
 		if (this.feeds.includes('adsbLol')) {
 			this.world.expectedGapMs = lolGap(now, lol.n, true, this.perDay)
@@ -241,7 +257,7 @@ export class Field extends DurableObject {
 		// The next poll: when the first source is due again.
 		const due = this.feeds.filter((n) => !(KEYS[n]?.needed && !this.keys[n])).map((n) => {
 			const s = this.asked[n] ?? { last: 0, until: 0 }
-			return Math.max(n === 'adsbLol' ? this.lolDue : s.last + Math.max(FLOOR_MS[n], EVERY.adsb, PACE_MS[n] ?? 0), s.until ?? 0)
+			return Math.max(n === 'adsbLol' ? lol.due : s.last + Math.max(FLOOR_MS[n], EVERY.adsb, PACE_MS[n] ?? 0), s.until ?? 0)
 		})
 		this.nextPoll = due.length ? Math.min(...due) : now + 60_000
 	}
