@@ -1,5 +1,6 @@
 {
 	"name": "tiny-blr",
+	"license": "GPL-2.0-or-later",
 	"version": "0.1.0",
 	"private": true,
 	"description": "A small live model of Kempegowda International Airport, Bengaluru.",

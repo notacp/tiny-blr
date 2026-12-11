@@ -59,6 +59,8 @@
 	#grip { display: none; }
 	.who { font-weight: 550; color: var(--soft); padding-right: 24px; }
 	.route { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; margin: 1px 0 6px; padding-right: 18px; }
+	/* With no route, what is not known sits under the headline, smaller. */
+	.sub { color: var(--soft); font-weight: 550; margin: -4px 0 6px; }
 	.doing { margin-bottom: 4px; }
 	.plane, .nums, .journey, .arrived { color: var(--soft); }
 	.nums { font-variant-numeric: tabular-nums; color: var(--ink); }
@@ -123,7 +125,7 @@
 <div id="hud" class="card">
 	<header id="hud-bar"><h1>Tiny BLR <span id="clock"></span></h1><span class="chev" aria-hidden="true">▾</span></header>
 	<div id="hud-body">
-		<p id="welcome" class="lead">A small live model of Bengaluru airport. The aircraft are real. Click one to follow it.</p>
+		<p id="welcome" class="lead">A small live model of Bengaluru airport. The aircraft are real. Click one to see where it’s going.</p>
 		<p id="live-line" class="line"></p>
 		<p id="wx" class="line soft" hidden></p>
 		<p id="trouble" class="trouble" hidden></p>

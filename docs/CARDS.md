@@ -144,6 +144,76 @@ One list of these strings in one place (`public/shared/`), so the board and labe
 
 ## 7. Results
 
+### 11 Dec 2026, second pass: the owner's corrections, and the vehicle cards (§4.4)
+
+**What changed.**
+
+- **"Waiting to enter 09L" only at the holding point.** `waitingFor()` in `public/shared/cards.js` decides it from
+  what the page draws and the map, with the model's own numbers: an aircraft is at the holding point when it stands
+  where the model's plan stops a departure (`src/world.mjs` `inTurn`: `HOLD_SHORT_M`, 20 m, short of `onPavement`'s
+  band, which reaches 14 m beyond the runway's edge; so 34 m beyond the edge, give or take 40 m), or within 40 m of
+  a holding position the map marks for that runway (`airport.holds`, OpenStreetMap's `aeroway=holding_position`, the
+  one nearest that runway's centre line: aircraft heard waiting stand there, 108 to 191 m out at 09L, not where the
+  plan stops them). The line behind it is those holding for the same runway end, each within 120 m of one already in
+  it (the model spaces them `QUEUE_M`, 60 m; heard, up to twice that); places are counted from the one nearest the
+  runway. Held anywhere else (unheard where it was last heard, or stopped short behind another on its way) it reads
+  "On its way to runway 09L.", and "On its way to the runway." when its plan names no runway: the nearest runway end
+  is not said, as it may not be the one it is for (VT-NTB, unheard on the apron 440 m out, is nearest 27R and went to
+  09L). Nothing was added to the poll: the page already had the runways, the holds and every aircraft's position.
+- **No route:** the headline is the airline and the registration ("IndiGo · VT-IFZ"), "Destination not known" or
+  "Origin not known" under it in smaller grey (`.sub`), the flight number above it only when there is one, and the
+  registration not repeated on the aircraft line. Private jets ("T7-VIR" / "Private jet") and aircraft with no airline
+  are as they were.
+- **Welcome:** "… Click one to see where it’s going." (also the page's text before the script runs).
+- **"Being unloaded and refuelled"** now goes by time since parking, not by vehicles being drawn: from 2½ minutes
+  after the aircraft parks (`public/models.js` sends the belt loader 20 s and the fuel dispenser 60 s after it parks,
+  each up to 90 s on its way, `SERVICE_DUE_S`, `SERVICE_WAY_S`) until 2 minutes before its pushback when the page
+  knows it (`pushIn`; the vehicles have all driven off `PUSH_CLEAR_S`, 20 s, before it, the first about a minute
+  earlier). With no parking time known it has been parked a while and the sentence is said, as the picture then shows
+  its vehicles in place. No upper limit, because the picture has none: a long-parked aircraft keeps its vehicles.
+  So that the two agree when the page opens just after an aircraft has parked, the picture's turnaround now begins
+  when the aircraft parked where the page knows that (`parkedAgo`, from `seen.onb` or the parked list's `since`), on
+  the card's clock, instead of "long ago, all in place". `models.serviced()` is gone.
+- **The vehicle cards.** A click (or tap) on something drawn that is not an aircraft opens a card of two lines, its
+  name and what it does, with no Follow and no Details: 19 entries in `THINGS` (`public/shared/cards.js`): ground
+  power unit, belt loader, baggage tractor, fuel dispenser, catering truck, passenger stairs, apron bus, pushback tug,
+  marshaller, wing walker, operations car, car, taxi, bus, jet bridge, control tower, fire station, fire tender, Statue
+  of Prosperity. `models.things()` lists what the last picture drew (turnaround vehicles, tugs, wing walkers,
+  marshallers, road and apron traffic in view, fire tenders, the jet bridges as a post every 4 m), each as a post with
+  a foot, a top and a radius; the page adds the tower, the fire station and the statue from their footprints. Picking
+  measures the distance on screen from the pointer to each post, within its size or 8 px (16 px for a finger). It is
+  worked out when asked, once a picture, and asks for no frame. An aircraft wins when the pointer is on its body (its
+  fuselage up to 5 m, its wing at 2.5 m, from `shared/footprint.js`), or anywhere in its round hit area when nothing
+  else is there; a vehicle standing beside it, inside that round area but off its body, opens its own card.
+- `test/cards.mjs`: both holding cases and the line (`waitingFor` on a made-up runway with a marked hold), the
+  no-route headline, the turnaround windows, the welcome, and that every kind drawn has a card: each of
+  `aircraft3d.js` `SERVICE`, each traffic kind in `traffic.js`, each kind `models.js` `things()` gives and the three
+  landmarks.
+- `tools/harness/cards.mjs` gained `near=ID,thing=kind`: it centres the view on an aircraft and clicks (taps, at
+  phone size) the nearest drawn thing of that kind, through the page's own pointer handling.
+
+**Pictures** (new or taken again): `holding` (VT-IIH alone at the A11 holding point, `igo384l.ndjson` at 215 s:
+"Waiting to enter 09L."), `holding-away` (new: VT-NTB unheard on the apron, `positions.ndjson` at 380 s: "On its way
+to the runway."), `holding-queue` (VT-IIH second behind T7-VIR, at 150 s; it has no route, so it also shows the new
+headline), `private-jet` (T7-VIR, first in line), `no-route` (VT-IFZ taxiing, at 230 s: "IndiGo · VT-IFZ" /
+"Destination not known"), `at-stand` (VT-IOX, at 440 s, being unloaded and refuelled), `parked` (VT-IFZ on the parked
+list at 440 s, its vehicles still driving in: "Parked at stand 80A."), `panel` and the phone's `panel-open` (the new
+welcome), `vehicle` (new: a belt loader beside VT-IFZ, clicked), `bridge` (new: a jet bridge at VT-IOX's stand). Each
+as `cards-desktop-*` and `cards-phone-*`.
+
+**Decided differently, and why.**
+
+- The runway is named for one held away from the holding point only when its plan names one (above).
+- `IN_LINE_M` is 120 m, not the plan's 60 m: heard, VT-BWW waited 99 m behind VT-IIH.
+- The jet bridge, tower, fire station and statue are pickable as well as the vehicles; terminals are not (too large:
+  a click near a parked aircraft would open the terminal's card).
+- "Being unloaded and refuelled" is also said of a departure parked before its pushback, as the picture shows its
+  vehicles; there is no time limit, as above.
+
+**Checks.** `npm test` ok. `node tools/replay.mjs` output identical to 5c48532 (the model is not touched). The poll is
+unchanged: nothing was added to what the server sends. Frames, the view still, software GL: 3.7 a second with
+nothing open, 3.3 with a vehicle's card open, 3.5 after moving the mouse over the map (as before: 3.6 and 3.3).
+
 ### 11 Dec 2026: §3, §4.1 to §4.3, §4.4's parked card, §5 and §6 done; the vehicle cards (§4.4) not yet
 
 **What was built.**

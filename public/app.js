@@ -11,7 +11,8 @@ import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
 import { createTiles } from './tiles.js'
-import { flightCard, welcome, liveLine, weatherLine, troubleLine } from './shared/cards.js'
+import { flightCard, welcome, liveLine, weatherLine, troubleLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
+import { ATC_TOWER, FIRE_STATION } from './shared/landmarks.js'
 
 /**
  * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
@@ -114,6 +115,8 @@ let data
 const movers = new Map()
 let items = []
 let selected
+/** The kind of thing whose card is open (public/shared/cards.js THINGS), when it is not an aircraft's. */
+let thing
 let hovered
 let labels = params.get('labels') === '1'
 let baseDrawn
@@ -702,6 +705,7 @@ function frame(ts) {
 	if (models) {
 		// The 3D layer draws them, hidden by the buildings in its depth buffer.
 		const drawn = []
+		const shownAt = drawnNow()
 		for (const it of items) {
 			const s = view.project(it.x, it.y, it.z)
 			// Only aircraft over the airport's area are drawn (the rest are out under the clouds); all stay listed.
@@ -717,7 +721,7 @@ function frame(ts) {
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
 				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed || (showTug && it.phase === 'parked'), ghost: it.parked?.assumed,
-				serviced: it.phase === 'parked', pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
+				serviced: it.phase === 'parked', parkedAgo: it.phase === 'parked' ? shownAt - (it.parked?.since ?? it.ac.seen?.onb) : undefined, pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
 		models.update(drawn, { view, night, sun, shadow, ways })
@@ -1000,24 +1004,16 @@ const watchingSince = () => (data?.watching && data.now - data.watching < 3600_0
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-/** A runway's end by its name (09L), for how far out an approach is and who is first in the queue. */
+/** A runway's end by its name (09L), for how far out an approach is. */
 const runwayEnd = (id) => airport.runways.flatMap((r) => r.ends).find((e) => e.id === id)
-/** How near (m) a holding aircraft must be to a runway's end to be taken as waiting for it. */
-const HOLD_NEAR_M = 800
-/** The runway end nearest to `o`, within HOLD_NEAR_M. */
-const nearestEnd = (o) => airport.runways.flatMap((r) => r.ends).map((e) => [e, Math.hypot(o.x - e.pos[0], o.y - e.pos[1])]).filter(([, d]) => d < HOLD_NEAR_M).sort((a, b) => a[1] - b[1])[0]?.[0]
 /** What the page adds to the server's word for a card (public/shared/cards.js flightCard). */
 function cardContext(it) {
 	const ac = it.ac
-	// Waiting where it was last heard, an aircraft may have no runway in its plan: the runway end it waits by is its own.
-	const endOf = (o) => (o.ac.rw ? runwayEnd(o.ac.rw) : o.phase === 'holding' ? nearestEnd(o) : undefined)
-	const end = endOf(it)
-	const off = (o) => Math.hypot(o.x - end.pos[0], o.y - end.pos[1])
-	// On approach: how far out, to the km. Holding: its place among those waiting for the same runway, nearest first.
-	const km = end && it.phase === 'approach' ? Math.round(off(it) / 1000) : undefined
-	const queue = end && it.phase === 'holding' ? items.filter((o) => o.phase === 'holding' && endOf(o) === end) : []
-	const place = queue.length > 1 ? 1 + queue.filter((o) => off(o) < off(it)).length : undefined
-	return { rw: end?.id, now: drawnNow(), heardNow: serverNow(), year: new Date(serverNow()).getUTCFullYear(), hosted: !!data?.hosted, watching: watchingSince(), km, place, servicing: it.phase === 'parked' && models?.serviced?.(it.id), known: known.get(it.id), feed: FEED_NAMES[ac.src] ?? ac.src }
+	const end = ac.rw && runwayEnd(ac.rw)
+	// On approach: how far out, to the km. Holding: whether at the holding point, and its place in the line there.
+	const km = end && it.phase === 'approach' ? Math.round(Math.hypot(it.x - end.pos[0], it.y - end.pos[1]) / 1000) : undefined
+	const wait = it.phase === 'holding' ? waitingFor(it, items, airport) : {}
+	return { rw: wait.rw, now: drawnNow(), heardNow: serverNow(), year: new Date(serverNow()).getUTCFullYear(), hosted: !!data?.hosted, watching: watchingSince(), km, place: wait.place, atHold: wait.atHold, pushIn: it.pushIn, known: known.get(it.id), feed: FEED_NAMES[ac.src] ?? ac.src }
 }
 
 /** How long a selected aircraft may be missing (ms) before its card says it has left: not for a blink between lines. */
@@ -1036,6 +1032,17 @@ const keepHeight = () => {
 /** The flight card (docs/CARDS.md §4): its face, Follow, and Details closed at first. Nothing selected, no card. */
 function renderCard() {
 	const card = $('card')
+	$('more-d').hidden = !!thing
+	if (thing && !selected) {
+		// A thing's card (docs/CARDS.md §4.4): what it is and what it does, nothing to follow.
+		const t = thingCard(thing)
+		card.style.removeProperty('--stripe')
+		setHtml('face', `<div class="route">${esc(t.name)}</div><div class="doing">${esc(t.does)}</div>`)
+		$('follow').hidden = true
+		card.style.minHeight = ''
+		card.hidden = false
+		return
+	}
 	const found = selected && items.find((x) => x.id === selected)
 	if (found && inArea(found.x, found.y)) seenIn = true
 	// Gone from what the server sends, or flown out of the area where aircraft are drawn.
@@ -1055,7 +1062,7 @@ function renderCard() {
 	cardTitle = c.title
 	card.style.setProperty('--stripe', c.stripe)
 	const line = (cls, text) => (text ? `<div class="${cls}">${esc(text)}</div>` : '')
-	setHtml('face', [['who', c.who], ['route', c.route], ['doing', c.doing], ['arrived', c.arrived], ['plane', c.plane], ['nums', c.numbers], ['journey', c.journey]].map(([cls, t]) => line(cls, t)).join(''))
+	setHtml('face', [['who', c.who], ['route', c.route], ['sub', c.sub], ['doing', c.doing], ['arrived', c.arrived], ['plane', c.plane], ['nums', c.numbers], ['journey', c.journey]].map(([cls, t]) => line(cls, t)).join(''))
 	setHtml('details', `${c.details.map(([k, v]) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}<p class="note">${esc(c.data)}</p>`)
 	// A parked aircraft goes nowhere: no Follow.
 	$('follow').hidden = !!it.parked
@@ -1129,7 +1136,14 @@ $('b-flip').onclick = () => {
 }
 $('b-home').onclick = home
 
+/** Opens the card of a thing that is not an aircraft: `kind` a THINGS entry. */
+function showThing(kind) {
+	select(undefined)
+	thing = thingCard(kind) && kind
+	renderCard()
+}
 function select(id) {
+	thing = undefined
 	if (id !== selected) {
 		follow = false
 		goneSince = undefined
@@ -1178,6 +1192,55 @@ const pick = (x, y) => {
 	}
 	return best
 }
+/** The landmarks a click can name, as things(): the tower, the fire station and the statue, from their footprints. */
+let landmarks
+const landmarkThings = () =>
+	(landmarks ??= airport.buildings.flatMap((b) => {
+		const kind = b.name === ATC_TOWER ? 'tower' : FIRE_STATION.test(b.name ?? '') ? 'firestation' : b.kind === 'statue' ? 'statue' : undefined
+		if (!kind) return []
+		const ring = b.poly.slice(0, -1)
+		const [x, y] = ring.reduce((a, p) => [a[0] + p[0] / ring.length, a[1] + p[1] / ring.length], [0, 0])
+		return [{ kind, x, y, z0: 0, z1: b.h, r: Math.max(...ring.map((p) => Math.hypot(p[0] - x, p[1] - y))) * 0.8 }]
+	}))
+/**
+ * What other than an aircraft is drawn at window point (x, y): the nearest of the 3D layer's things and the landmarks,
+ * each a post from its foot to its top as the view shows it, within its own size or, for small ones, this many pixels
+ * (a finger's more on a phone).
+ */
+const pickThing = (x, y, touch) => {
+	let best
+	let bd = Infinity
+	for (const t of [...(models?.things() ?? []), ...landmarkThings()]) {
+		const [ax, ay] = view.project(t.x, t.y, t.z0)
+		const [bx, by] = view.project(t.x, t.y, t.z1)
+		// The distance (px) from the point to the post's line on the screen.
+		const k = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1)))
+		const d = Math.hypot(x - ax - k * (bx - ax), y - ay - k * (by - ay))
+		if (d < Math.max(t.r * view.scale, touch ? 16 : 8) && d < bd) {
+			bd = d
+			best = t
+		}
+	}
+	return best && thingKind(best.kind, best.from)
+}
+/**
+ * Whether window point (x, y) is on aircraft `it` itself (its fuselage or wing, seen at up to 5 m above the ground),
+ * not only within its round hit area, where its turnaround's vehicles and its jet bridge stand. One drawn larger than
+ * life (from far out), or in the air, is all body.
+ */
+const onBody = (it, x, y) => {
+	const sh = shapeOf(it.ac.type, it.ac.cat)
+	if (it.z > 3 || 15 / (sh.L * view.scale) > 1) return true
+	return [0, 2.5, 5].some((h) => {
+		const g = view.ground(x, y + h * view.scale * TILT)
+		// The fuselage from the ground to 5 m up; the wing at about 2.5 m.
+		return footprint([it.x, it.y], it.hdg, it.ac.type, it.ac.cat).some((q, wing) => {
+			if (wing && h !== 2.5) return false
+			const d = [g[0] - q.o[0], g[1] - q.o[1]]
+			return Math.abs(d[0] * q.f[0] + d[1] * q.f[1]) < q.a + 0.5 && Math.abs(d[0] * q.r[0] + d[1] * q.r[1]) < q.b + 0.5
+		})
+	})
+}
 const fingers = new Map()
 let drag
 let pinch
@@ -1216,13 +1279,20 @@ stage.addEventListener('pointermove', (e) => {
 	} else {
 		const it = pick(e.clientX, e.clientY)
 		hovered = it?.id
-		stage.classList.toggle('pointing', !!it)
+		stage.classList.toggle('pointing', !!it || (e.pointerType === 'mouse' && !!pickThing(e.clientX, e.clientY)))
 	}
 })
 const lift = (e) => {
 	fingers.delete(e.pointerId)
 	stage.classList.remove('dragging')
-	if (drag && drag.moved < 5 && e.type === 'pointerup') select(pick(e.clientX, e.clientY)?.id)
+	// An aircraft under the pointer wins; else whatever else is drawn there, even within the aircraft's round hit area
+	// (its vehicles stand there); else the card closes.
+	if (drag && drag.moved < 5 && e.type === 'pointerup') {
+		const it = pick(e.clientX, e.clientY)
+		const t = !(it && onBody(it, e.clientX, e.clientY)) && pickThing(e.clientX, e.clientY, e.pointerType === 'touch')
+		if (t) showThing(t)
+		else select(it?.id)
+	}
 	drag = undefined
 	pinch = undefined
 }
@@ -1299,7 +1369,7 @@ try {
 	}, 1000)
 	next()
 	// For looking at the model from the console.
-	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, get tiles() { return tiles.layer }, select, zoomAt, touch }
+	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, get tiles() { return tiles.layer }, select, showThing, pickThing, zoomAt, touch }
 } catch (e) {
 	if (e !== 'baking') show(`Tiny BLR could not start: ${e.message}`)
 }

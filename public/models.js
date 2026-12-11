@@ -694,13 +694,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	marshallers.count = 0
 	scene.add(marshallers)
 	// When each aircraft's turnaround began (ms, performance clock). One seen to arrive (drawn moving, then parked)
-	// begins when it is first drawn parked; one first drawn already parked has been there a while, and its vehicles
-	// are in place. Kept while the aircraft is out of view (only what the view shows is drawn), so that looking away
+	// begins when it is first drawn parked; one first drawn already parked began when it parked, where the page knows
+	// that, else long ago, its vehicles in place. Kept while the aircraft is out of view (only what the view shows is drawn), so that looking away
 	// and back does not play it again. With `turnarounds`, every aircraft's begins when it is first drawn and every vehicle comes (the harness).
 	const parkedSince = new Map()
 	const seenMoving = new Set()
-	const serviceStart = (id) => {
-		if (!parkedSince.has(id)) parkedSince.set(id, turnarounds || seenMoving.has(id) ? performance.now() : -1e9)
+	// (`ago`: how long it has stood there, ms, on the clock the flight card goes by, public/shared/cards.js, so that the
+	// card and the picture agree on when its turnaround is at work.)
+	const serviceStart = (id, ago) => {
+		if (!parkedSince.has(id)) parkedSince.set(id, turnarounds || seenMoving.has(id) ? performance.now() : ago >= 0 ? performance.now() - ago : -1e9)
 		return parkedSince.get(id)
 	}
 	const masts = buildMasts(airport.aprons ?? [])
@@ -733,8 +735,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	})
 	// The fire tenders, on their pad before the fire station (shared/landmarks.js fireStand). Not in the bake: the
 	// tiles were painted without them; only their pad is in the tiles.
+	const fire = !bake && fireStand(airport)
 	{
-		const stand = !bake && fireStand(airport)
+		const stand = fire
 		const tenders = grounded(new THREE.InstancedMesh(vehicleShape('fire_tender'), livePainted, FIRE_TENDERS.count))
 		tenders.count = 0
 		const m = new THREE.Matrix4()
@@ -1017,6 +1020,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let bridgeFeet = []
 	/** Whether a turnaround vehicle was last drawn driving away or held back (the picture is then moving). */
 	let crewMoving = false
+	/** What the last picture drew, for things(): its aircraft, its scale (px/m), where its marshallers stood, and when
+	 * and where its road traffic was laid ({ ms, share, b: the ground box }, undefined with none). */
+	let shownItems = []
+	let shownScale = 0
+	let marshalSpots = []
+	let trafficShown
+	let thingsCache
 	const toOwn = new THREE.Matrix4()
 	/** A turnaround vehicle's ground as a rectangle (public/shared/footprint.js): extent `box`, at (x, z) facing `yaw` in the frame of the stand `stood`. */
 	const crewRect = (box, stood, x, z, yaw) => {
@@ -1258,9 +1268,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
 			if (key === last && !probe) return
 			last = key
+			shownItems = items
+			shownScale = s
+			thingsCache = undefined
 
 			// Marshallers, at the stands their aircraft are taxiing in to (or have just stopped on).
 			marshallers.count = 0
+			marshalSpots = []
 			if (s > 0.6 || probe)
 				for (const st of marshalled) {
 					const coming = items.find((i) => i.stand === st.ref && ((i.phase === 'taxi-in' && Math.hypot(i.x - st.pos[0], i.y - st.pos[1]) < MARSHAL_FROM_M) || (i.serviced && tick - (parkedSince.get(i.id) ?? -1e9) < MARSHAL_AFTER_MS)))
@@ -1270,6 +1284,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					// Facing the aircraft, back along the stand's heading.
 					const m = new THREE.Matrix4().makeTranslation(p[0], 0, -p[1]).multiply(new THREE.Matrix4().makeRotationY(((90 - st.hdg - 180) * Math.PI) / 180))
 					marshallers.setMatrixAt(marshallers.count++, m)
+					marshalSpots.push(p)
 					if (probe) lay(boxOf(marshallers.geometry), p[0], p[1], st.hdg + 180, { cls: 'person', kind: 'marshaller', id: `marshaller ${st.ref}`, own: coming.id })
 				}
 			marshallers.instanceMatrix.needsUpdate = true
@@ -1281,10 +1296,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			for (const mesh of Object.values(fleets)) mesh.count = 0
 			let lamped = 0 // road vehicles showing their lamps
 			let shaded = 0 // and those with a contact shade under them
+			trafficShown = undefined
 			if (moving) {
 				const nowMs = Date.now()
 				const share = outShare(nowMs)
 				const b = view.bounds(120)
+				trafficShown = { ms: nowMs, share, b }
 				const m = new THREE.Matrix4()
 				const q = new THREE.Quaternion()
 				const yAxis = new THREE.Vector3(0, 1, 0)
@@ -1513,7 +1530,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// where it stood: they are drawn in the frame of its stand (`stood`), not its own.
 				// Stairs and a bus only for a jet no bridge can reach (any bridge, taken or not: which bridge takes which aircraft
 				// changes as aircraft come and go), decided while it stands there: a turnaround does not change its mind.
-				if (it.serviced) stoodAt.set(it.id, { x: it.x, y: it.y, hdg: it.hdg, since: serviceStart(it.id), remote: !kind.s.prop && !bridged.has(it.id) })
+				if (it.serviced) stoodAt.set(it.id, { x: it.x, y: it.y, hdg: it.hdg, since: serviceStart(it.id, it.parkedAgo), remote: !kind.s.prop && !bridged.has(it.id) })
 				const stood = stoodAt.get(it.id)
 				const since = stood?.since
 				let hash = 0
@@ -1830,8 +1847,46 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 
 		/** What the layer holds and draws, for looking at from the console: kinds built, aircraft shown, draw calls. */
 		probe,
-		/** Whether aircraft `id`'s turnaround has a vehicle at work beside it in the picture (the card says so). */
-		serviced: (id) => crewLast.some((c) => c.own === id && c.standing),
+		/**
+		 * What else the last picture showed, for a click to name (public/shared/cards.js THINGS): [{ kind, from, x, y, z0,
+		 * z1, r }], each a post of radius r (m) standing at map (x, y) from height z0 to z1 (m). Worked out when asked, once a
+		 * picture: it asks for no frame.
+		 */
+		things() {
+			if (thingsCache) return thingsCache
+			const s = shownScale
+			const out = []
+			const thing = (kind, [x, y], z1, r, more) => out.push({ kind, x, y, z0: 0, z1, r, ...more })
+			for (const c of crewLast) thing(SERVICE[c.c], c.rect.o, 3, Math.max(c.rect.a, c.rect.b), { from: 'turnaround' })
+			for (const it of shownItems) {
+				if (!it.towed) continue
+				const sh = shapeOf(it.type, it.cat)
+				if (s > 0.25) {
+					const bb = boxOf(tugGeometry)
+					thing('pushtug', onAircraft(it, 0.2 + (bb.min.x + bb.max.x) / 2, (bb.min.z + bb.max.z) / 2), bb.max.y, Math.max(bb.max.x - bb.min.x, bb.max.z - bb.min.z) / 2)
+				}
+				if (s > 0.6) for (const side of [-1, 1]) thing('walker', onAircraft(it, sh.mainX - 0.12 * sh.L - sh.noseX, side * (sh.S / 2 + 2)), 1.8, 1)
+			}
+			for (const p of marshalSpots) thing('marshaller', p, 1.8, 1)
+			if (trafficShown) {
+				const { ms, share, b } = trafficShown
+				for (const v of traffic.vehicles) {
+					const at = vehicleAt(traffic, v, ms / 1000, share)
+					if (at && at.fade > 0.5 && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) thing(v.kind, [at.x, at.y], halfLength(v) > 5 ? 3.2 : 1.6, halfLength(v), { from: 'traffic' })
+				}
+			}
+			for (const { spots } of fire ? [fire] : []) for (const { at } of spots) thing('firetender', at, 3.4, 5)
+			// The jet bridges: a post every 4 m along each tunnel and fixed walkway, at floor height.
+			if (s > 0.12) {
+				const along = (p, q) => {
+					const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 4))
+					for (let i = 0; i <= n; i++) thing('bridge', [p[0] + ((q[0] - p[0]) * i) / n, p[1] + ((q[1] - p[1]) * i) / n], BRIDGE.floor + BRIDGE.height, BRIDGE.width / 2 + 1, { z0: BRIDGE.floor })
+				}
+				for (const d of docks) along(d.pivot, d.cur)
+				for (const b of splits) for (let j = 1; j < b.fixed.length; j++) along(b.fixed[j - 1], b.fixed[j])
+			}
+			return (thingsCache = out)
+		},
 		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }

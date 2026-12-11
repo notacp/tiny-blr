@@ -34,7 +34,8 @@ export const PHASE_SENTENCES = {
 	parked: ({ stand, since, servicing }) => `Parked${stand ? ` at stand ${stand}` : ''}${since ? ` since ${since}` : ''}${servicing ? ', being unloaded and refuelled' : ''}.`,
 	pushback: ({ stand }) => `Being pushed back${stand ? ` from stand ${stand}` : ''}.`,
 	'taxi-out': ({ rw }) => `Taxiing to ${rw ? `runway ${rw}` : 'the runway'} for take-off.`,
-	holding: ({ rw, place }) => (place ? `Waiting to take off, ${ORDINALS[place - 1] ?? `number ${place}`} in line${rw ? ` for ${rw}` : ''}.` : `Waiting to enter ${rw ?? 'the runway'}.`),
+	// Waiting to enter only at the holding point, or in the line behind it (waitingFor); held anywhere else, it is on its way.
+	holding: ({ rw, place, atHold }) => (place ? `Waiting to take off, ${ORDINALS[place - 1] ?? `number ${place}`} in line${rw ? ` for ${rw}` : ''}.` : atHold ? `Waiting to enter ${rw ?? 'the runway'}.` : `On its way to ${rw ? `runway ${rw}` : 'the runway'}.`),
 	'lined up': ({ rw }) => `Lined up on ${rw ?? 'the runway'}, about to go.`,
 	'take-off': ({ rw }) => `Taking off${rw ? ` from ${rw}` : ''}.`,
 	climb: ({ rw }) => `Climbing away after take-off${rw ? ` from ${rw}` : ''}.`,
@@ -48,6 +49,75 @@ const FLYING_MS = 30
 const DEPARTING = new Set(['pushback', 'taxi-out', 'holding', 'lined up', 'take-off', 'climb'])
 const ARRIVING = new Set(['approach', 'final', 'landing', 'taxi-in'])
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
+/**
+ * When a parked aircraft's turnaround is at work, as public/models.js draws it: its belt loader sets off 20 s and its
+ * fuel dispenser 60 s after the aircraft parks, each up to 90 s on its way (SERVICE_DUE_S, SERVICE_WAY_S), so both are
+ * at work this long after it parks (ms); and its vehicles have all driven off before the pushback (the last gone
+ * PUSH_CLEAR_S, 20 s, before it, the first a minute or so earlier), so none is said to be at work this close to it (s).
+ */
+const SERVICE_FROM_MS = 150_000
+const SERVICE_UNTIL_S = 120
+
+/** How near (m) a holding aircraft with no runway in its plan must be to a runway's end to be taken as waiting for it. */
+const HOLD_NEAR_M = 800
+/** A departure's plan stops it this far (m) beyond a runway's edge: src/world.mjs onPavement's 14 m and HOLD_SHORT_M, 20 m. */
+const PLAN_HOLD_M = 34
+/** Within this (m) of where the plan stops, or of a holding position marked on the map (airport.holds), it is at the
+ * holding point: its position is its middle, up to half its length behind the line. */
+const AT_HOLD_M = 40
+/** Those behind it are planned QUEUE_M (60 m, src/world.mjs) apart, and heard up to about twice that: one standing within
+ * this (m) of one in the line is in it. */
+const IN_LINE_M = 120
+
+/** How far (m) `p` is from runway `r`'s centre line, when it is beside the runway (as onPavement looks), else Infinity. */
+function across(p, r) {
+	const [a, b] = [r.ends[0].pos, r.ends[1].pos]
+	const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+	const u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+	const rel = [p[0] - a[0], p[1] - a[1]]
+	const along = rel[0] * u[0] + rel[1] * u[1]
+	return along > -60 && along < len + 60 ? Math.abs(rel[0] * u[1] - rel[1] * u[0]) : Infinity
+}
+
+/**
+ * Where a holding aircraft `it` waits (docs/CARDS.md §4.3), from what the page draws (`items`, each { ac, phase, x, y })
+ * and the map (`airport`: runways, holds): { rw: the runway end it waits for (its plan's, else the nearest end within
+ * HOLD_NEAR_M; held elsewhere, only its plan's), atHold: at the holding point, or in the line of those holding behind it, place: its place in that line
+ * when there are two or more }. At the holding point is where the model's plan stops a departure (PLAN_HOLD_M beyond
+ * the runway's edge) or a holding position the map marks for that runway, where those heard waiting stand.
+ */
+export function waitingFor(it, items, airport) {
+	const ends = airport.runways.flatMap((r) => r.ends.map((e) => ({ e, r })))
+	const endOf = (o) => (o.ac.rw ? ends.find(({ e }) => e.id === o.ac.rw) : ends.map((n) => ({ ...n, d: Math.hypot(o.x - n.e.pos[0], o.y - n.e.pos[1]) })).filter((n) => n.d < HOLD_NEAR_M).sort((a, b) => a.d - b.d)[0])
+	const mine = endOf(it)
+	if (!mine) return {}
+	const { r } = mine
+	// The map's holding positions for this runway: those nearer its centre line than any other's.
+	const holds = (airport.holds ?? []).filter((h) => {
+		const d = airport.runways.map((q) => across(h.pos, q))
+		return Math.min(...d) < 400 && airport.runways[d.indexOf(Math.min(...d))] === r
+	})
+	const at = (o) => across([o.x, o.y], r) < r.width / 2 + PLAN_HOLD_M + AT_HOLD_M || holds.some((h) => Math.hypot(o.x - h.pos[0], o.y - h.pos[1]) < AT_HOLD_M)
+	const waiting = items.filter((o) => o.phase === 'holding' && endOf(o)?.e === mine.e)
+	const line = waiting.filter(at)
+	// The line grows back from the holding point, one standing near enough behind another at a time.
+	let grew = true
+	while (grew) {
+		grew = false
+		for (const o of waiting) {
+			if (line.includes(o) || !line.some((q) => Math.hypot(o.x - q.x, o.y - q.y) < IN_LINE_M)) continue
+			line.push(o)
+			grew = true
+		}
+	}
+	// Held anywhere else, the runway is named only when its plan has one: the nearest end may not be the one it is for.
+	if (!line.includes(it)) return it.ac.rw ? { rw: mine.e.id, atHold: false } : { atHold: false }
+	if (line.length < 2) return { rw: mine.e.id, atHold: true }
+	// First in line is the one nearest the runway; the rest by how far they stand behind it.
+	const first = line.reduce((a, o) => (across([o.x, o.y], r) < across([a.x, a.y], r) ? o : a))
+	const behind = (o) => Math.hypot(o.x - first.x, o.y - first.y)
+	return { rw: mine.e.id, atHold: true, place: 1 + line.filter((o) => behind(o) < behind(it)).length }
+}
 
 const hhmm = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 /** A time of day at Bengaluru, 13:41. */
@@ -85,10 +155,10 @@ export const airlineName = (ac) => livery(ac.callsign, passengerNumber(ac)?.slic
  * above the field (m), speed (m/s), parked: the server's parked entry when it is one }); `k` is what the page adds:
  * { rw: the runway it waits for when its plan has none, now: the time drawn (ms), heardNow: the time now (ms; the
  * hosted page draws well behind it), year, hosted, watching (ms, when the model began listening, if under an hour
- * ago), km (to the runway on approach), place (in the queue for the runway), servicing (its turnaround is at work),
- * known ({ route, aircraft } remembered from when it moved), feed (name of the source last heard from) }.
- * Returns { stripe, who, route, doing, arrived, plane, numbers, journey, title, details: [[name, value]], data }: the
- * face is who to journey in that order, each left out when there is nothing true to say.
+ * ago), km (to the runway on approach), atHold and place (holding: waitingFor), pushIn (parked: s to its pushback, when
+ * the page knows it), known ({ route, aircraft } remembered from when it moved), feed (name of the source last heard
+ * from) }. Returns { stripe, who, route, sub, doing, arrived, plane, numbers, journey, title, details: [[name, value]],
+ * data }: the face is who to journey in that order, each left out when there is nothing true to say.
  */
 export function flightCard(it, k) {
 	const p = it.parked
@@ -112,8 +182,16 @@ export function flightCard(it, k) {
 	let route
 	if (f) route = f.kind === 'arr' ? `${f.city ?? f.place} → Bengaluru` : `Bengaluru → ${f.city ?? f.place}`
 	else if (rt?.from && rt.to) route = rt.via ? `${placeName(rt.from)} → Bengaluru → ${placeName(rt.to)}` : `${placeName(rt.from)} → ${placeName(rt.to)}`
+	let sub
+	let whoLine = who
 	if (!airline) route = jet ? 'Private jet' : route ?? { A1: 'Light aircraft', A7: 'Helicopter' }[ac.cat]
-	else if (!route && !atRest) route = role === 'dep' ? 'Destination not known' : role === 'arr' ? 'Origin not known' : undefined
+	else if (!route && !atRest) {
+		// With no route, the airline and the aircraft are the headline, and what is not known is said under it; the
+		// flight number, when it is one, stays above.
+		route = [airline, reg].filter(Boolean).join(' · ')
+		whoLine = number
+		sub = role === 'dep' ? 'Destination not known' : role === 'arr' ? 'Origin not known' : undefined
+	}
 	// The parked card's headline: the aircraft itself, where the route was the flight's.
 	if (atRest && airline) route = reg
 	const arrivedFrom = role === 'arr' && (f?.kind === 'arr' ? f.city ?? f.place : rt?.to?.code === 'BLR' ? placeName(rt.from) : undefined)
@@ -130,11 +208,14 @@ export function flightCard(it, k) {
 	const gs = fresh || lastReported ? ac.gs : it.speed
 	const kmh = Math.round((gs * 3.6) / 5) * 5
 	const since = atRest ? (p ? (p.assumed ? undefined : p.since) : seen.onb) : undefined
+	// Its turnaround at work: by the time since it parked (unknown: a while ago), not too near its pushback.
+	const parkedAt = p ? p.since : seen.onb
+	const servicing = phase === 'parked' && !(k.now - parkedAt < SERVICE_FROM_MS) && !(k.pushIn < SERVICE_UNTIL_S)
 	const sentence = PHASE_SENTENCES[phase] ?? PHASE_SENTENCES[flying ? 'in the air' : 'on the ground']
-	const doing = sentence({ rw: ac.rw ?? k.rw, km: k.km, stand: ac.stand, since: since && hm(since), servicing: k.servicing, place: k.place, height: flying && height(it.z) })
+	const doing = sentence({ rw: ac.rw ?? k.rw, km: k.km, stand: ac.stand, since: since && hm(since), servicing, place: k.place, atHold: k.atHold, height: flying && height(it.z) })
 
 	const age = ac.aircraft?.built ? k.year - ac.aircraft.built : undefined
-	const plane = [name, route === reg || who === reg ? undefined : reg, age === undefined ? undefined : age < 1 ? 'new this year' : age === 1 ? 'a year old' : `${age} years old`].filter(Boolean).join(' · ') || undefined
+	const plane = [name, [route, whoLine].some((l) => reg && l?.includes(reg)) ? undefined : reg, age === undefined ? undefined : age < 1 ? 'new this year' : age === 1 ? 'a year old' : `${age} years old`].filter(Boolean).join(' · ') || undefined
 	// Two numbers at most: in the air speed and height, moving on the ground speed alone, standing none.
 	// (Passing over, its height is in the sentence already.)
 	const waiting = ['holding', 'lined up'].includes(phase)
@@ -172,11 +253,11 @@ export function flightCard(it, k) {
 		!atRest && flying && ['Height', `${thousands(Math.round(it.z / 0.3048 / 50) * 50)} ft above the field`],
 		!atRest && !(flying && kt === 0) && ['Speed', `${kt} kt${lastReported ? ', last reported' : ''}`],
 	].filter(Boolean)
-	return { stripe: livery(ac.callsign, number?.slice(0, 2)).tail, who, route, doing, arrived, plane, numbers, journey, title: number ?? who, details, data: dataLine(it, ac, seen, role, quiet, k) }
+	return { stripe: livery(ac.callsign, number?.slice(0, 2)).tail, who: whoLine, route, sub, doing, arrived, plane, numbers, journey, title: number ?? who, details, data: dataLine(it, ac, seen, role, quiet, k) }
 }
 
 /** The face's lines in order, for the page and the test. */
-export const faceLines = (c) => [c.who, c.route, c.doing, c.arrived, c.plane, c.numbers, c.journey].filter(Boolean)
+export const faceLines = (c) => [c.who, c.route, c.sub, c.doing, c.arrived, c.plane, c.numbers, c.journey].filter(Boolean)
 
 /**
  * The one sentence under Details about what we saw of it (docs/CARDS.md §4.2, docs/ROUTES.md §3.2): when it was last
@@ -211,7 +292,7 @@ export function delayPhrase(s) {
 	return n <= 1 ? 'about a minute' : `about ${['two', 'three', 'four', 'five', 'six'][n - 2] ?? n} minutes`
 }
 
-export const welcome = (delayS) => `A small live model of Bengaluru airport. The aircraft are real, shown ${delayPhrase(delayS)} after they happen. Click one to follow it.`
+export const welcome = (delayS) => `A small live model of Bengaluru airport. The aircraft are real, shown ${delayPhrase(delayS)} after they happen. Click one to see where it’s going.`
 
 /**
  * The panel's live line: the runways in use and how many aircraft move and stand. `runways` is the server's
@@ -249,3 +330,35 @@ export function troubleLine(feeds) {
 	const until = /(\d\d:\d\d)/.exec(pos.find((f) => f.spent)?.error ?? '')?.[1]
 	return until ? `Positions are paused until ${until}.` : 'Positions are not coming in just now; trying again.'
 }
+
+/**
+ * What the other things drawn are and what they do (docs/CARDS.md §4.4): a click on one opens a card of these two
+ * lines. By the kind public/models.js things() gives it (thingKind).
+ */
+export const THINGS = {
+	gpu: ['Ground power unit', 'Powers the aircraft while its engines are off.'],
+	belt: ['Belt loader', 'Lifts bags into the hold.'],
+	tractor: ['Baggage tractor', 'Tows carts of bags between the terminal and the aircraft.'],
+	fuel: ['Fuel dispenser', 'Pumps fuel from pipes under the apron into the wings.'],
+	catering: ['Catering truck', 'Raises its box to a door to load meals and drinks.'],
+	stairs: ['Passenger stairs', 'Steps up to the door where there is no jet bridge.'],
+	apronbus: ['Apron bus', 'Carries passengers between the terminal and aircraft parked away from it.'],
+	pushtug: ['Pushback tug', 'Pushes the aircraft backwards off its stand.'],
+	marshaller: ['Marshaller', 'Guides the aircraft onto its stand with hand signals.'],
+	walker: ['Wing walker', 'Watches the wing tips while the aircraft is pushed back.'],
+	ops: ['Operations car', 'Drives round the apron and taxiways checking that all is clear.'],
+	car: ['Car', 'On the roads to and from the terminals.'],
+	cab: ['Taxi', 'Brings passengers to the terminals and takes them home.'],
+	coach: ['Bus', 'Carries passengers and staff between the city and the airport.'],
+	bridge: ['Jet bridge', 'A covered walkway that reaches from the terminal to the aircraft door.'],
+	tower: ['Control tower', 'Air traffic controllers here clear each aircraft to taxi, take off and land.'],
+	firestation: ['Fire station', 'Rescue and fire crews, ready for every take-off and landing.'],
+	firetender: ['Fire tender', 'Races to any part of the runways in an emergency.'],
+	statue: ['Statue of Prosperity', 'Kempegowda, who founded Bengaluru, in bronze, 33 m tall.'],
+}
+/** Kinds drawn under another name: the turnaround's (public/aircraft3d.js SERVICE) and the traffic's (public/traffic.js). */
+const SAME = { turnaround: { tug: 'tractor', belt2: 'belt', bus: 'apronbus' }, traffic: { bus: 'coach' } }
+/** The THINGS entry for a kind drawn as `from` ('turnaround', 'traffic' or neither). */
+export const thingKind = (kind, from) => SAME[from]?.[kind] ?? kind
+/** The two lines of a thing's card, { name, does }, or undefined for a kind with no entry. */
+export const thingCard = (kind) => THINGS[kind] && { name: THINGS[kind][0], does: THINGS[kind][1] }
