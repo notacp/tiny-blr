@@ -1041,7 +1041,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		// Only what is within reach of where it can get to before it stops (m).
 		const far = look + here.a + here.b + CREW_SHORT_M
 		const close = (r) => Math.hypot(r.o[0] - here.o[0], r.o[1] - here.o[1]) < far + r.a + r.b
-		others = others.filter((o) => close(o.rect ?? o) && (!o.next || o.key > me || !overlap([here], [o.next], -CREW_GAP_M))).map((o) => o.rect ?? o)
+		others = others.filter((o) => close(o.rect ?? o) && (!o.next || o.key < me || !overlap([here], [o.next], -CREW_GAP_M))).map((o) => o.rect ?? o)
 		const near = waysNow.filter((w) => w.id !== own && w.box[0] < here.o[0] + far && w.box[2] > here.o[0] - far && w.box[1] < here.o[1] + far && w.box[3] > here.o[1] - far).map((w) => ({ rects: w.rects.filter(close) })).filter((w) => w.rects.length)
 		let room = Infinity
 		let clear = false
@@ -1578,7 +1578,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						if (drives.size > 600) drives.clear()
 						// Its way off again: the same about the stand, backwards, then the road the other way, on the other side of it.
 						// From under the wing it drives on forward out from under it instead, away from a pushback.
-						const back = serviceWay([stood.x, stood.y], c, true)
+						// (Where that side passes a jet bridge's foot, as at stand 14, by the way it came, backwards.)
+						const near = (line) => line?.some((q, i) => i && bridgeFeet.some((r) => {
+							const p = line[i - 1]
+							const d = [q[0] - p[0], q[1] - p[1]]
+							const k = Math.max(0, Math.min(1, ((r.o[0] - p[0]) * d[0] + (r.o[1] - p[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1)))
+							return Math.hypot(p[0] + d[0] * k - r.o[0], p[1] + d[1] * k - r.o[1]) < r.a + r.b + reach
+						}))
+						let back = serviceWay([stood.x, stood.y], c, true)
+						if (way && near(back) && !near(way)) back = way.slice().reverse()
 						const ahead = wing[1] + reach + 2
 						const about = under ? [[spot[0], spot[1]], [ahead, spot[1]], [ahead, side * lane], ...stand.slice().reverse().slice(3)] : stand.slice().reverse()
 						const off = [...about, ...(back ? back.map((q) => [(q[0] - stood.x) * f[0] + (q[1] - stood.y) * f[1], (q[0] - stood.x) * f[1] - (q[1] - stood.y) * f[0]]) : [pts[0]])]
@@ -1594,6 +1602,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						leave.stand = at(round) - leave.run
 						drives.set(key, (drive = { ...pace([...pts, ...stand], { cruise: SERVICE_MS }), run, preX: pre[0], leave }))
 					}
+					// Not yet out while where it would come out is taken: it comes out once that has moved on.
+					if (due < 1 && !leaving.has(it.id)) {
+						const g = facing(drive, 0, SERVICE_AHEAD_M)
+						const start = crewRect(kind.crewBox[c], stood, ...along(drive, 0), Math.atan2(-g[1], g[0]))
+						if (crewLast.some((o) => !(o.own === it.id && o.c === c) && overlap([start], [o.rect], -CREW_GAP_M))) {
+							holds.set(id, { ...hold, lag: (hold?.lag ?? 0) + dtB, rate: 0 })
+							return
+						}
+					}
 					// The bus, its stay over, drives off (and is gone at the far end of its way).
 					const stay = SERVICE_STAY_S[name] === undefined || due < drive.total ? -1 : due - drive.total - SERVICE_STAY_S[name]
 					if (stay >= drive.leave.total && !leaving.get(it.id)?.order.has(c)) return
@@ -1606,13 +1623,17 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// it is. With warning enough, the last is gone PUSH_CLEAR_S before the pushback; with less (only the line, a
 				// few seconds ahead, tells of most pushbacks) they go at once. One first drawn already on its way out is drawn
 				// as far along as it would be.
-				const out = crew.filter((v) => v.due >= v.drive.total).sort((p, q) => (p.drive.leave.back ? p.drive.preX : Infinity) - (q.drive.leave.back ? q.drive.preX : Infinity))
+				// (Behind the wing, the nearest to it first: a pushback brings the wing back over them, that one first.)
+				const rear = -0.3 * kind.s.L - Math.max(1.5, 0.1 * kind.s.L)
+				const turnOf = (v) => (!v.drive.leave.back ? Infinity : v.drive.preX < rear ? v.drive.preX - rear - 1e6 : v.drive.preX)
+				const out = crew.filter((v) => v.due >= v.drive.total).sort((p, q) => turnOf(q) < -1e5 && turnOf(p) < -1e5 ? turnOf(q) - turnOf(p) : turnOf(p) - turnOf(q))
 				const backed = Math.max(0, ...out.map((v) => (v.stay > 0 ? 0 : v.drive.leave.run)))
 				// Each sets off when the one before it has reached the road (`turn`, s after the leaving began).
+				// (The first goes on as soon as it has backed out: it is the one a pushback comes at.)
 				let then = backed
-				const turns = out.map((v) => {
-					const t = then
-					if (v.stay <= 0) then += v.drive.leave.stand + LEAVE_GAP_S
+				const turns = out.map((v, k) => {
+					const t = k ? then : v.drive.leave.run
+					if (v.stay <= 0) then = Math.max(then, t) + v.drive.leave.stand + LEAVE_GAP_S
 					return t
 				})
 				const needs = Math.max(0, ...out.map((v, k) => turns[k] + v.drive.leave.total - v.drive.leave.run)) + PUSH_CLEAR_S
@@ -1687,7 +1708,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					const path = off > 0 ? [drive.leave, reached(drive.leave, off) + 6] : [drive, back !== undefined ? reached(drive, drive.total - back) - 6 : reached(drive, Math.max(0, due)) + 6]
 					const g = facing(path[0], path[1], SERVICE_AHEAD_M)
 					const next = crewRect(kind.crewBox[c], stood, ...along(path[0], path[1]), Math.atan2(-g[1], g[0]))
-					crewNow.push({ own: it.id, key: `${it.id} ${c}`, rect, next, coming: off <= 0 && back === undefined && due < drive.total, standing: off <= 0 && back === undefined && due >= drive.total })
+					crewNow.push({ own: it.id, c, key: `${it.id} ${c}`, rect, next, coming: off <= 0 && back === undefined && due < drive.total, standing: off <= 0 && back === undefined && due >= drive.total })
 					if (probe) lay(kind.crewBox[c], ...onAircraft(stood, x, z), stood.hdg - yaw / D, { cls: 'crew', kind: name, id: `${it.id} ${name}`, own: it.id, spot: off <= 0 && back === undefined && due >= drive.total })
 				}
 				// On its way in, each waits short of any other aircraft's way, as road traffic does (traffic.js giveWay), behind

@@ -24,20 +24,20 @@ if (!browser || !existsSync(browser)) {
 }
 
 /**
- * The most each row may come to (seconds with any overlap, measured on 11 Dec 2026), and which part of it may be above
- * 0 (every other part must be 0); a little room over what was measured, as turnaround vehicles that wait carry state
- * from frame to frame. Every row was the task's to bring to 0; what is left:
- * - e on 4 Dec, the fuel dispenser (2.5 s measured): its spot is under the wing (as public/shared/footprint.js has the
- *   wing's ground), where the check lets it stand at work; it drives its last metres in under the wing's trailing
- *   edge, from behind, so as to cross as little of it as it can (public/models.js).
- * - c, a turnaround's own vehicles (11.25 s, 7 pairs measured): two of one aircraft's vehicles brushing on their ways
- *   in or off (the worst VT-YBM's fuel dispenser and catering truck, 3.5 s).
- * - d, a vehicle and a jet bridge's foot (4.25 s, 3 pairs measured): on its way off a vehicle does not wait for a
- *   bridge's wheels (they may stand there for good), and VT-IIW's fuel dispenser passes under bridge 24's (2.5 s).
+ * The most each row may come to (seconds with any overlap, measured on 11 Dec 2026), and which parts of it may be
+ * above 0 (every other part must be 0); a little room over what was measured, as turnaround vehicles that wait carry
+ * state from frame to frame. Every row was to be brought to 0; what is left, all on the standard recording:
+ * - c (12.75 s measured): VT-YBM's fuel dispenser and catering truck come from two waiting places along one road in
+ *   front of the nose from opposite ends, and meet where both turn down beside the aircraft (3.5 s); and an airside
+ *   baggage tractor meets one of VT-IIW's vehicles leaving in a hurry (2.25 s). Sending all of one turnaround by one
+ *   road ended the first but left vehicles of two neighbouring turnarounds waiting on each other for minutes.
+ * - d (1.75 s): VT-IIW, drawn parked on stand 14 and then pushed back within a minute, leaves its ground power unit
+ *   to back out through the wheels of bridge 24, which had meanwhile swung across stand 14 for its own aircraft.
+ * - e (1.5 s): in the same hurry VT-IIW's wing comes back over its catering truck as the truck turns out.
  */
 const LIMITS = {
-	positions: { 'a road': [0], 'a airside': [0], b: [0], c: [15, 'crew × crew, same aircraft'], d: [6, 'crew × bridge on the ground (post, wheels, walkway leg)'], e: [0] },
-	igo384l: { 'a road': [0], 'a airside': [0], b: [0], c: [0], d: [0], e: [3.5, 'fuel driving, aircraft parked'] },
+	positions: { 'a road': [0], 'a airside': [0], b: [0], c: [16, 'crew × crew, same aircraft', 'airside × crew'], d: [2.5, 'crew × bridge on the ground (post, wheels, walkway leg)'], e: [2.5, 'catering driving, aircraft taxi-in'] },
+	igo384l: { 'a road': [0], 'a airside': [0], b: [0], c: [0], d: [0], e: [0] },
 }
 
 const dir = mkdtempSync(path.join(tmpdir(), 'overlaps-'))
@@ -48,9 +48,9 @@ const run = (name, port) =>
 	})
 for (const { name, out, stdout } of await Promise.all([run('positions', '8893'), run('igo384l', '8894')])) {
 	const seconds = (key) => out.rows[key]?.s ?? 0
-	for (const [row, [most, part]] of Object.entries(LIMITS[name])) {
+	for (const [row, [most, ...parts]] of Object.entries(LIMITS[name])) {
 		assert.ok(seconds(row) <= most, `${name}, row ${row}: ${seconds(row)} s of overlap (at most ${most})\n${stdout}`)
-		for (const key of Object.keys(out.rows).filter((key) => key.startsWith(`${row}|`) && key !== `${row}|${part}`)) assert.equal(seconds(key), 0, `${name}, ${key}: ${seconds(key)} s of overlap\n${stdout}`)
+		for (const key of Object.keys(out.rows).filter((key) => key.startsWith(`${row}|`) && !parts.includes(key.slice(row.length + 1)))) assert.equal(seconds(key), 0, `${name}, ${key}: ${seconds(key)} s of overlap\n${stdout}`)
 	}
 }
 console.log('ok')

@@ -1586,7 +1586,7 @@ export const SERVICE = ['gpu', 'belt', 'tug', 'fuel', 'catering', 'belt2', 'stai
  * The vehicles that crowd round an aircraft on its stand (tools/models; docs/MODELS.md §3), each its own geometry
  * about the spot where it works, in the frame of the nose wheel (model axes: x forward, z right): a ground power unit
  * at the nose, a belt loader up to the forward hold, a baggage tractor with three carts (container dollies on a
- * widebody), a fuel dispenser under the right wing, a catering truck at a rear door, and on a widebody a second
+ * widebody), a fuel dispenser behind the right wing, a catering truck at a rear door, and on a widebody a second
  * loader at the rear hold; and, for a stand with no bridge, stairs at the front left door and an apron bus beside
  * them. Returns { [name]: { g, at: [x, z, the way it faces at work (radians, turned to the left
  * from the aircraft's own heading; none: as the aircraft)], beacon } }. A vehicle with a piece that moves once it has
@@ -1625,7 +1625,19 @@ export function buildService(shape) {
 		const x = Math.max(L / 2 - (wide ? 0.16 : 0.36) * L - 4, clear)
 		out.tug = { g, at: spot(x, right(13)), beacon: beaconOf('baggage_tractor').add(new THREE.Vector3(5.3, 0, 0)) }
 	}
-	out.fuel = { g: fromPack('fuel_dispenser'), at: spot(0.05 * L - 0.5, -(S * 0.2 + 3)), beacon: beaconOf('fuel_dispenser') }
+	{
+		// The fuel dispenser stands just behind the wing's ground (public/shared/footprint.js: 0.3 L behind the nose wheel,
+		// 0.1 L either side of that), square to the fuselage as a loader does, its hose up to the wing: a spot under it
+		// could be come to only through the wing, and one behind it, alongside, only by the way to the rear door.
+		const g = fromPack('fuel_dispenser')
+		g.computeBoundingBox()
+		const half = g.boundingBox.max.z
+		const x = noseX - 0.3 * L - Math.max(1.5, 0.1 * L) - half - 1.5
+		// (Further out than the catering truck where the two would stand side by side, as on a short aircraft: the truck
+		// stands square to the fuselage at its rear door, its middle 4.8 m out, its body 4.4 m either side of that.)
+		const beside = x - half < -L / 2 + 0.17 * L + 1.2 + 1.5
+		out.fuel = { g, at: [...spot(x, -Math.max(S * 0.2 + 3, beside ? R + 4.8 + 4.4 + g.boundingBox.max.x + 1.5 : 0)), Math.PI / 2], beacon: beaconOf('fuel_dispenser') }
+	}
 	{
 		// The catering truck noses up to a rear door on the right. Its body goes up until its floor is at the door's
 		// sill (a little under the fuselage's middle), then runs forward over the cab to the door.
