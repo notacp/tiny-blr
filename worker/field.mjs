@@ -270,7 +270,7 @@ export class Field extends DurableObject {
 		const next = [...w.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && feeds.routeDue(this.routes[c], now))
 		if (next) {
 			await this.job('routes', async () => {
-				this.routes[next] = (await feeds.route(next)) ?? { none: true, at: now }
+				this.routes[next] = (await feeds.route(next, undefined, false)) ?? { none: true, at: now } // (adsbdb never here: NOTICE)
 				w.routes.set(next, known(this.routes[next]))
 				await this.ctx.storage.put('routes', this.routes)
 			})

@@ -11,8 +11,9 @@ Both gaps are honest, and both read like a fault.
 
 **No destination.** VRS standing data has IGO508 as Delhi to Bhubaneswar (`VIDP-VEBS`). `route()` in
 `src/feeds.mjs` drops any route that does not touch BLR, rightly, and keeps `null` for good. A second free
-database, adsbdb, has a route for the same callsign that touches Bengaluru, which fits what the aircraft did
-(off 09L, then a turn to the north-east).
+database, adsbdb, had a route for the same callsign that touches Bengaluru and fits what the aircraft did (off
+09L, then a turn to the north-east). (adsbdb's answers are not reproduced here: its route data may not be republished
+without its owner's permission; see NOTICE.)
 
 **No "off stand" time.** Nobody was listening. `data/positions.ndjson` has no poll between 16:59:39 and 17:45:44
 IST: no page was open, so after `IDLE_MS` (45 s) the server stopped asking, as it is meant to (it spares adsb.lol's
@@ -29,21 +30,11 @@ India Express, 14 Air India, the rest in ones to fives.
 
 Ten of those 183 were asked of adsbdb on 3 Dec 2026:
 
-| Callsign | adsbdb | Touches BLR |
-|---|---|---|
-| IGO508 | (not reproduced) | yes |
-| IGO87MR | (not reproduced) | yes |
-| IGO7273 | (not reproduced) | yes |
-| IGO2464 | (not reproduced) | yes |
-| IGO231 | (not reproduced) | no |
-| AXB1304 | (not reproduced) | no |
-| AKJ1815 | (not reproduced) | no |
-| AIC2DK | (not reproduced) | no |
-| IGO7237 | (not reproduced) | no |
-| IGO9136 | (not reproduced) | no |
+(The ten answers are not reproduced here: adsbdb's route data may not be republished without its owner's permission.
+Four of the ten touched Bengaluru.)
 
 Four in ten recovered; the other six are stale there too. Two callsigns VRS does have (IGO5089 BLR-BOM, RNA226
-BLR-KTM) came back the same from adsbdb. Ten is a small sample: §3.1 asks for the real count.
+BLR-KTM, as VRS has them) came back the same from adsbdb. Ten is a small sample: §3.1 asks for the real count.
 
 ## 3. What to change
 
@@ -107,7 +98,7 @@ In `renderCard()` (`public/app.js`):
 
 ## 5. Checks
 
-- `test/sim.mjs`: `route()` with canned answers for IGO508 from both sources gives a route from adsbdb;
+- `test/sim.mjs`: `route()` with made-up answers from both sources gives a route from adsbdb only when it is switched on;
   a departure with a route ending at BLR shows none; a `null` older than 7 days is asked again.
 - `npm test` prints `ok`. The poll stays within `docs/SMOOTHNESS.md` §6's size.
 - Screenshots of the card in `docs/reference/`: a departure with a route, one without, one first heard on the
@@ -169,3 +160,11 @@ Not done or different:
 allowing its data to be republished without its compiler's leave (the note is in `src/config.mjs`; that reading
 was not checked again today). It is back by this brief, for local use, marked `src: 'adsbdb'` so that its routes
 can be told apart or dropped. Settle it before the page is published, with the GPL question of `docs/DATA.md` §6.
+
+## 7. adsbdb off by default (11 Dec 2026)
+
+adsbdb is now asked only when `ADSBDB=on` is in this machine's `.env` (`src/config.mjs` `ADSBDB`; `feeds.route`'s
+`second`), never on the Worker (`worker/field.mjs` passes `false`). None of its data is in this repository:
+`tools/fixtures/routes.json` keeps a route whole only where VRS standing data (CC0) gives the same, and otherwise only
+which end is Bengaluru (what the recording itself shows); the card treats a route with an end it cannot name as no
+route. `test/sim.mjs` uses made-up answers. Older commits still hold the earlier fixture; that history is not rewritten.

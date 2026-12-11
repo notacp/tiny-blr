@@ -54,10 +54,10 @@ export const SOURCES = {
 	 */
 	route: (callsign) => `https://vrs-standing-data.adsb.lol/routes/${callsign.slice(0, 2)}/${callsign}.json`,
 	/**
-	 * A second word on where a callsign flies, asked only when VRS has nothing usable: adsbdb (no key; it blocks a
-	 * caller for 60 s after 512 requests in a minute). Its terms were read on 30 Nov 2026 as not allowing its data to
-	 * be republished without its compiler's leave: local use only until that is settled (docs/ROUTES.md §6). What
-	 * comes from it is marked `src: 'adsbdb'`.
+	 * A second word on where a callsign flies, asked only when VRS has nothing usable and ADSBDB is on: adsbdb (no
+	 * key; it blocks a caller for 60 s after 512 requests in a minute). Its route data may not be republished without
+	 * its owner's permission, so it is off by default, never on the Worker, and none of it is kept in this repository
+	 * (NOTICE; docs/ROUTES.md §6). What comes from it is marked `src: 'adsbdb'`.
 	 */
 	route2: (callsign) => `https://api.adsbdb.com/v0/callsign/${callsign}`,
 	/** The aircraft whose transponder addresses start with a three-digit prefix: VRS standing data (CC0) on GitHub. */
@@ -84,6 +84,8 @@ export const LEFT_OUT_MS = 3600_000
  * Which position sources are asked: a setting (FEEDS, names comma-separated), adsb.lol and adsb.fi on the Mac. The
  * Worker has its own (worker/wrangler.toml: adsb.lol and FlyItalyADSB, as adsb.fi does not answer Cloudflare).
  */
+/** adsbdb as a second source of routes (SOURCES.route2): `ADSBDB=on` in .env for this machine only; off by default. */
+export const ADSBDB = env('ADSBDB') === 'on'
 export const FEEDS = (env('FEEDS') ?? 'adsbLol,adsbFi').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
 /** The keys, by source, as the Mac has them (.env or the environment). */
 export const FEED_KEYS = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env(k.name)]))

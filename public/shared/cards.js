@@ -164,7 +164,8 @@ export function flightCard(it, k) {
 	const p = it.parked
 	const ac = p ? { ...it.ac, ...k.known } : it.ac
 	const f = ac.flight
-	const rt = ac.route
+	// A route is known only with both ends named (a recording may keep only which end is Bengaluru: tools/fixtures).
+	const rt = ac.route?.from?.code && ac.route.to?.code ? ac.route : undefined
 	const seen = (p ? p.obs : ac.seen) ?? {}
 	// Which way it is going: its phase says so where it can (the server's role for one first heard on the ground can lag
 	// behind), else the role.

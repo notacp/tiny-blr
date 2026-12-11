@@ -1,5 +1,5 @@
 // The upstream sources, each fetched and reduced to what the model needs. Nothing here keeps state.
-import { SOURCES, UA, KEYS, FLOOR_MS, LEFT_OUT_MS, ADSB_LOL_REST_MS } from './config.mjs'
+import { SOURCES, UA, KEYS, FLOOR_MS, LEFT_OUT_MS, ADSB_LOL_REST_MS, ADSBDB } from './config.mjs'
 import { toXY, FT, KT, ELEV_M } from '../public/shared/geo.js'
 import { AIRLINES } from '../public/shared/types.js'
 
@@ -213,22 +213,24 @@ function leg(stops) {
 /**
  * Where a callsign flies: { flight, airline, from: { code, city }, to: { code, city }, src: 'vrs' | 'adsbdb' }, or
  * null when neither source knows a route that touches Bengaluru. VRS standing data is asked first, adsbdb only when
- * that gives nothing usable (docs/ROUTES.md §3.1). `ask(url)` fetches JSON (undefined for a 404); tests pass their own.
+ * that gives nothing usable and `second` is on (ADSBDB, off by default; docs/ROUTES.md §3.1). `ask(url)` fetches JSON
+ * (undefined for a 404); tests pass their own.
  */
-export async function route(callsign, ask = get) {
+export async function route(callsign, ask = get, second = ADSBDB) {
 	const r = await ask(SOURCES.route(callsign))
 	const first = r?._airports?.length ? leg(r._airports) : undefined
 	if (first) {
 		const airline = AIRLINES[r.airline_code]
 		return { flight: airline ? airline.iata + r.number : r.callsign, airline: airline?.name, ...first, src: 'vrs' }
 	}
+	if (!second) return null
 	const f = (await ask(SOURCES.route2(callsign)))?.response?.flightroute
 	if (!f?.origin || !f.destination) return null
 	const stop = (a) => ({ iata: a.iata_code, location: a.municipality, name: a.name, countryiso2: a.country_iso_name })
-	const second = leg([f.origin, f.midpoint, f.destination].filter(Boolean).map(stop))
+	const other = leg([f.origin, f.midpoint, f.destination].filter(Boolean).map(stop))
 	// (adsbdb lists some airports with no IATA code: a route with an end that cannot be named is no route.)
-	if (!second?.from?.code || !second.to?.code) return null
-	return { flight: f.callsign_iata ?? f.callsign ?? callsign, airline: AIRLINES[f.airline?.icao]?.name ?? f.airline?.name, ...second, src: 'adsbdb' }
+	if (!other?.from?.code || !other.to?.code) return null
+	return { flight: f.callsign_iata ?? f.callsign ?? callsign, airline: AIRLINES[f.airline?.icao]?.name ?? f.airline?.name, ...other, src: 'adsbdb' }
 }
 
 /** A callsign with no route is asked about again after this long (ms): the databases are corrected by their users. */

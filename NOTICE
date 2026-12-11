@@ -39,14 +39,15 @@ Map and ground data
   the ESA WorldCover consortium, under CC BY 4.0 (public/ground/worldcover.png).
 - Canopy height: Meta and World Resources Institute, High Resolution Canopy Height Maps, under CC BY 4.0
   (public/ground/trees.json).
-- Stand rules (authored/vobl-stands.json): facts taken from the Airports Authority of India's eAIP for VOBL, which is
-  AAI's copyright. They are used as facts about the airport; AAI has not been asked. [OWNER: whether to ask AAI]
+- Stand restrictions (authored/vobl-stands.json) are facts taken from the India eAIP, published by the Airports
+  Authority of India, AIRAC 2026-11. The eAIP is the copyright of AAI. No text or chart from it is reproduced here.
+  They will be removed on AAI's request.
 
 Flight data, asked for while the page runs (none of it is kept in this repository except the recordings below)
 
 - Routes and aircraft: Virtual Radar Server standing data, CC0 (https://github.com/vradarserver/standing-data).
-- Routes, second source: adsbdb (https://www.adsbdb.com). Its terms were read on 30 Nov 2026 as not allowing its
-  data to be republished without its compiler's leave; see docs/ROUTES.md. [OWNER: settle before publishing]
+- adsbdb (adsbdb.com): a second source of flight routes, off by default. Its route data may not be republished
+  without its owner's permission; it is not used on the public page and none of its data is in this repository.
 - Weather: Open-Meteo (https://open-meteo.com), CC BY 4.0.
 - Recorded positions in tools/fixtures/*.ndjson, used by the tests: from adsb.lol, whose data is under the Open
   Database Licence 1.0.

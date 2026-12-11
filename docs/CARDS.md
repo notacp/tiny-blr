@@ -240,8 +240,8 @@ nothing open, 3.3 with a vehicle's card open, 3.5 after moving the mouse over th
   `tools/harness/serve.mjs` now names the aircraft from `data/aircraft.json` when it is there, as the server does.
 
 **Pictures** (`docs/reference/`, each at 1400×900 as `cards-desktop-*` and 390×844 as `cards-phone-*`):
-`panel` (closed; on the phone also `panel-open`), `panel-flights`, `panel-data`, `panel-credits`; `taxi-out` (VT-YBG,
-Akasa Air to New Delhi), `holding` (VT-NTB, IX 2464 to Ranchi, alone: "Waiting to enter 09L"), `holding-queue`
+`panel` (closed; on the phone also `panel-open`), `panel-flights`, `panel-data`, `panel-credits`; `taxi-out` (removed 11 Dec: its
+route came from adsbdb; to be retaken with the routes now in tools/fixtures), `holding` (VT-NTB, IX 2464 to Ranchi, alone: "Waiting to enter 09L"), `holding-queue`
 (VT-IIH, second in line behind the jet), `climb` (VT-IBW, IndiGo to Chennai), `details` (VT-NTB with Details open),
 `final` (VT-BXS, Hyderabad to Bengaluru), `at-stand` (VT-IOX, parked after arriving from Calicut as 6E 153, its
 turnaround at work), `no-route` (VT-IFZ, IGO461V), `private-jet` (T7-VIR, a Gulfstream G280), `parked` (VT-IFZ on

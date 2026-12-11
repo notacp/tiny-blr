@@ -396,23 +396,27 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	}
 	assert.equal(map.graph.edges[0][3], map.graph.refs.indexOf('Z'), 'the graph\'s edge takes the new taxiway name')
 }
-// Routes (docs/ROUTES.md): IGO508 as the two sources had it on 3 Dec 2026. VRS's does not touch Bengaluru, so adsbdb
-// is asked and gives a route that touches Bengaluru; a route that VRS has is not asked of adsbdb; one neither has is null.
+// Routes (docs/ROUTES.md): made-up answers (no route from adsbdb is kept in this repository). VRS's does not touch
+// Bengaluru, so adsbdb, when switched on, is asked and gives Bengaluru to Testpur; off (the default), it is not asked;
+// a route that VRS has is not asked of adsbdb; one neither has is null.
 {
-	const vrs = { callsign: 'IGO508', number: '508', airline_code: 'IGO', _airports: [{ iata: 'DEL', location: 'New Delhi', countryiso2: 'IN' }, { iata: 'BBI', location: 'Bhubaneswar', countryiso2: 'IN' }] }
+	const vrs = { callsign: 'TST508', number: '508', airline_code: 'IGO', _airports: [{ iata: 'DEL', location: 'New Delhi', countryiso2: 'IN' }, { iata: 'BBI', location: 'Bhubaneswar', countryiso2: 'IN' }] }
 	const port = (iata, city) => ({ iata_code: iata, municipality: city, name: city, country_iso_name: 'IN' })
-	const adsbdb = { response: { flightroute: { callsign: 'IGO508', callsign_iata: '6E508', airline: { name: 'IndiGo', icao: 'IGO', iata: '6E' }, origin: port('BLR', 'Bangalore'), destination: port('ZZT', 'Testpur') } } }
+	const adsbdb = { response: { flightroute: { callsign: 'TST508', callsign_iata: '6E508', airline: { name: 'IndiGo', icao: 'IGO', iata: '6E' }, origin: port('BLR', 'Bangalore'), destination: port('ZZT', 'Testpur') } } }
 	const asked = []
 	const ask = (answers) => async (url) => {
 		asked.push(url)
 		return answers[url.includes('adsbdb') ? 1 : 0]
 	}
-	const r = await route('IGO508', ask([vrs, adsbdb]))
+	const r = await route('TST508', ask([vrs, adsbdb]), true)
 	assert.deepEqual([r.from.code, r.to.code, r.to.city, r.flight, r.src], ['BLR', 'ZZT', 'Testpur', '6E508', 'adsbdb'])
 	asked.length = 0
-	const here = await route('IGO1', ask([{ ...vrs, _airports: [{ iata: 'BLR', countryiso2: 'IN' }, { iata: 'BOM', countryiso2: 'IN' }] }, adsbdb]))
+	assert.equal(await route('TST508', ask([vrs, adsbdb])), null, 'adsbdb is off by default')
+	assert.equal(asked.some((u) => u.includes('adsbdb')), false, 'adsbdb not asked while off')
+	asked.length = 0
+	const here = await route('IGO1', ask([{ ...vrs, _airports: [{ iata: 'BLR', countryiso2: 'IN' }, { iata: 'BOM', countryiso2: 'IN' }] }, adsbdb]), true)
 	assert.deepEqual([here.to.code, here.src, asked.length], ['BOM', 'vrs', 1], 'adsbdb is asked only when VRS has nothing usable')
-	assert.equal(await route('IGO2', ask([vrs, undefined])), null, 'unknown to both is null')
+	assert.equal(await route('IGO2', ask([vrs, undefined]), true), null, 'unknown to both is null')
 	// A departure whose route ends at Bengaluru is shown none, and its callsign is noted to be looked up again.
 	const w = new World(airport)
 	w.routes.set('IGO9', { from: { code: 'GOX' }, to: { code: 'BLR' }, src: 'vrs' })
