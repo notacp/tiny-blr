@@ -198,8 +198,8 @@ report:
 | ground every 90 s, air every 10 s | 0 / 0 / 0 / many | **0 / 0 / 0 / 0** |
 | ground every 90 s, air whole | 0 / 0 / 0 / many | 37 / 0 / 0 / 0 |
 
-All pinned in `test/replay-figures.mjs`. The last case is held at no more than 37 frames: VT-IBK, at a delay of 145 s,
-drawn before most first reports of a recording that starts mid-stream. Not yet understood.
+All pinned in `test/replay-figures.mjs`. The last case was held at no more than 37 frames: VT-IBK; found and fixed in
+§6.3, now 0.
 
 **Run locally under `wrangler dev`** (hosted, with adsb.lol and adsb.fi as heard from the owner's machine): a delay of
 45 s, 21 aircraft, each with its last heard place, and the panel as above. The page asks for three files the deploy
@@ -207,4 +207,208 @@ does not ship (404); not yet looked at.
 
 **Not done in step 1:** the picture pair in `docs/reference/` (the same minute from full data and from 30 s data).
 
-**Not started:** steps 2 and 3.
+**Steps 2 and 3:** §6.4 and §6.5.
+
+### 6.3 VT-IBK rolling back (11 Dec 2026)
+
+**What happened.** With the ground thinned to every 90 s, VT-IBK has one ground report: on the runway at 2 m/s,
+34.5 s before the recording's first poll. Next it is heard flying, 1.1 km on.
+- **Too far behind to take off from.** The page draws 145 s behind, so at that poll the line is cut 119 s before the
+  first report. `goFrom` started a take-off there. It lifted off about 90 s before the truth did, and could not meet
+  it.
+- **An invented past.** The line was then started afresh as for an aircraft first seen flying: a past of 25 s at
+  flying speed, back along its track. That put it 1.6 km behind, beyond the runway's end, 8 m up. The page drew it
+  standing there, as it was drawing before that past began.
+- **The loop.** At the next polls it was "lined up" from there. It taxied away from the runway, round a loop, and
+  rolled back 37 frames on the turn (replay time 60 to 80 s).
+
+**The fix**, in `src/world.mjs`, for the hosted mode only:
+- **`splice`:** an aircraft first drawn flying that was heard on the ground in the 2 minutes before is drawn from that
+  ground report. It stands there until the report's time, then goes straight to where it was first heard flying: no
+  invented past.
+- **`goFrom`:** a take-off never starts before the aircraft was last heard on the ground.
+
+Now it stands where it was heard, starts its run at that report's time, and lifts off 1.5 s after it was first
+heard flying.
+
+**Figures** (`tools/replay.mjs --polls tools/fixtures/igo384l.ndjson`):
+- **Hosted, ground every 90 s:** frames rolling backwards 37 to 0. Ground yaw p99 8.5 to 1.3°/s, lateral p99 0.63 to
+  0.05 g. Air accel p99 23.5 to 24.
+- **The other hosted cases** move a little, as aircraft are drawn from their ground report, not from an invented
+  past. Air seconds rise (513 to 536 as recorded). Air accel p99 moves both ways (38 to 36.1 at 30 s; 79.7 to 82.6
+  with the ground at 90 s and the air at 10 s).
+- **Unchanged:** every case not hosted (`npm start`'s, and the alarms at 50, 100, 150 and 250 ms), and the default
+  `node tools/replay.mjs`.
+- **Pinned:** the case is now held at 0 / 0 / 0 / 0 in `test/replay-figures.mjs` with the others.
+
+### 6.4 §4 step 2: fewer requests, and adsb.lol's count made to last (11 Dec 2026, `wrangler dev` only)
+
+Nothing deployed. Built:
+- **`worker/field.mjs`, fuller alarms.**
+  - An alarm comes only when a source is due: adsb.lol at its pace below, FlyItalyADSB every 10 s.
+  - That alarm takes the poll in, then does pieces (`World.updateNext`) until 3 route searches made from scratch
+    have been spent. `src/graph.mjs` counts them (`g.stats.searches`): about 0.3 to 0.6 ms each in Node, and a
+    piece that makes none takes a hundredth of a millisecond. Only when the budget runs out does another alarm follow,
+    100 ms later.
+  - With every aircraft up to date, the same alarm fetches the weather and nowcast when due and makes up to 4
+    look-ups. The 30 s replans of standing aircraft come with each poll's take-in, as before.
+  - `/api/health` counts alarms, page fetches, polls and searches since the object woke.
+- **`worker/index.mjs`:** the `/api/live` answer is kept 2 s in the Worker's memory, so the object is asked at most
+  once in that time. Viewers who ask meanwhile share one answer.
+- **`public/app.js`:** the page fetches every 5 s when the answer says `hosted`, which the object adds.
+- **`src/pace.mjs`, adsb.lol's pace.** `lolGap(now, used, busy)` works out the gap afresh at every ask, from what is
+  left of the UTC day and of the count:
+  - Busy (anything moving on the ground or low nearby, `World.busy`): half the even gap, at least 30 s.
+  - Still: the even gap, at least 4 minutes.
+  - Spent: nothing until 00:00 UTC (05:30 IST).
+  - The even gap counts the evening peak, 12:00 to 17:30 UTC (17:30 to 23:00 IST), twice over, which keeps a reserve
+    for it all day. In `data/positions.ndjson` (30 Nov to 9 Dec), the most aircraft taxiing, landing or taking off in
+    an afternoon or evening hour were 25 and 28, both at 12 UTC. The morning (01 to 05 UTC) is as busy, but comes
+    first in the UTC day, when the count is full.
+  - As the count runs down the even gap grows, so it never runs out before the day ends.
+  - The object works out the gap after each poll is taken in, while what was heard is fresh enough to say whether
+    anything moves. Worked out before the poll, with every report a minute old, the field always looked still. The
+    gap counts from the last ask.
+  - The hosted delay follows the busy gap (`World.expectedGapMs`).
+  - Never when nobody watches: the alarms rest `IDLE_MS` after the last page fetch, as before.
+- **The key** goes to the fetch from the Worker's own settings (`env.ADSB_LOL_KEY`), not from `process.env`. One log
+  line a day says whether each key is there, never what it is. The count is written to storage at each ask.
+- **The panel's feed line** shows "adsb.lol 39/1000, every 42 s". Spent, it says "adsb.lol: today's allowance is used;
+  back at 05:30 IST", and the page keeps drawing what the other sources give.
+- **`npm start`** keeps its own pace (`ADSB_LOL_*`, about every 10 s while busy, as adsb.fi fills in), and its feed
+  line shows the count and gap too. Checked: it serves and polls as before.
+
+**A day watched round the clock**, by `lolGap` (busy 06:00 to 00:00 IST; `test/pace.mjs` runs the same day): 999
+asks.
+
+| UTC | IST | asks | mean gap |
+|---|---|---|---|
+| 00 to 03 | 05:30 to 08:30 | 170 | 64 s |
+| 03 to 06 | 08:30 to 11:30 | 178 | 61 s |
+| 06 to 09 | 11:30 to 14:30 | 156 | 69 s |
+| 09 to 12 | 14:30 to 17:30 | 135 | 80 s |
+| 12 to 15 | 17:30 to 20:30 | 205 | 52 s |
+| 15 to 18 | 20:30 to 23:30 | 114 | 95 s |
+| 18 to 21 | 23:30 to 02:30 | 23 | 7.9 min |
+| 21 to 24 | 02:30 to 05:30 | 18 | 9.4 min |
+
+So "about every 30 s while busy" holds only while most of the day's count is left. A day watched throughout gets
+50 to 95 s, as 1,000 asks over 18 busy hours allow.
+
+**Tests:** `test/pace.mjs`, in `npm test`:
+- spent until midnight UTC;
+- 30 s while busy with plenty left;
+- 4 minutes while still;
+- a longer gap the more is used;
+- a shorter gap entering the peak;
+- the simulated day uses no more than 1,000 asks, and averages under 75 s in the peak.
+
+**Measured under `wrangler dev`**, both runs at once, from 06:53 to 07:18 UTC (12:23 to 12:48 IST, busy: 15 to 29
+aircraft):
+- **Before:** the 4 Dec code, adsb.fi every 6 s and adsb.lol keyless, one piece per alarm, the page fetching every
+  2.5 s.
+- **After:** the new code, with adsb.lol and its key. FlyItalyADSB had no key there, so it was left out and the
+  panel said so.
+
+| per hour | before | after |
+|---|---|---|
+| alarms | 14,770 | 395 (89 polls, 300 to go on, a few idle) |
+| page fetches reaching the object | 1,434 | 726 (one viewer, every 5 s) |
+| **object requests** | **16,200** | **1,121** |
+| route searches per poll | | 12.7 |
+
+- **CPU per alarm** (`wrangler dev`, where the clock moves): the pieces of one alarm took 3 ms at the median, 13 at
+  p99 and 17 at worst, with 3 of 148 alarms over 10 ms. So a budget of 3 searches is as much as an alarm should
+  carry. Taking a poll in took 0 to 1 ms.
+- **Four viewers** for 2 minutes (one at 5 s, three more): about 100 page fetches reached the object 26 times.
+
+**A day watched round the clock, estimated:**
+- **adsb.lol alone.** Its count caps the polls at about 1,000 a day, and each brought about 4.4 alarms (1 + 3.4 to
+  go on; the same in a Node replay of `data/positions.ndjson` at 30 to 60 s, 4.35 to 4.64). That is about 4,400
+  alarms a day.
+  - **One viewer:** 17,280 page fetches + 4,400 alarms = about **21,700**. Just over the 20,000 aimed at, and 80% of it
+    is the page's fetches.
+  - **Before:** about 389,000.
+- **With FlyItalyADSB every 10 s:** 8,640 more polls, at about 3 alarms each in the Node replay. That is about 26,000
+  alarms more, about **48,000** a day for one viewer.
+- **More viewers.** The Worker's 2 s keeps the object below 43,200 page fetches a day however many watch from one
+  place, so the object stays under 100,000 (about 48,000 with adsb.lol alone, about 69,000 with FlyItalyADSB too).
+- **The real limit is the Worker's own 100,000 requests a day.** Every viewer's fetch is one, so 5 all-day viewers fit
+  (5 × 17,280 = 86,400). Static files are not counted.
+
+**Not built, for the owner to choose:**
+- **To come under 20,000 with one viewer:** keep the answer in the Worker until the object's next poll, at most 30 s.
+  That would need the answer's `now` stamped afresh, as the page sets its clock by it. It would come to about
+  2,900 page fetches and 4,400 alarms, about 7,300 a day. Or let the hosted page fetch every 10 s (8,640).
+- **FlyItalyADSB less often** (every 20 or 30 s) would cut its 26,000 to a half or a third.
+
+**Seen in the run:** the hosted delay stood at its 150 s ceiling ("about 3 minutes behind"). Some aircraft are missing
+from some adsb.lol answers, so the gaps seen between ground reports (their 90th percentile, §6.2) run well past the
+42 s asked. Not changed here.
+
+### 6.5 §4 step 3: FlyItalyADSB in the code, not deployed (11 Dec 2026)
+
+- **The settings (`src/config.mjs`).**
+  - The address `SOURCES.flyItaly`: radius 74 km for 40 nm.
+  - Each source's floor beside the addresses (`FLOOR_MS`): adsb.lol 0, as its count paces it; FlyItalyADSB 10 s;
+    adsb.fi 1 s.
+  - Its key's setting and header (`KEYS`: `FLYITALYADSB_KEY` in `X-Api-Key`, needed). adsb.lol's key is optional.
+- **Which sources are asked is a setting**, `FEEDS`:
+  - the Mac: `adsbLol,adsbFi` by default, or `FEEDS` in `.env`;
+  - the Worker: `adsbLol,flyItaly`, in `worker/wrangler.toml`. Its keys come from its secrets.
+- **`src/feeds.mjs`.**
+  - `adsb(name, key)` takes the key from the host, and returns FlyItalyADSB's `X-FIA-Used-Month` as the list's
+    `used`. It goes into the feed's status as `usedMonth`.
+  - `positions(...)`, used by both hosts, asks those due, each no sooner than its floor.
+  - A source that needs a key and has none is left out, marked `off` with "no key". One that answers 403 is left out
+    for an hour, marked `off` with "answered 403". A 429 rests the source, as adsb.lol's did.
+  - The panel shows each as "FlyItalyADSB off (no key)". A position source is shown only where it is asked.
+- **Its answer** was confirmed in §6.1. One answer was recorded on 11 Dec, 12:17 IST:
+  - 8 aircraft, none on the ground;
+  - its `x-fia-*` limit, plan, quota, used-month and picture-age headers, never the key;
+  - kept in `tools/fixtures/flyitaly.json`.
+- **`test/feeds.mjs`, in `npm test`, with no network:**
+  - the fixture read like adsb.lol's;
+  - the key in `X-Api-Key`, the radius 74;
+  - the month's count kept;
+  - no key, left out and said so;
+  - a 403, left out the next time;
+  - FlyItalyADSB not asked again before 10 s, and asked at 10 s while adsb.lol is held by its pace.
+- **Requests to FlyItalyADSB from this machine:** 1, to record the fixture.
+- **Not done:** asking FlyItalyADSB from Cloudflare. It needs the key as a Worker secret and the owner's yes.
+
+### 6.6 The owner's choices for the hosted pace (11 Dec 2026, `wrangler dev` only)
+
+**Chosen:** the Worker keeps the /api/live answer until the object's next poll, at most 30 s; FlyItalyADSB is asked
+every 20 s; the hosted page fetches every 15 s.
+
+**What changed:**
+- `worker/field.mjs`: the answer carries `kept: 30000` and an `X-Until` header (the next poll plus 1 s, at most 30 s
+  ahead, at least 2 s); FlyItalyADSB's pace is 20 s (`PACE_MS`), above its 10 s floor; an object counts as watched
+  for 60 s after it was last asked, since the Worker asks it at most every 30 s.
+- `worker/index.mjs`: the answer is kept until `X-Until`; each viewer's copy gets `now` stamped afresh (a second
+  `"now"` at the end of the JSON, which JSON.parse takes), since the page sets its clock by it.
+- `public/app.js`: the hosted page fetches every 15 s, and draws `kept` plus 15 s further behind.
+- `tools/replay.mjs`: `--page-every ms` and `--kept ms`, to replay the page as the Worker delivers it.
+
+**Why drawn further behind.** Answers up to 30 s old, fetched every 15 s, at the old delay: the lines ran out between
+answers (4 Dec stretch, hosted, ground every 30 s: frame speed steps 0 to 66, ground accel p99 1.22 to 14.55 m/s²,
+air accel p99 36 to 89; ground every 90 s: one frame rolling backwards). Drawn 45 s further behind, all hosted cases
+are 0 ahead, overlap, backwards and pivots, pinned in test/replay-figures.mjs:
+
+| hosted case, delivered late | speed steps | ground accel p99 | air accel p99 | delay drawn |
+|---|---|---|---|---|
+| as recorded | 0 | 0.62 | 7.6 | 95 s |
+| ground every 30 s | 0 | 0.62 | 6.0 | 106 s |
+| ground every 90 s | 18 | 0.45 | 60.6 | 188 s |
+
+The cost: the hosted page is drawn about 1.5 to 2 minutes behind (3 minutes when the ground is heard only every 90 s).
+
+**Measured** (12 minutes, 11 Dec, one headless viewer, adsb.lol and FlyItalyADSB with their keys from `worker/.dev.vars`):
+- 48 page fetches, 42 object fetches, 84 alarms, 54 polls (adsb.lol 19, about every 39 s; FlyItalyADSB about every
+  20 s). The panel: "Drawn about 2 minutes behind (135 s)".
+- **Per viewer-day:** 5,760 Worker requests (/api/live every 15 s). The Worker's 100,000 a day leaves room for about
+  **17 all-day viewers**.
+- **The object, per day:** about 10,100 alarms plus at most one fetch per poll, about 6,500 (the Worker's kept answer
+  lasts until the next poll, about every 13 s with both sources), whatever the number of viewers: about **16,600**,
+  under the 20,000 aimed at.

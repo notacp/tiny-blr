@@ -15,3 +15,5 @@ __pycache__/
 worker/build/
 worker/dist/
 .wrangler/
+# wrangler dev's local secrets (worker/.dev.vars)
+.dev.vars

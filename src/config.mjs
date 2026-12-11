@@ -34,10 +34,14 @@ export const CENTER = { lat: 13.1986, lon: 77.7066 }
  * minutes out, at no extra cost per request (adsb.lol heard 19 aircraft within 40 nm, 13 within 15, on 30 Nov 2026).
  */
 export const ADSB_RADIUS_NM = 40
+/** The same in kilometres, for a source asked in km (FlyItalyADSB). */
+export const ADSB_RADIUS_KM = 74
 
 export const SOURCES = {
 	adsbLol: `https://api.adsb.lol/v2/lat/${CENTER.lat}/lon/${CENTER.lon}/dist/${ADSB_RADIUS_NM}`,
 	adsbFi: `https://opendata.adsb.fi/api/v2/lat/${CENTER.lat}/lon/${CENTER.lon}/dist/${ADSB_RADIUS_NM}`,
+	/** FlyItalyADSB (key in X-Api-Key; radius in km): the same answer as adsb.lol's, aircraft in the air only at BLR. */
+	flyItaly: `https://api.flyitalyadsb.com/v2/lat/${CENTER.lat}/lon/${CENTER.lon}/dist/${ADSB_RADIUS_KM}`,
 	/**
 	 * The airport website's own flight feed, with gates and the airport's milestones. The gateway answers only its own
 	 * website ("Unknown Origin" to anyone else), so this is off unless the airport has agreed to let you use it.
@@ -66,6 +70,23 @@ export const SOURCES = {
 	osm: `https://api.openstreetmap.org/api/0.6/map.json?bbox=${BBOX.join(',')}`,
 }
 export const AIRPORT_FEED = env('AIRPORT_FEED') === '1'
+/**
+ * The least time between two asks of each position source, in ms, whatever the settings say, as their terms allow:
+ * adsb.lol by its daily count (ADSB_LOL_* below on the Mac, src/pace.mjs on the Worker), FlyItalyADSB 10 s (30 a
+ * minute on its free key, 300,000 a month), adsb.fi 1 s.
+ */
+export const FLOOR_MS = { adsbLol: 0, adsbFi: 1000, flyItaly: 10_000 }
+/** Each source's key: the setting it is read from, the header it goes in, and whether the source answers without one. */
+export const KEYS = { adsbLol: { name: 'ADSB_LOL_KEY', header: 'x-api-key' }, flyItaly: { name: 'FLYITALYADSB_KEY', header: 'X-Api-Key', needed: true } }
+/** A source that answers 403 is left out for this long, in ms. */
+export const LEFT_OUT_MS = 3600_000
+/**
+ * Which position sources are asked: a setting (FEEDS, names comma-separated), adsb.lol and adsb.fi on the Mac. The
+ * Worker has its own (worker/wrangler.toml: adsb.lol and FlyItalyADSB, as adsb.fi does not answer Cloudflare).
+ */
+export const FEEDS = (env('FEEDS') ?? 'adsbLol,adsbFi').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
+/** The keys, by source, as the Mac has them (.env or the environment). */
+export const FEED_KEYS = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env(k.name)]))
 
 /**
  * How often each source is asked, in ms. adsb.fi is asked every turn. At BLR adsb.lol hears far more (13 aircraft, 7

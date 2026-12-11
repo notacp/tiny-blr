@@ -31,8 +31,15 @@ zero('hosted', run('--hosted'))
 zero('hosted, ground every 30 s', run('--hosted', '--thin-ground', '30'))
 zero('hosted, ground every 30 s, alarms', run('--hosted', '--thin-ground', '30', '--alarm-gap', '100'))
 zero('hosted, ground every 90 s, air every 10 s', run('--hosted', '--thin-ground', '90', '--thin-air', '10'))
-// Still open (docs/POSITIONS.md §6.2): with the air reports kept whole, VT-IBK rolls back once. Not to grow.
-const h90 = run('--hosted', '--thin-ground', '90')
-assert.deepEqual([h90.seconds_ahead_of_report, h90.overlap_seconds, h90.pivots_on_the_spot_frames], [0, 0, 0], 'hosted, ground every 90 s')
-assert.ok(h90.frames_backwards <= 37, `hosted, ground every 90 s: rolling backwards ${h90.frames_backwards}`)
+// VT-IBK, heard once on the runway and then flying, rolled back 37 frames: drawn from a past invented behind the
+// runway's end, it was lined up from there round a loop (fixed 11 Dec 2026, docs/POSITIONS.md §6.3).
+zero('hosted, ground every 90 s', run('--hosted', '--thin-ground', '90'))
+// As the Worker delivers it (docs/POSITIONS.md §3.3): the page fetching every 15 s, each answer handed out for up to
+// 30 s. Drawn no further behind, the lines ran out between answers (frame speed steps 0 to 66, air accel p99 36 to 89
+// m/s², one frame rolling backwards); drawn 45 s further behind (public/app.js delay), none of that.
+const late = ['--page-every', '15000', '--kept', '30000']
+const steady = (name, g) => { zero(name, g); assert.ok(g.frame_speed_steps <= 18, `${name}: frame speed steps ${g.frame_speed_steps}`) }
+steady('hosted, delivered late', run('--hosted', ...late))
+steady('hosted, ground every 30 s, delivered late', run('--hosted', '--thin-ground', '30', ...late))
+steady('hosted, ground every 90 s, delivered late', run('--hosted', '--thin-ground', '90', ...late))
 console.log('ok')

@@ -51,6 +51,13 @@ const world = new World(airport, {}, VOBL_STAND_RULES)
 const gapAt = rest.indexOf('--alarm-gap')
 const ALARM_GAP = gapAt >= 0 ? Number(rest[gapAt + 1]) : 0
 const PAGE_POLL = rest.includes('--instant') && !ALARM_GAP ? 0 : 2500
+// --page-every ms: how often the page fetches (the hosted page: 15 s); --kept ms: how long the host hands out one answer
+// before asking the model again (the Worker keeps it until the next poll, at most 30 s; docs/POSITIONS.md §3.3).
+const everyAt = rest.indexOf('--page-every')
+const PAGE_EVERY = everyAt >= 0 ? Number(rest[everyAt + 1]) : PAGE_POLL
+const keptAt = rest.indexOf('--kept')
+const KEPT = keptAt >= 0 ? Number(rest[keptAt + 1]) : 0
+let keptSince = -Infinity
 if (ALARM_GAP) world.deferred = new Set()
 if (rest.includes('--hosted')) {
 	world.hosted = true
@@ -92,15 +99,18 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	if (ALARM_GAP) for (; nextAlarm <= now; nextAlarm += ALARM_GAP) if (world.waiting()) world.updateNext(nextAlarm)
 	if (PAGE_POLL) {
 		if (now >= nextPage) {
-			fetchLines(now)
-			nextPage += PAGE_POLL
+			// An answer still kept by the host is handed out again as it was.
+			if (now - keptSince >= KEPT) { fetchLines(now); keptSince = now; if (KEPT) data.kept = KEPT }
+			nextPage += PAGE_EVERY
 		}
 	}
 	const next = polls[pi]?.now
-	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; nextAlarm = nextPage = now; continue } // the recording paused here
+	if (next !== undefined && next - now > 20_000) { movers.clear(); now = next; nextAlarm = nextPage = now; keptSince = -Infinity; continue } // the recording paused here
 	if (next === undefined && now > polls.at(-1).now + 6000) break
 	// The page's delay follows the model's by at most 0.1 s a second (public/app.js followDelay).
-	if (data?.delay !== undefined) DELAY = DELAY === undefined ? data.delay : DELAY + Math.max(-0.1 * DT, Math.min(0.1 * DT, data.delay - DELAY))
+	// (An answer handed out late by the host, and fetched only so often, is drawn that much further behind: public/app.js.)
+	const LATE = data?.kept !== undefined ? (data.kept + PAGE_EVERY) / 1000 : 0
+	if (data?.delay !== undefined) DELAY = DELAY === undefined ? data.delay + LATE : DELAY + Math.max(-0.1 * DT, Math.min(0.1 * DT, data.delay + LATE - DELAY))
 	DELAY ??= 12
 	const t = now / 1000 - DELAY
 	const ground = []

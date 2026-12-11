@@ -87,6 +87,8 @@ export function makeGraph(g) {
 	const spreads = new Map()
 	const trees = new Map()
 	const ruledTrees = new Map()
+	/** Searches done from scratch (not found kept), for a host that budgets each turn's work by them (worker/field.mjs). */
+	const stats = { searches: 0 }
 	const keep = (map, most, key, value) => {
 		if (map.size >= most) map.clear()
 		map.set(key, value)
@@ -114,6 +116,7 @@ export function makeGraph(g) {
 	}
 
 	function search(from, to, runwayCost, allow) {
+		stats.searches++
 		const cost = new Float64Array(nodes.length).fill(Infinity)
 		const prev = new Int32Array(nodes.length).fill(-1)
 		const prevRef = new Int32Array(nodes.length).fill(-1)
@@ -162,6 +165,7 @@ export function makeGraph(g) {
 		const kept = allow === undefined ? trees : ruledTrees
 		const had = kept.get(key)
 		if (had) return had
+		stats.searches++
 		const n = nodes.length
 		const cost = new Float64Array(n).fill(Infinity)
 		const prev = new Int32Array(n).fill(-1)
@@ -223,6 +227,7 @@ export function makeGraph(g) {
 	}
 
 	function spreadFrom(from, runwayCost) {
+		stats.searches++
 		const cost = new Float64Array(nodes.length).fill(Infinity)
 		if (from < 0) return cost
 		const heap = new Heap()
@@ -242,5 +247,5 @@ export function makeGraph(g) {
 		return cost
 	}
 
-	return { nodes, adj, kindOf, onRunway, nearest, route, spread, points: (path) => path.map((i) => nodes[i]) }
+	return { nodes, adj, kindOf, onRunway, nearest, route, spread, stats, points: (path) => path.map((i) => nodes[i]) }
 }

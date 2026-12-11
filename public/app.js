@@ -16,7 +16,11 @@ import { createTiles } from './tiles.js'
  * Aircraft are drawn this many seconds behind real time (the server says how many). The server never changes what
  * has been drawn, so a position a few seconds old can still be fitted in smoothly ahead of what is on screen.
  */
-const delay = () => data?.delay ?? 12
+/**
+ * The delay asked for, in s. A hosted answer (worker/index.mjs) may be handed out up to `kept` ms after it was made,
+ * and is fetched only every HOSTED_POLL_MS: drawn that much further behind, the lines never run out between answers.
+ */
+const delay = () => (data?.delay ?? 12) + (data?.kept !== undefined ? (data.kept + HOSTED_POLL_MS) / 1000 : 0)
 /**
  * The delay drawn at: it follows the server's (which, for the hosted page, follows how far apart reports are,
  * docs/POSITIONS.md §3.2) by at most a tenth of a second a second, so the clock drawn only ever runs a little slower
@@ -30,6 +34,8 @@ const followDelay = (dt) => {
 	return shownDelay
 }
 const POLL_MS = 2500
+/** How often the hosted page fetches, in ms: it is drawn a minute or more behind (docs/POSITIONS.md §3.3). */
+const HOSTED_POLL_MS = 15_000
 /** The map is drawn this much larger than the window on every side, as a share of it, so that a drag rarely leaves it. */
 const params = new URLSearchParams(location.search)
 /** `?bake=1`: the page draws only the static map, one tile at a time, for tools/bake (HANDOFF §5, Phase 3). */
@@ -437,7 +443,7 @@ async function poll() {
 	}
 	// Not while the tab is hidden; back in view, at once (and only one round of polls ever runs).
 	clearTimeout(pollTimer)
-	if (!document.hidden) pollTimer = setTimeout(poll, POLL_MS)
+	if (!document.hidden) pollTimer = setTimeout(poll, data?.hosted ? HOSTED_POLL_MS : POLL_MS)
 }
 let pollTimer = 0
 document.addEventListener('visibilitychange', () => {
@@ -917,13 +923,17 @@ function renderHud() {
 	$('taxi').textContent = taxiKnown ? `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min` : '—'
 	// Shown only once there is something to say.
 	$('taxi').parentElement.style.display = taxiKnown ? '' : 'none'
-	const names = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
-	$('feeds').innerHTML = Object.entries(names).map(([k, name]) => {
+	// A position source shows only where it is asked. adsb.lol with its count today and its gap; spent, or a source
+	// left out (no key, a 403), it says so.
+	const extra = (f) => (f?.spent ? `: ${f.error}` : f?.why ? ` (${f.why})` : f?.of ? ` ${f.asked}/${f.of}, every ${Math.round(f.gap / 1000)} s` : '')
+	$('feeds').innerHTML = Object.entries(FEED_NAMES).filter(([k]) => data.feeds[k] || !['adsbFi', 'flyItaly'].includes(k)).map(([k, name]) => {
 		const f = data.feeds[k]
-		return `<span title="${esc(f?.error ?? (f ? `${f.n ?? ''} ok` : 'not asked yet'))}"><i class="dot ${f && !f.off ? (f.ok ? 'ok' : 'bad') : ''}"></i>${name}${f?.off ? ' off' : ''}</span>`
+		return `<span title="${esc(f?.error ?? (f ? `${f.n ?? ''} ok` : 'not asked yet'))}"><i class="dot ${f && !f.off ? (f.ok ? 'ok' : 'bad') : ''}"></i>${name}${f?.off ? ' off' : ''}${esc(extra(f))}</span>`
 	}).join('')
 	document.body.classList.toggle('night', night > 0.5)
 }
+
+const FEED_NAMES = { adsbLol: 'adsb.lol', adsbFi: 'adsb.fi', flyItaly: 'FlyItalyADSB', routes: 'Routes', weather: 'Weather', flights: 'Airport feed' }
 
 /** When the server began listening, if that is under an hour ago (it stops while no page is open); else undefined. */
 const watchingSince = () => (data?.watching && data.now - data.watching < 3600_000 ? data.watching : undefined)
@@ -981,7 +991,7 @@ function renderCard() {
 	// With no route, the line under the name says which end is not known.
 	const unknown = !f && !rt && (ac.role === 'dep' ? 'destination not known' : ac.role === 'arr' ? 'origin not known' : undefined)
 	const quiet = ac.heard ? Math.max(0, Math.round((serverNow() - ac.heard) / 1000)) : undefined
-	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${ac.src === 'adsbLol' ? 'adsb.lol' : 'adsb.fi'}` : `Not heard for ${ago(quiet)}: ${it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
+	const source = it.parked ? (it.parked.assumed ? 'Stand assumed from its taxi plan' : 'Last heard on this stand') : quiet === undefined ? 'Placed from the airport’s milestones; no receiver hears it yet' : quiet < 25 ? `Heard ${quiet} s ago via ${FEED_NAMES[ac.src] ?? ac.src}` : `Not heard for ${ago(quiet)}: ${it.phase === 'holding' ? 'waiting where it was last sure to be' : 'following its plan'}`
 	// In the air and quiet for 20 s the model's own speed can be 0: show the speed it last reported and say so, and
 	// no row at all sooner than "0 kt" for something that is flying.
 	const fresh = quiet !== undefined && quiet < 20

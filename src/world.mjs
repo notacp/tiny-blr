@@ -1602,7 +1602,12 @@ export class World {
 				const h = last.gs >= 1.2 ? (way ?? last.trk) : (last.trk ?? way)
 				if (h !== undefined) plan[0] = [...plan[0].slice(0, 4), h]
 			}
-			tr.line = lay(last.ground ? plan : [[last.t - 25_000, last.x - dir[0] * last.gs * 25, last.y - dir[1] * last.gs * 25, Math.max(0, last.z - last.vs * 25)], ...plan])
+			// Hosted, one heard on the ground shortly before it was first heard flying is drawn from there, between the two
+			// places it was heard: given a past of its own, it started behind the runway's end and, the page drawing before
+			// that past began, was lined up from there round a loop (VT-IBK, 4 Dec stretch, ground every 90 s).
+			const g = this.hosted && !last.ground ? tr.fixes.findLast((f) => f.ground && f.t > last.t - 120_000) : undefined
+			if (g) tr.line = lay([[g.t, g.x, g.y, 0], ...plan], [0, 0, 0])
+			else tr.line = lay(last.ground ? plan : [[last.t - 25_000, last.x - dir[0] * last.gs * 25, last.y - dir[1] * last.gs * 25, Math.max(0, last.z - last.vs * 25)], ...plan])
 			return
 		}
 		// A pushback under way is never cut short: the line is left alone until the tug lets go.
@@ -1881,10 +1886,13 @@ export class World {
 		}
 		if (!end) return undefined
 		const u = unit(end.hdg)
+		// Never off the ground before it was last heard on it: drawn far behind (hosted), F can be before that report, and
+		// a take-off from F lifted off long before the truth, missed it, and was drawn from behind the runway's end (VT-IBK).
+		const heard = this.hosted ? (tr.fixes.findLast((f) => f.ground)?.t ?? F) : F
 		// Already lined up, on the centreline facing down the runway: it goes from where it is, rolling on if it is rolling
 		// and heard to be away; else it stops there and goes when the truth does.
 		if (off < 6 && here.dir && dot(here.dir, u) > 0.97) {
-			const due = last.ground ? (tr.plan.info.go ?? F) : F
+			const due = last.ground ? (tr.plan.info.go ?? F) : Math.max(F, heard)
 			let p0 = hp
 			let t0 = F
 			let v0 = here.v
@@ -1911,7 +1919,7 @@ export class World {
 		const taxi = drive(lineUp, F, { v0: here.v, v1: 0, cap: () => 6 }).slice(1)
 		const ready = taxi.at(-1)?.[0] ?? F
 		// Never before the truth goes: heard lining up, it is given its moment on the runway (depart).
-		const go = Math.max(ready + 3000, tr.plan.info.go ?? 0)
+		const go = Math.max(ready + 3000, tr.plan.info.go ?? 0, last.ground ? 0 : heard)
 		const [run, lift] = takeoff(lineUp.at(-1), u, go)
 		return { pts: [...taxi.slice(0, -1), [ready, ...lineUp.at(-1), 0, end.hdg], [go, ...lineUp.at(-1), 0, end.hdg], ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, 'taxi-out'], [ready, 'lined up'], [go, 'take-off'], [lift, 'climb']] }
 	}

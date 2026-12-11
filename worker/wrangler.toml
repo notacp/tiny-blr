@@ -20,8 +20,12 @@ tag = "v1"
 new_sqlite_classes = ["Field"]
 
 # The owner's contact for the User-Agent (src/config.mjs): set here or in the dashboard, not committed with a value.
+# FEEDS: which position sources are asked (src/config.mjs FLOOR_MS names them): adsb.fi does not answer Cloudflare.
+# Their keys are secrets: npx wrangler secret put ADSB_LOL_KEY, and FLYITALYADSB_KEY. A source with no key that needs
+# one (FlyItalyADSB) is left out, and the panel says so.
 [vars]
 UA_CONTACT = ""
+FEEDS = "adsbLol,flyItaly"
 
 # Cloudflare's own record of each turn (CPU time, outcome), for the test deployment (docs/HOSTING.md §7.9).
 [observability]

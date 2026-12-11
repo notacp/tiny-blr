@@ -1,23 +1,37 @@
 // The airport, as one Durable Object (docs/HOSTING.md §4.1): it holds the World, asks the feeds while someone watches,
-// and keeps what it learns in its own storage. It works in alarms, each kept short for Cloudflare's 10 ms of CPU: one
-// takes a poll in (World.ingest, with the aircraft put off), then each brings one aircraft up to date or re-plans one
-// (World.updateNext), PIECE_MS apart; between them it looks up routes and who aircraft are, one fetch at a time.
+// and keeps what it learns in its own storage. It works in alarms, as few as it can (docs/POSITIONS.md §3.3): one
+// when a source is due, which takes the poll in (World.ingest, with the aircraft put off), then brings aircraft up to
+// date and re-plans them (World.updateNext) until a budget of route searches is spent, and, all done, looks up routes
+// and who aircraft are and fetches the weather when due. Only when the budget runs out first does another alarm
+// follow, PIECE_MS later, to go on.
 import { DurableObject } from 'cloudflare:workers'
 import { World } from '../src/world.mjs'
 import * as feeds from '../src/feeds.mjs'
 import { slim } from '../src/live.mjs'
-import { EVERY, IDLE_MS, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, ADSB_LOL_REST_MS, AIRCRAFT_FILE_MS } from '../src/config.mjs'
+import { lolGap } from '../src/pace.mjs'
+import { EVERY, IDLE_MS, AIRCRAFT_FILE_MS, FLOOR_MS, KEYS } from '../src/config.mjs'
 import airport from './build/airport.json'
 import authored from '../authored/vobl-stands.json'
 
-/** Between one alarm's piece and the next, in ms. */
+/** Between an alarm that ran out of budget and the next, in ms. */
 const PIECE_MS = 100
-/** Between look-ups (a route, who an aircraft is), in ms, while nothing else is waiting. */
-const LOOKUP_MS = 1500
+/**
+ * Each alarm's work, counted in route searches done from scratch (the graph counts them): a search is about 0.3 to
+ * 0.6 ms in Node, 3 or 4 in a deployed object; the pieces that make none take a hundredth of a millisecond. The
+ * deployed clock does not move inside an alarm, so the budget is in work, not time. Pieces go on until this many
+ * have been made.
+ */
+const SEARCHES_PER_ALARM = 3
+/** Look-ups (a route, who an aircraft is) in one alarm, at most, once every aircraft is up to date. */
+const LOOKUPS_PER_ALARM = 4
 /** What is kept in storage is written this often, in ms. */
 const SAVE_MS = 15_000
 /** The page's answer is the same for every viewer for this long, in ms. */
 const LIVE_MS = 2000
+/** The longest the Worker hands out one /api/live answer, in ms (worker/index.mjs; docs/POSITIONS.md §3.3). */
+const KEPT_MS = 30_000
+/** The hosted pace of each source, in ms, where it is slower than the source's floor (FLOOR_MS): FlyItalyADSB every 20 s. */
+const PACE_MS = { flyItaly: 20_000 }
 /** Each alarm's CPU is noted (under wrangler dev, where the clock moves while code runs) this many at most. */
 const NOTED = 20_000
 
@@ -30,9 +44,13 @@ export class Field extends DurableObject {
 		this.world = new World(structuredClone(airport), {}, rules)
 		this.world.deferred = new Set()
 		// The hosted page (docs/POSITIONS.md §3.2): drawn further behind, only between heard places. The gap to expect
-		// between ground reports is adsb.lol's pace here (30 s until §3.4's pacing sets it from the allowance).
+		// between ground reports is adsb.lol's pace while busy (positions()).
 		this.world.hosted = true
 		this.world.expectedGapMs = 30_000
+		// Which sources are asked (FEEDS, wrangler.toml) and their keys, from the Worker's own settings.
+		this.feeds = (env.FEEDS ?? 'adsbLol,flyItaly').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
+		this.keys = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env[k.name] || undefined]))
+		this.perDay = this.keys.adsbLol ? 1000 : 500
 		this.status = {}
 		this.lastAsked = 0
 		this.watching = 0
@@ -42,10 +60,10 @@ export class Field extends DurableObject {
 		this.savedAt = Date.now()
 		this.born = Date.now()
 		this.live = undefined
-		/** CPU per alarm, by kind, in ms: what the trial measures (docs/HOSTING.md §7.8). */
-		this.cpu = { take: [], update: [], prepare: [], replan: [], lookup: [] }
-		/** The pieces over 10 ms: when, which kind, which aircraft, how many it followed. */
-		this.slow = []
+		/** CPU per alarm, in ms (wrangler dev only): taking a poll in, the pieces, look-ups (mostly the network's wait). */
+		this.cpu = { take: [], pieces: [], lookup: [] }
+		/** Alarms and page fetches since it woke, and route searches made in alarms, for the request count. */
+		this.count = { since: Date.now(), alarms: 0, fetches: 0, polls: 0, extra: 0, searches: 0 }
 		this.ready = ctx.blockConcurrencyWhile(() => this.load())
 	}
 
@@ -60,7 +78,9 @@ export class Field extends DurableObject {
 		this.identities = identities ?? {}
 		for (const [k, v] of Object.entries(this.identities)) if (v) w.identity.set(k, v)
 		this.aircraftFiles = new Map()
-		this.lol = lol ?? { day: '', n: 0, last: 0, restUntil: 0 }
+		this.lol = lol ?? { day: '', n: 0, last: 0, until: 0 }
+		/** Each position source's last ask and rest (feeds.positions); adsb.lol's is `lol`, kept. */
+		this.asked = { adsbLol: this.lol }
 		if (state) w.restore(state, Date.now())
 	}
 
@@ -74,25 +94,36 @@ export class Field extends DurableObject {
 	}
 
 	watched(now) {
-		return now - this.lastAsked < IDLE_MS
+		// (The Worker asks at most every KEPT_MS, and a page every 15 s after that.)
+		return now - this.lastAsked < Math.max(IDLE_MS, KEPT_MS + 30_000)
 	}
 
 	async fetch(req) {
 		await this.ready
 		const url = new URL(req.url)
 		const now = Date.now()
+		this.count.fetches++
 		if (url.pathname === '/live') {
-			// A page asking wakes the alarms if they rest.
-			if (!this.watched(now)) this.watching = now
+			// A page asking wakes the alarms if they rest, and asks the sources at once (as their paces allow).
+			const woken = !this.watched(now)
+			if (woken) {
+				this.watching = now
+				this.nextPoll = 0
+			}
 			this.lastAsked = now
-			if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now)
-			if (!this.live || now - this.live.at > LIVE_MS) this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, ...slim(this.world.snapshot(now)) }) }
-			return new Response(this.live.body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+			if (woken || (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now)
+			// (`hosted`: the page fetches less often; `kept`: the longest the Worker hands this out, which the page draws
+			// further behind by; public/app.js.)
+			if (!this.live || now - this.live.at > LIVE_MS) this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, hosted: true, kept: KEPT_MS, ...slim(this.world.snapshot(now)) }) }
+			// How long the Worker may hand this answer out (worker/index.mjs): until the next poll is taken in, at most 30 s,
+			// at least LIVE_MS.
+			const until = Math.max(now + LIVE_MS, Math.min((this.nextPoll || now) + 1000, now + KEPT_MS))
+			return new Response(this.live.body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Until': String(until) } })
 		}
 		if (url.pathname === '/board') return Response.json(this.world.board(now))
-		// Counts only: what it follows, how the feeds answer, and each kind of alarm's time (ms; under wrangler dev only,
-		// where the clock moves while code runs).
-		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n }, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])), slow: this.slow })
+		// Counts only: what it follows, how the feeds answer, how many alarms and fetches it has had, and each kind of
+		// alarm's time (ms; under wrangler dev only, where the clock moves while code runs).
+		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n, of: this.perDay }, count: this.count, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])) })
 		return new Response('', { status: 404 })
 	}
 
@@ -100,56 +131,64 @@ export class Field extends DurableObject {
 		await this.ready
 		const now = Date.now()
 		const w = this.world
-		const waiting = () => w.waiting()
-		// One line a turn, for Cloudflare's logs (wrangler tail): what it did, for whom, and whether it is a retry of
-		// one that failed. Its CPU time is Cloudflare's own figure for the turn.
-		const told = { kind: 'idle', retry: info?.retryCount ?? 0, tracks: w.tracks.size }
+		this.count.alarms++
+		// One line a turn, for Cloudflare's logs (wrangler tail): what it did, how many pieces and route searches, and
+		// whether it is a retry of one that failed. Its CPU time is Cloudflare's own figure for the turn.
+		const told = { kind: 'idle', retry: info?.retryCount ?? 0, tracks: w.tracks.size, pieces: 0, searches: 0 }
 		try {
 			await this.turn(now, told)
 		} finally {
-			console.log(JSON.stringify({ alarm: told.kind, id: told.id, retry: told.retry, tracks: told.tracks }))
+			console.log(JSON.stringify({ alarm: told.kind, pieces: told.pieces, searches: told.searches, lookups: told.lookups, retry: told.retry, tracks: told.tracks }))
 		}
 	}
 
 	async turn(now, told) {
 		const w = this.world
-		const waiting = () => w.waiting()
 		if (now >= this.nextPoll && this.watched(now)) {
-			told.kind = 'take'
-			this.nextPoll = now + EVERY.adsb
+			told.kind = 'poll'
+			this.count.polls++
 			const reports = await this.positions(now)
 			const t = Date.now()
 			w.ingest(reports, Date.now())
+			this.pace(now)
 			this.note('take', Date.now() - t)
-		} else if (waiting()) {
+		} else if (w.waiting()) {
+			told.kind = 'more'
+			this.count.extra++
+		}
+		// The pieces, until the budget of route searches is spent: most make none and cost almost nothing. (At the time
+		// after the poll's answer came: the clock moves across a fetch.)
+		const t = Date.now()
+		const s0 = w.g.stats.searches
+		while (w.waiting() && w.g.stats.searches - s0 < SEARCHES_PER_ALARM) {
+			w.updateNext(t)
+			told.pieces++
+		}
+		told.searches = w.g.stats.searches - s0
+		this.count.searches += told.searches
+		if (told.pieces) this.note('pieces', Date.now() - t)
+		// All up to date: what waits on the network, in the same alarm.
+		if (!w.waiting() && this.watched(now)) {
+			if (now >= this.nextWeather) {
+				this.nextWeather = now + EVERY.metar
+				await this.job('weather', async () => w.setMetar(await feeds.metar()))
+			}
+			if (now >= this.nextNowcast) {
+				this.nextNowcast = now + EVERY.nowcast
+				await this.job('nowcast', async () => w.setNowcast(await feeds.nowcast()))
+			}
 			const t = Date.now()
-			const who = w.replanDue.values().next().value ?? w.deferred.values().next().value
-			w.updateNext(now)
-			const ms = Date.now() - t
-			this.note(w.lastPiece ?? 'update', ms)
-			Object.assign(told, { kind: w.lastPiece ?? 'none', id: who?.reg ?? who?.hex })
-			if (ms > 10 && this.slow.length < 200) this.slow.push({ at: now, kind: w.lastPiece, id: who?.reg ?? who?.hex, ms, tracks: w.tracks.size, age_s: Math.round((now - this.born) / 1000) })
-		} else if (now >= this.nextWeather) {
-			this.nextWeather = now + EVERY.metar
-			told.kind = 'weather'
-			await this.job('weather', async () => w.setMetar(await feeds.metar()))
-		} else if (now >= this.nextNowcast) {
-			this.nextNowcast = now + EVERY.nowcast
-			told.kind = 'nowcast'
-			await this.job('nowcast', async () => w.setNowcast(await feeds.nowcast()))
-		} else {
-			const t = Date.now()
-			told.kind = 'lookup'
-			await this.lookup(now)
-			this.note('lookup', Date.now() - t)
+			told.lookups = 0
+			while (told.lookups < LOOKUPS_PER_ALARM && (await this.lookup(now))) told.lookups++
+			if (told.lookups) this.note('lookup', Date.now() - t)
 		}
 		if (now - this.savedAt > SAVE_MS) {
 			this.savedAt = now
 			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol })
 		}
 		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it.
-		if (!this.watched(Date.now()) && !waiting()) return
-		const next = waiting() ? now + PIECE_MS : Math.min(this.nextPoll, now + LOOKUP_MS)
+		if (!this.watched(Date.now()) && !w.waiting()) return
+		const next = w.waiting() ? now + PIECE_MS : this.nextPoll
 		await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1))
 	}
 
@@ -162,32 +201,52 @@ export class Field extends DurableObject {
 		}
 	}
 
-	/** The position feeds, as server.mjs asks them: adsb.fi each time, adsb.lol at the pace its daily share allows. */
+	/**
+	 * The position sources that are due, each at its own pace: adsb.lol's worked out afresh from what is left of the
+	 * UTC day and of its count (src/pace.mjs, in pace()), the others at their floor (FLOOR_MS) or the server's turn,
+	 * the longer.
+	 */
 	async positions(now) {
 		const lol = this.lol
 		const day = new Date(now).toISOString().slice(0, 10)
-		if (lol.day !== day) Object.assign(lol, { day, n: 0, restUntil: 0 })
-		const left = ADSB_LOL_PER_DAY - lol.n
-		const even = (ADSB_LOL_HOURS * 3600_000) / ADSB_LOL_PER_DAY
-		const pace = left < ADSB_LOL_PER_DAY * ADSB_LOL_RESERVE || !this.world.busy(now) ? ADSB_LOL_QUIET : ADSB_LOL_BUSY
-		const ask = left > 0 && now >= lol.restUntil && now - lol.last >= Math.max(EVERY.adsb - 500, even * pace)
-		const names = ask ? ['adsbLol', 'adsbFi'] : ['adsbFi']
-		if (ask) Object.assign(lol, { n: lol.n + 1, last: now })
-		const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
-		const reports = []
-		results.forEach((r, i) => {
-			if (r.status === 'fulfilled') {
-				reports.push(...r.value)
-				this.mark(names[i], true, { n: r.value.length })
-			} else {
-				this.mark(names[i], false, { error: r.reason.message })
-				if (names[i] === 'adsbLol' && /answered 429/.test(r.reason.message)) lol.restUntil = Date.now() + (r.reason.retryAfter ? r.reason.retryAfter * 1000 : ADSB_LOL_REST_MS)
-			}
-		})
-		return reports
+		if (lol.day !== day) {
+			Object.assign(lol, { day, n: 0, until: 0 })
+			// One line a day: whether the keys are there (never what they are).
+			console.log(JSON.stringify({ day, adsbLolKey: !!this.keys.adsbLol, flyItalyKey: !!this.keys.flyItaly, feeds: this.feeds }))
+		}
+		// adsb.lol when the gap set after its last answer has passed (pace()), and only while some of its count is left.
+		const got = await feeds.positions(this.feeds, this.keys, this.asked, now, this.mark.bind(this), (n) => n === 'adsbLol' ? now >= (this.lolDue ?? 0) && lol.n < this.perDay : now - (this.asked[n]?.last ?? 0) >= (PACE_MS[n] ?? 0))
+		// (Its count is kept at once: an object started afresh must not forget what it has used today.)
+		if (got.asked.includes('adsbLol')) {
+			lol.n++
+			await this.ctx.storage.put('lol', lol)
+		}
+		return got.reports
 	}
 
-	/** One look-up a turn, as server.mjs's lookups and identify do: a route not yet known, else who an aircraft is. */
+	/**
+	 * After a poll is taken in, while what was heard is fresh enough to say whether anything moves (World.busy): when
+	 * adsb.lol is next due (src/pace.mjs, from its last ask), when the next poll is, and the panel's word on adsb.lol.
+	 */
+	pace(now) {
+		const lol = this.lol
+		const busy = this.world.busy(now)
+		const gap = lolGap(now, lol.n, busy, this.perDay)
+		this.lolDue = lol.last + gap
+		// The page is drawn behind by 1.5 times the gap expected between ground reports, which adsb.lol alone gives.
+		if (this.feeds.includes('adsbLol')) {
+			this.world.expectedGapMs = lolGap(now, lol.n, true, this.perDay)
+			this.status.adsbLol = { ...this.status.adsbLol, ...(lol.n < this.perDay ? { asked: lol.n, of: this.perDay, gap } : { ok: false, spent: true, error: 'today’s allowance is used; back at 05:30 IST' }) }
+		}
+		// The next poll: when the first source is due again.
+		const due = this.feeds.filter((n) => !(KEYS[n]?.needed && !this.keys[n])).map((n) => {
+			const s = this.asked[n] ?? { last: 0, until: 0 }
+			return Math.max(n === 'adsbLol' ? this.lolDue : s.last + Math.max(FLOOR_MS[n], EVERY.adsb, PACE_MS[n] ?? 0), s.until ?? 0)
+		})
+		this.nextPoll = due.length ? Math.min(...due) : now + 60_000
+	}
+
+	/** One look-up, as server.mjs's lookups and identify do: a route not yet known, else who an aircraft is. False when none waits. */
 	async lookup(now) {
 		const w = this.world
 		for (const [c, src] of w.wrongWay ?? []) this.routes[c] = { none: true, at: now, turned: src }
@@ -199,10 +258,11 @@ export class Field extends DurableObject {
 				w.routes.set(next, known(this.routes[next]))
 				await this.ctx.storage.put('routes', this.routes)
 			})
-			return
+			// (A failed look-up is not tried again in the same alarm.)
+			return this.status.routes?.ok
 		}
 		const hex = [...w.tracks.values()].map((t) => t.hex).find((h) => h && /^[0-9a-f]{6}$/.test(h) && !(h in this.identities))
-		if (!hex) return
+		if (!hex) return false
 		await this.job('aircraft', async () => {
 			const prefix = hex.slice(0, 3)
 			let f = this.aircraftFiles.get(prefix)
@@ -211,6 +271,7 @@ export class Field extends DurableObject {
 			if (this.identities[hex]) w.identity.set(hex, this.identities[hex])
 			await this.ctx.storage.put('identities', this.identities)
 		})
+		return this.status.aircraft?.ok
 	}
 }
 

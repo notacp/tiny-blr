@@ -1,18 +1,21 @@
 // The upstream sources, each fetched and reduced to what the model needs. Nothing here keeps state.
-import { SOURCES, UA, ADSB_LOL_KEY } from './config.mjs'
+import { SOURCES, UA, KEYS, FLOOR_MS, LEFT_OUT_MS, ADSB_LOL_REST_MS } from './config.mjs'
 import { toXY, FT, KT, ELEV_M } from '../public/shared/geo.js'
 import { AIRLINES } from '../public/shared/types.js'
 
-async function get(url, as = 'json', ms = 12_000, extra = {}) {
+/** `seen(headers)`, when given, is shown the answer's headers. */
+async function get(url, as = 'json', ms = 12_000, extra = {}, seen) {
 	let res
 	try {
 		res = await fetch(url, { headers: { 'User-Agent': UA, Accept: as === 'json' ? 'application/json' : 'text/plain', ...extra }, signal: AbortSignal.timeout(ms) })
 	} catch (e) {
 		throw new Error(`${new URL(url).host} could not be reached (${e.cause?.code ?? e.name})`)
 	}
+	seen?.(res.headers)
 	if (res.status === 404 && as === 'json') return undefined
 	if (!res.ok) {
 		const e = new Error(`${new URL(url).host} answered ${res.status}`)
+		e.status = res.status
 		// How long the source asks to be left alone, in seconds, when it says.
 		e.retryAfter = Number(res.headers.get('retry-after')) || undefined
 		throw e
@@ -23,12 +26,15 @@ async function get(url, as = 'json', ms = 12_000, extra = {}) {
 const reg = (r) => (r ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || undefined
 
 /**
- * Aircraft from one ADS-B network (the ADSBexchange v2 shape both use), as position reports in local metres:
+ * Aircraft from one ADS-B network (the ADSBexchange v2 shape all three use), as position reports in local metres:
  * { hex, callsign, reg, type, cat, t (when the position was heard, ms), x, y, altFt (pressure altitude; undefined on
- * the ground), ground, gs (m/s), trk (degrees), vs (m/s), src }.
+ * the ground), ground, gs (m/s), trk (degrees), vs (m/s), src }. `key` is the source's key, passed in by the host
+ * (KEYS says which header). FlyItalyADSB's count of asks this month (X-FIA-Used-Month, approximate: it does not
+ * always rise) comes back as the list's `used`. `ask` fetches as get() does; tests pass their own.
  */
-export async function adsb(name) {
-	const j = await get(SOURCES[name], 'json', 12_000, name === 'adsbLol' && ADSB_LOL_KEY ? { 'x-api-key': ADSB_LOL_KEY } : {})
+export async function adsb(name, key, ask = get) {
+	let used
+	const j = await ask(SOURCES[name], 'json', 12_000, key && KEYS[name] ? { [KEYS[name].header]: key } : {}, (h) => (used = Number(h.get('x-fia-used-month')) || undefined))
 	// Ages are counted from the moment the network made its answer, which it states and which can be seconds before
 	// the answer arrives here. Its clock is trusted only if it roughly agrees with this one.
 	const here = Date.now()
@@ -60,7 +66,46 @@ export async function adsb(name) {
 			src: name,
 		})
 	}
+	if (used !== undefined) out.used = used
 	return out
+}
+
+/**
+ * Asks those of the position sources `names` that are due at `now`, and gives back { reports, asked, by: name ->
+ * reports }. A source is due when it has its key where it needs one (`keys`: name -> key), is not left out after a
+ * 403 nor resting after a 429, its floor (FLOOR_MS) has passed since it was last asked, and `ready(name)` says so
+ * (adsb.lol's pace, the host's). `st` is the host's record of each, kept between calls: name -> { last, until }.
+ * `mark(name, ok, detail)` is told how each fared; one left out is marked `off`, with `why`. `ask` as adsb()'s.
+ */
+export async function positions(names, keys, st, now, mark, ready = () => true, ask = get) {
+	const asked = names.filter((n) => {
+		const s = (st[n] ??= { last: 0, until: 0 })
+		if (KEYS[n]?.needed && !keys[n]) {
+			mark(n, false, { off: true, why: 'no key' })
+			return false
+		}
+		return now >= (s.until ?? 0) && now - (s.last ?? 0) >= FLOOR_MS[n] && ready(n)
+	})
+	for (const n of asked) st[n].last = now
+	const results = await Promise.allSettled(asked.map((n) => adsb(n, keys[n], ask)))
+	const reports = []
+	const by = new Map()
+	results.forEach((r, i) => {
+		const n = asked[i]
+		if (r.status === 'fulfilled') {
+			reports.push(...r.value)
+			by.set(n, r.value)
+			return mark(n, true, { n: r.value.length, ...(r.value.used !== undefined ? { usedMonth: r.value.used } : {}) })
+		}
+		const e = r.reason
+		if (e.status === 403) {
+			st[n].until = now + LEFT_OUT_MS
+			return mark(n, false, { off: true, why: 'answered 403', error: e.message })
+		}
+		if (e.status === 429) st[n].until = Date.now() + (e.retryAfter ? e.retryAfter * 1000 : ADSB_LOL_REST_MS)
+		mark(n, false, { error: e.message })
+	})
+	return { reports, asked, by }
 }
 
 /** Height above the field in metres for a pressure altitude in feet, corrected for the day's pressure. */

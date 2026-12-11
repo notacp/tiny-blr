@@ -3,7 +3,7 @@
 import http from 'node:http'
 import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_REST_MS, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, AIRCRAFT_FILE_MS } from './src/config.mjs'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, AIRCRAFT_FILE_MS, FEEDS, FEED_KEYS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World, VOBL_STAND_RULES, VOBL_DOCKING, calibrateStands } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
@@ -105,34 +105,28 @@ let recorded = 0
  * adsb.lol's use today (the UTC day its quota counts), kept across restarts: requests made, when it was last asked,
  * and until when it is resting after a 429.
  */
-const lol = (await readJson('adsb-lol.json')) ?? { day: '', n: 0, last: 0, restUntil: 0 }
+const lol = (await readJson('adsb-lol.json')) ?? { day: '', n: 0, last: 0, until: 0 }
+/** Each position source's last ask and rest (feeds.positions); adsb.lol's is `lol`, kept. */
+const asked = { adsbLol: lol }
 const positions = guarded('positions', async () => {
 	const now0 = Date.now()
 	const day = new Date(now0).toISOString().slice(0, 10)
-	if (lol.day !== day) Object.assign(lol, { day, n: 0, restUntil: 0 })
+	if (lol.day !== day) Object.assign(lol, { day, n: 0, until: 0 })
 	// Its quota spread over a day's viewing, asked more often while the field is busy and less while it is still.
 	const left = ADSB_LOL_PER_DAY - lol.n
 	const even = (ADSB_LOL_HOURS * 3600_000) / ADSB_LOL_PER_DAY
 	const pace = left < ADSB_LOL_PER_DAY * ADSB_LOL_RESERVE || !world.busy(now0) ? ADSB_LOL_QUIET : ADSB_LOL_BUSY
 	const gap = Math.max(EVERY.adsb - 500, even * pace)
-	const ask = left > 0 && now0 >= lol.restUntil && now0 - lol.last >= gap
-	const names = ask ? ['adsbLol', 'adsbFi'] : ['adsbFi']
-	if (ask) {
-		Object.assign(lol, { n: lol.n + 1, last: now0 })
+	// The sources the FEEDS setting names, each as often as its terms and (adsb.lol) its count allow.
+	const got = await feeds.positions(FEEDS, FEED_KEYS, asked, now0, mark, (n) => n !== 'adsbLol' || (left > 0 && now0 - lol.last >= gap))
+	if (got.asked.includes('adsbLol')) {
+		lol.n++
 		writeFile(file('adsb-lol.json'), JSON.stringify(lol)).catch(() => {})
 	}
-	const results = await Promise.allSettled(names.map((n) => feeds.adsb(n)))
-	results.forEach((r, i) => r.status === 'fulfilled' && tally(names[i], r.value, now0))
-	const reports = []
-	results.forEach((r, i) => {
-		if (r.status === 'fulfilled') {
-			reports.push(...r.value)
-			mark(names[i], true, { n: r.value.length })
-		} else {
-			mark(names[i], false, { error: r.reason.message })
-			if (names[i] === 'adsbLol' && /answered 429/.test(r.reason.message)) lol.restUntil = Date.now() + (r.reason.retryAfter ? r.reason.retryAfter * 1000 : ADSB_LOL_REST_MS)
-		}
-	})
+	// Its count and pace, for the panel's feed line; spent, the panel says so.
+	if (FEEDS.includes('adsbLol')) status.adsbLol = { ...status.adsbLol, ...(left > 0 ? { asked: lol.n, of: ADSB_LOL_PER_DAY, gap } : { ok: false, spent: true, error: 'today’s allowance is used; back at 05:30 IST' }) }
+	for (const [n, reports] of got.by) tally(n, reports, now0)
+	const reports = got.reports
 	const now = Date.now()
 	world.ingest(reports, now)
 	// A rolling record of what was heard, to replay when working on the model (about the last hour).
