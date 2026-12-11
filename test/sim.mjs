@@ -194,16 +194,44 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 
 // Road traffic: vehicles drive on the left, move along their lane with time, and stay on it.
 {
-	const { trafficFor, vehicleAt } = await import('../public/traffic.js')
+	const { trafficFor, vehicleAt, giveWay, SIZE } = await import('../public/traffic.js')
 	const tr = trafficFor({ roads: [{ cls: 'primary', line: [[0, 0], [1000, 0]] }] })
 	assert.equal(tr.lanes.length, 2, 'one lane each way')
-	const east = tr.vehicles.find((v) => tr.lanes[v.lane].line[0][0] === 0)
-	const a = vehicleAt(tr, east, 0, 1)
-	const b = vehicleAt(tr, east, 2, 1)
+	const east = tr.vehicles.find((v) => tr.lanes[v.lane].line[0][0] < tr.lanes[v.lane].line.at(-1)[0])
+	let t = 0
+	while (!vehicleAt(tr, east, t, 1) || !vehicleAt(tr, east, t + 2, 1)) t++
+	const a = vehicleAt(tr, east, t, 1)
+	const b = vehicleAt(tr, east, t + 2, 1)
 	assert.ok(a.y > 0, 'driving east, it keeps left (north of the middle)')
-	assert.ok(Math.abs(b.x - a.x - east.v * 2) < 1e-6 || b.x < a.x, 'it moves on at its speed (or wraps round)')
+	assert.ok(Math.abs(b.x - a.x - east.v * 2) < 1e-6, 'it moves on at its speed')
 	assert.equal(a.hdg, 90, 'and points east')
-	assert.equal(vehicleAt(tr, { ...east, rank: 0.9 }, 0, 0.5), undefined, 'not out when the hour is quiet')
+	assert.equal(vehicleAt(tr, { ...east, rank: 0.9 }, t, 0.5), undefined, 'not out when the hour is quiet')
+	// Kept apart by construction (traffic.js): at any moment, at any frame rate, every two on a lane are a gap apart.
+	const mine = tr.vehicles.filter((v) => v.lane === east.lane)
+	assert.ok(mine.length > 3, 'a busy lane')
+	for (let t = 0; t < 600; t += 0.37) {
+		const xs = mine.map((v) => vehicleAt(tr, v, t, 1)?.x).filter((x) => x !== undefined).sort((p, q) => p - q)
+		for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= 2 * SIZE.car[0] + 2, `two on a lane ${(xs[i] - xs[i - 1]).toFixed(1)} m apart at ${t.toFixed(2)} s`)
+	}
+	assert.deepEqual(vehicleAt(tr, east, 1234.5, 1), vehicleAt(tr, east, 1234.5, 1), 'the same place for the same time')
+	// Giving way: an aircraft's way across the lane at x 500 stops the cars coming to it short of it; they queue, one
+	// behind the other, and once it has gone they move off and make up the time they lost.
+	const way = { id: 'X', box: [480, -30, 520, 30], rects: [{ o: [500, 0], f: [0, 1], r: [1, 0], a: 30, b: 20 }] }
+	let now = 0
+	const step = (ways, s) => {
+		for (let k = 0; k < s * 10; k++, now += 0.1) giveWay(tr, now, 0.1, 1, ways)
+	}
+	step([way], 120)
+	const held = mine.filter((v) => v.lag > 0)
+	assert.ok(held.length >= 2, 'cars are held back')
+	for (const v of mine) {
+		const at = vehicleAt(tr, v, now, 1)
+		if (at) assert.ok(at.x < 480 - 6 - SIZE.car[0] + 1 || at.x > 520, `none in the aircraft's way: one at x ${at.x.toFixed(1)}`)
+	}
+	const xs = held.map((v) => vehicleAt(tr, v, now, 1)?.x).filter((x) => x !== undefined).sort((p, q) => p - q)
+	for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= 2 * SIZE.car[0] + 2, `queued ${(xs[i] - xs[i - 1]).toFixed(1)} m apart`)
+	step([], 600)
+	assert.ok(mine.every((v) => !v.lag), 'once clear, all make up their time')
 }
 
 // A vehicle's pace (docs/BLEND.md §3.5): from rest to rest, never over the cruise, slower in the bend, within the limits.

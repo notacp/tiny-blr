@@ -1,9 +1,21 @@
 // Road traffic round the airport: cars, cabs and buses driving along the map's roads, on the left as in India. There
-// is no live feed of road traffic, so it is made up, from fixed seeds: each vehicle runs along one lane of one road
-// at its own speed, its place a function of the time alone, so the traffic needs no state and every viewer sees the
-// same. How many are out follows the hour (Bengaluru's airport traffic peaks early morning and evening).
+// is no live feed of road traffic, so it is made up, from fixed seeds: each vehicle runs along one lane of one road,
+// its place a function of the time alone, so the traffic needs no state and every viewer sees the same. How many are
+// out follows the hour (Bengaluru's airport traffic peaks early morning and evening).
+//
+// Kept apart by construction, with no state: every vehicle on a lane drives the lane's one pace (pace.js: the same
+// speed, the same slowing in the same bends), so each is the lane's pace run some seconds behind the one in front.
+// Those seconds, the headway, are a whole number of SLOT_S slots, the fewest that keep GAP_M between bumpers
+// everywhere along the lane, in the bends too (headway below); each vehicle takes a slot of its own. Where lanes
+// cross or touch (junctions, a road's end where the next begins), a vehicle on lane A is at a given spot only at
+// times A's phase + its pace-time there, give or take whole slots; so whether two lanes' vehicles can ever meet
+// depends only on the difference of their phases, mod SLOT_S. Each lane is given a phase none of the lanes it
+// touches forbids (phases below); a lane left with none carries no traffic.
+// The one thing that is not a function of the time is giving way to aircraft (giveWay): a vehicle that has had to
+// stop is held back by `lag` seconds, and makes them up again, a little faster, once clear.
 // Ground metres: x east, y north. Shared by the 3D layer (models.js), which draws them.
 import { pace, reached, along, facing } from './pace.js'
+import { overlap } from './shared/footprint.js'
 
 /** Vehicles per km in each direction, and speed in m/s, by road class. */
 const ROADS = {
@@ -15,10 +27,24 @@ const ROADS = {
 	residential: { perKm: 1, speed: 6 },
 	service: { perKm: 0.6, speed: 5 },
 }
-/** Road widths (m), as basemap.js paints them; each direction drives a quarter-width left of the middle. */
+/** Road widths (m), as basemap.js paints them; each direction drives a quarter-width left of the middle, and at least LANE_MIN_M (an apron bus each way, 3.1 m wide, passes clear). */
 const WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
+const LANE_MIN_M = 1.7
+/** Each kind's half length and half width (m), as modelled (tools/models/*.py), for keeping them apart. */
+export const SIZE = { car: [2.4, 0.96], cab: [2.3, 0.91], bus: [6.05, 1.3], ops: [2.25, 0.92], tractor: [1.63, 0.71], apronbus: [7, 1.54], fuel: [3.78, 1.45] }
+/** Headways and phases are counted in slots this long (s). */
+const SLOT_S = 8
+/** At least this much road (m) between one vehicle's back and the next one's front, at the slowest bend. */
+const GAP_M = 2.5
+/** Where two lanes meet, phases this much (s) either side of each meeting are forbidden besides the time between points of the lanes' paces; a vehicle is taken this much bigger all round (m). */
+const PAD_S = 0.1
+const CLEAR_M = 0.2
+/** Phases are picked from SLOT_S in steps this long (s). */
+const PHASE_STEP_S = 0.05
 /** Roads shorter than this (m) carry no traffic: stubs and car park aisles. */
 const MIN_ROAD_M = 120
+/** Each lane stops this short (m) of its road's ends, where it would run across the road it meets. */
+const TRIM_M = 12
 /** Over a road's first and last metres a vehicle fades in and out (m), so that it does not jump from one end to the other. */
 const FADE_M = 20
 /** A vehicle points at the road this far ahead of it (m). */
@@ -41,6 +67,41 @@ const AIRSIDE = [
 	{ kind: 'apronbus', share: 0.1 },
 	{ kind: 'fuel', share: 0.15 },
 ]
+
+/**
+ * `line` moved `d` metres to its left, each corner mitred so that the lane keeps `d` from the middle round it (at most
+ * 3d out at the sharpest), and the two ways of a road never pinch together there.
+ */
+function offset(line, d) {
+	const dir = (a, b) => {
+		const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+		return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
+	}
+	return line.map((p, i) => {
+		const u = dir(line[Math.max(0, i - 1)], line[Math.max(1, i)])
+		const w = dir(line[Math.min(i, line.length - 2)], line[Math.min(line.length - 1, i + 1)])
+		const n = [-(u[1] + w[1]), u[0] + w[0]]
+		const l = Math.hypot(n[0], n[1])
+		if (l < 1e-6) return [p[0] - u[1] * d, p[1] + u[0] * d]
+		const k = Math.min(3 * d, d / ((n[0] * -u[1] + n[1] * u[0]) / l))
+		return [p[0] + (n[0] / l) * k, p[1] + (n[1] / l) * k]
+	})
+}
+
+/** `line` with `cut` metres taken off each end (as it is when not twice that long). */
+function trim(line, cut) {
+	const at = [0]
+	for (let i = 1; i < line.length; i++) at.push(at[i - 1] + Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]))
+	const total = at.at(-1)
+	if (total <= 2 * cut) return line
+	const point = (s) => {
+		let i = 1
+		while (i < line.length - 1 && at[i] < s) i++
+		const k = (s - at[i - 1]) / (at[i] - at[i - 1] || 1)
+		return [line[i - 1][0] + (line[i][0] - line[i - 1][0]) * k, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * k]
+	}
+	return [point(cut), ...line.filter((_, i) => at[i] > cut && at[i] < total - cut), point(total - cut)]
+}
 
 function seeded(seed) {
 	let a = seed >>> 0 || 1
@@ -72,29 +133,26 @@ export function trafficFor(airport, near = () => true) {
 		if (!spec || road.line.length < 2) return
 		const mid = road.line[road.line.length >> 1]
 		if (!near(mid[0], mid[1])) return
-		const half = (WIDTH[road.cls] ?? 6) / 4
+		const half = Math.max(LANE_MIN_M, (WIDTH[road.cls] ?? 6) / 4)
 		const airside = road.line.some(onApron)
 		for (const way of [1, -1]) {
 			// The road's line, driven one way, moved half a carriageway to the driver's left.
 			const pts = way > 0 ? road.line : [...road.line].reverse()
-			const line = pts.map((p, i) => {
-				const a = pts[Math.max(0, i - 1)]
-				const b = pts[Math.min(pts.length - 1, i + 1)]
-				const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
-				return [p[0] - ((b[1] - a[1]) / l) * half, p[1] + ((b[0] - a[0]) / l) * half]
-			})
+			const line = trim(offset(pts, half), TRIM_M)
+			const rnd = seeded(n * 7919 + (way > 0 ? 1 : 2))
+			// One speed for the lane: airside vehicles keep to a slower one, as on an apron.
+			const v = spec.speed * (airside ? 0.8 : 0.85 + rnd() * 0.3)
 			// Passing through at both ends: the road goes on beyond the part of it the map has.
-			const kept = pace(line, { cruise: spec.speed, step: 4, stops: false })
+			const kept = pace(line, { cruise: v, step: 2, stops: false })
 			const length = kept.length
 			if (length < MIN_ROAD_M) continue
-			const lane = lanes.push({ line, length, speed: spec.speed, pace: kept }) - 1
-			const rnd = seeded(n * 7919 + (way > 0 ? 1 : 2))
+			const lane = lanes.push({ line, length, speed: v, pace: kept }) - 1
 			const count = Math.max(1, Math.round((length / 1000) * spec.perKm))
 			for (let k = 0; k < count; k++) {
 				const pick = rnd()
 				let acc = 0
 				const kind = (airside ? AIRSIDE : KINDS).find((c) => (acc += c.share) >= pick)?.kind ?? (airside ? 'ops' : 'car')
-				vehicles.push({ lane, s0: rnd() * length, v: spec.speed * (kind === 'bus' || kind === 'apronbus' ? 0.8 : 0.85 + rnd() * 0.3), kind, rank: rnd(), colour: rnd() })
+				vehicles.push({ lane, v, kind, rank: rnd(), colour: rnd(), pick: rnd() })
 			}
 		}
 	})
@@ -126,11 +184,129 @@ export function trafficFor(airport, near = () => true) {
 			const line = [...out, ...out.slice(0, -1).reverse()]
 			// It stops where it set out, having turned round at the far end.
 			const lane = lanes.push({ line, length: 2 * length, speed: OPS.speed, pace: pace(line, { cruise: OPS.speed, step: 3 }), whole: true }) - 1
-			vehicles.push({ lane, s0: rnd() * 2 * length, v: OPS.speed, kind: 'ops', rank: 0, colour: 0 })
+			vehicles.push({ lane, v: OPS.speed, kind: 'ops', rank: 0, colour: 0, pick: rnd() })
 			made++
 		}
 	}
-	return { lanes, vehicles }
+	const traffic = { lanes, vehicles }
+	headway(traffic)
+	phases(traffic)
+	return traffic
+}
+
+/**
+ * Each lane's headway `h` (s, whole slots), its round `P` (s: the pace's time `total` and the wait before the next
+ * round, so a whole number of headways), and each vehicle's slot on it; vehicles beyond the lane's room are dropped.
+ */
+function headway({ lanes, vehicles }) {
+	const on = lanes.map(() => [])
+	for (const c of vehicles) on[c.lane].push(c)
+	lanes.forEach((lane, i) => {
+		const p = lane.pace
+		const mine = on[i]
+		lane.size = mine.reduce((m, c) => [Math.max(m[0], SIZE[c.kind][0]), Math.max(m[1], SIZE[c.kind][1])], [0, 0])
+		const gap = 2 * lane.size[0] + GAP_M
+		// The fewest slots behind the one in front at which, wherever the front one is, the next is GAP_M behind its back.
+		let m = 1
+		const room = (h) => p.time.every((t, k) => t < h || p.step * k - reached(p, t - h) >= gap)
+		if (lane.whole) m = Math.max(1, Math.ceil(p.total / SLOT_S))
+		else while (m * SLOT_S < p.total && !room(m * SLOT_S)) m++
+		lane.h = m * SLOT_S
+		lane.P = Math.max(1, Math.ceil(p.total / lane.h)) * lane.h
+		// Slots taken in a fixed shuffled order, one a vehicle.
+		const slots = [...Array(Math.round(lane.P / lane.h)).keys()].sort((a, b) => ((a * 7919 + i * 31) % 101) - ((b * 7919 + i * 31) % 101))
+		mine.forEach((c, k) => (c.slot = slots[k]))
+	})
+	for (let i = vehicles.length - 1; i >= 0; i--) if (vehicles[i].slot === undefined) vehicles.splice(i, 1)
+}
+
+/**
+ * Each lane's phase `psi` (s, 0 to SLOT_S): where two lanes' vehicles, as big as their lane's biggest plus CLEAR_M,
+ * would touch, one at pace-time a on its lane and the other at b on its own, their phases must not differ by b − a
+ * (mod SLOT_S). Lanes are given phases busiest first; a lane every phase of which is forbidden is `off`.
+ */
+function phases({ lanes, vehicles }) {
+	const N = Math.round(SLOT_S / PHASE_STEP_S)
+	const count = lanes.map(() => 0)
+	for (const c of vehicles) count[c.lane]++
+	// Every lane with traffic at each point of its pace, with the time it is there and how far that time is from the
+	// next point's (`pad`, s), in a grid of cells.
+	const CELL = 16
+	const cells = new Map()
+	const samples = []
+	lanes.forEach((lane, i) => {
+		if (!count[i]) return
+		const p = lane.pace
+		const { pts, time } = p
+		// (Half a step longer, for where it is between points.)
+		const [a, b] = [lane.size[0] + CLEAR_M + p.step / 4, lane.size[1] + CLEAR_M]
+		const put = (k, t, pad) => {
+			const [x, y] = pts[k]
+			const g = facing(p, Math.min(p.length, k * p.step), AHEAD_M)
+			const l = Math.hypot(g[0], g[1]) || 1
+			const f = [g[0] / l, g[1] / l]
+			const q = { lane: i, t, pad, o: [x, y], f, r: [f[1], -f[0]], a, b }
+			const key = Math.floor(x / CELL) * 65536 + Math.floor(y / CELL)
+			if (!cells.has(key)) cells.set(key, [])
+			cells.get(key).push(q)
+		}
+		for (let k = 0; k < pts.length; k++) put(k, time[k], Math.max(time[k + 1] - time[k] || 0, time[k] - time[k - 1] || 0) / 2 + PAD_S)
+		// An operations car standing where it set out, between rounds.
+		if (lane.whole && lane.P > time.at(-1)) put(pts.length - 1, (time.at(-1) + lane.P) / 2, (lane.P - time.at(-1)) / 2 + PAD_S)
+	})
+	// Forbidden phase differences, by pair of lanes "i,j" (i < j): bins of psi_i − psi_j. Each cell is met with itself
+	// and the four neighbours after it.
+	const banned = new Map()
+	const meet = (q, w) => {
+		if (w.lane === q.lane) return
+		if (w.lane < q.lane) [q, w] = [w, q]
+		const reach = q.a + w.a
+		if ((w.o[0] - q.o[0]) ** 2 + (w.o[1] - q.o[1]) ** 2 > reach * reach || !overlap([q], [w], 0)) return
+		const key = q.lane * 100_000 + w.lane
+		if (!banned.has(key)) banned.set(key, new Uint8Array(N))
+		const bins = banned.get(key)
+		const pad = q.pad + w.pad
+		if (pad >= SLOT_S / 2) return bins.fill(1)
+		for (let d = -pad; d <= pad + 1e-9; d += PHASE_STEP_S) bins[(((Math.round((w.t - q.t + d) / PHASE_STEP_S) % N) + N) % N)] = 1
+	}
+	for (const [key, here] of cells) {
+		for (let i = 0; i < here.length; i++) for (let j = i + 1; j < here.length; j++) meet(here[i], here[j])
+		for (const step of [65536, -65536 + 1, 1, 65536 + 1]) for (const w of cells.get(key + step) ?? []) for (const q of here) meet(q, w)
+	}
+	const touching = lanes.map(() => [])
+	for (const [key, bins] of banned) {
+		const [i, j] = [Math.floor(key / 100_000), key % 100_000]
+		touching[i].push({ other: j, bins, sign: 1 })
+		touching[j].push({ other: i, bins, sign: -1 })
+	}
+	// The phases each lane may still take; the lane with the fewest left (the busiest of those) is given one next.
+	const free = lanes.map(() => new Uint8Array(N).fill(1))
+	const left = lanes.map(() => N)
+	const todo = new Set(lanes.map((_, i) => i).filter((i) => count[i]))
+	while (todo.size) {
+		let i
+		for (const j of todo) if (i === undefined || left[j] < left[i] || (left[j] === left[i] && (count[j] > count[i] || (count[j] === count[i] && j < i)))) i = j
+		todo.delete(i)
+		const start = (i * 37) % N
+		let at
+		for (let k = 0; k < N && at === undefined; k++) if (free[i][(start + k) % N]) at = (start + k) % N
+		if (at === undefined) {
+			lanes[i].off = true
+			continue
+		}
+		lanes[i].psi = at * PHASE_STEP_S
+		// sign 1: bins of psi_i − psi_other, so psi_other may not be psi_i − k; −1: of psi_other − psi_i.
+		for (const { other, bins, sign } of touching[i]) {
+			if (!todo.has(other)) continue
+			for (let k = 0; k < N; k++) {
+				const b = (((at - sign * k) % N) + N) % N
+				if (bins[k] && free[other][b]) {
+					free[other][b] = 0
+					left[other]--
+				}
+			}
+		}
+	}
 }
 
 /** The share of vehicles out at time `ms` (Unix ms), by the hour in India (UTC+5:30), eased between hours. */
@@ -140,17 +316,133 @@ export function outShare(ms) {
 	return BY_HOUR[i] + (BY_HOUR[(i + 1) % 24] - BY_HOUR[i]) * (h - i)
 }
 
+/** How far along its lane's pace (s) vehicle `c` is at time `t` (s): its slot's place in the lane's round, `lag` behind. */
+const paceTime = (lane, c, t) => ((((t - (c.lag ?? 0) - lane.psi - c.slot * lane.h) % lane.P) + lane.P) % lane.P)
+
 /**
  * Where vehicle `c` is at time `t` (seconds): { x, y, hdg (compass degrees), fade (0 to 1, fainter near a lane's
- * ends) }, or undefined when it is not out at this hour (`share`, from outShare). A function of the time alone: the
- * lane's pace is run through again and again, faster or slower by the vehicle's own speed against the road's.
+ * ends), s (m along its lane) }, or undefined when it is not out at this hour (`share`, from outShare) or between
+ * rounds of its lane. A function of the time alone (and of `lag`, giveWay's): the lane's pace run round and round.
  */
 export function vehicleAt(traffic, c, t, share) {
 	if (c.rank > share) return undefined
 	const lane = traffic.lanes[c.lane]
+	if (lane.off) return undefined
 	const p = lane.pace
-	const s = reached(p, ((((c.s0 + c.v * t) / lane.speed) % p.total) + p.total) % p.total)
+	let tau = paceTime(lane, c, t)
+	// Between rounds: an operations car waits where it set out from; any other is gone beyond the road's end.
+	if (tau > p.total) {
+		if (!lane.whole) return undefined
+		tau = p.total
+	}
+	const s = reached(p, tau)
 	const [x, y] = along(p, s)
 	const f = facing(p, s, AHEAD_M)
-	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M) }
+	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M), s }
+}
+
+/** Giving way: vehicles brake at up to this (m/s²) for what is ahead, pull away at this (m/s²), and make up lost time at up to this share over their speed. */
+const BRAKE_MS2 = 2.5
+const GAIN_MS2 = 1.2
+const CATCH_UP = 1.25
+/** Caught in an aircraft's way, it backs off at this share of its speed. */
+const BACK = 0.3
+/** They stop this far short (m) of an aircraft's way, and look this far along their lane (m) beyond what it takes to stop. */
+const SHORT_M = 6
+const LOOK_M = 12
+
+/**
+ * Holds back the vehicles that must give way, over `dt` seconds to time `t` (s): one that would drive into an
+ * aircraft's way (`ways`: [{ box: [x0, y0, x1, y1], rects, short }], public/shared/footprint.js rectangles, the aircraft
+ * where it is and where it will be over the next seconds) stops SHORT_M short of it (or −`short`: a turnaround vehicle
+ * is given as a way too, kept only a little clear of) and waits; those behind it on its
+ * lane queue; each moves off with weight (GAIN_MS2) when clear, and makes up the time it lost. What it lost is its
+ * `lag` (s), and `rate` its speed against its pace's (0 standing, 1 on time). Only lanes near a way, or with a vehicle
+ * still behind its time, are looked at. Returns whether any vehicle is held back.
+ */
+export function giveWay(traffic, t, dt, share, ways) {
+	const { lanes, vehicles } = traffic
+	dt = Math.min(Math.max(dt, 0), 0.5)
+	const reach = 120
+	const near = (box) => ways.filter((w) => box[0] < w.box[2] + reach && box[2] > w.box[0] - reach && box[1] < w.box[3] + reach && box[3] > w.box[1] - reach)
+	traffic.boxes ??= lanes.map((l) => l.line.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)], [Infinity, Infinity, -Infinity, -Infinity]))
+	traffic.late ??= new Set()
+	const hot = new Map()
+	lanes.forEach((lane, i) => {
+		if (lane.off) return
+		const w = ways.length ? near(traffic.boxes[i]) : []
+		if (w.length || traffic.late.has(i)) hot.set(i, w)
+	})
+	if (!hot.size) return false
+	const on = new Map()
+	for (const c of vehicles) if (hot.has(c.lane) && c.rank <= share) (on.get(c.lane) ?? on.set(c.lane, []).get(c.lane)).push(c)
+	let held = false
+	for (const [i, list] of on) {
+		const lane = lanes[i]
+		const p = lane.pace
+		const [a, b] = lane.size
+		// Each one's place now (m along the lane, or undefined between rounds), front first.
+		const now = list.map((c) => {
+			const tau = paceTime(lane, c, t)
+			return { c, s: tau > p.total ? undefined : reached(p, tau), v: p.speed[Math.min(p.speed.length - 1, Math.round(reached(p, Math.min(tau, p.total)) / p.step))] }
+		})
+		now.sort((x, y) => (y.s ?? -1) - (x.s ?? -1))
+		let late = false
+		now.forEach((q, k) => {
+			const { c } = q
+			c.rate ??= 1
+			let room = Infinity
+			if (q.s !== undefined) {
+				const look = (q.v * q.v) / (2 * BRAKE_MS2) + SHORT_M + LOOK_M
+				// Only the ways' rectangles within reach of where it can get to before it stops.
+				const [hx, hy] = along(p, q.s)
+				const far = look + a + b + SHORT_M
+				const w = hot.get(i).map((way) => ({ ...way, rects: way.rects.filter((r) => Math.hypot(r.o[0] - hx, r.o[1] - hy) < far + r.a + r.b) })).filter((way) => way.rects.length)
+				// The first place ahead where it would be in an aircraft's way (or within SHORT_M of it): it stops short of
+				// that. Already in it, it drives on out of it if it can be out before the aircraft comes (each rectangle of
+				// a way says when, `t`, s ahead); if not, it backs off the way it came.
+				const at = (d) => {
+					const [x, y] = along(p, q.s + d)
+					const f = facing(p, q.s + d, AHEAD_M)
+					const l = Math.hypot(f[0], f[1]) || 1
+					return [{ o: [x, y], f: [f[0] / l, f[1] / l], r: [f[1] / l, -f[0] / l], a, b }]
+				}
+				const hit = (me) => w.some((way) => overlap(me, way.rects, way.short ?? -SHORT_M))
+				if (w.length && hit(at(0))) {
+					// When the first of the ways it is in comes to where it is, and how far it has to go to be out of them.
+					let comes = Infinity
+					for (const way of w) for (const r of way.rects) if (overlap(at(0), [r], way.short ?? -SHORT_M)) comes = Math.min(comes, r.t ?? 0)
+					// (Pulling away at GAIN_MS2 from the speed it has.)
+					let out = 0
+					while (out < 200 && q.s + out < p.length && hit(at(out))) out += 2
+					const u = Math.max(0, c.rate) * q.v
+					const takes = (out + 2 * a) / Math.max(q.v, 1) + Math.max(0, q.v - u) / GAIN_MS2
+					room = takes < comes - 1 ? Infinity : -1
+				} else
+					for (let d = 2; d <= look && w.length && q.s + d <= p.length; d += 2)
+						if (hit(at(d))) {
+							room = d - 2
+							break
+						}
+				// The one in front on its lane, if it has fallen behind its time: no closer than the lane's gap.
+				// (Its own stopping distance counted in: one on its time, ahead, is never closer than the gap, by construction.)
+				const ahead = now[k - 1]
+				if (ahead?.s !== undefined && (ahead.c.lag ?? 0) > (c.lag ?? 0)) {
+					const gap = ahead.s - q.s - (2 * a + GAP_M)
+					// (Closer than that, with the one in front backing off, it backs off too.)
+					room = gap < 0 && ahead.c.rate < 0 ? -1 : Math.min(room, gap + (ahead.v * Math.max(0, ahead.c.rate)) ** 2 / (2 * BRAKE_MS2))
+				}
+			}
+			// The speed that stops it in the room it has, as its share of its pace's.
+			const want = room === Infinity ? ((c.lag ?? 0) > 0 ? CATCH_UP : 1) : room < 0 ? -BACK : Math.min(CATCH_UP, Math.sqrt(2 * BRAKE_MS2 * Math.max(0, room - 0.5)) / Math.max(q.v, 0.5))
+			const step = (GAIN_MS2 / Math.max(q.v, 0.5)) * dt
+			c.rate = want < c.rate ? Math.max(want, c.rate - 3 * step) : Math.min(want, c.rate + step)
+			c.lag = Math.max(0, (c.lag ?? 0) + (1 - c.rate) * dt)
+			if (!c.lag && c.rate > 1) c.rate = 1
+			if (c.lag > 0 || c.rate < 1) late = held = true
+		})
+		if (late) traffic.late.add(i)
+		else traffic.late.delete(i)
+	}
+	return held
 }

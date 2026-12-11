@@ -107,4 +107,17 @@ for (const [id, s] of flown) {
 		if (id === 'KD718') assert.ok(Math.hypot(s[i].p[0] - s[i - 1].p[0], s[i].p[1] - s[i - 1].p[1]) < 100, `KD718 jumps at ${s[i].t.toFixed(2)} s`)
 	}
 }
+// 7. Drawn on the ground short of the runway: VT-IRO (an ATR on final), VT-NCH, VT-BXS, VT-IZD and VT-TQH were heard
+// in the air on final with a pressure altitude at or below the field's (QNH taken as standard), so put at 0 m and
+// drawn rolling along the ground up to 1.3 km short of 09R, over the highway. Nothing is drawn on the ground on a
+// runway's approach more than 100 m short of its threshold.
+for (const e of airport.runways.flatMap((r) => r.ends)) {
+	const d = [Math.sin((e.hdg * Math.PI) / 180), Math.cos((e.hdg * Math.PI) / 180)]
+	for (const [id, s] of drawn)
+		for (const q of s) {
+			const rel = [q.p[0] - e.pos[0], q.p[1] - e.pos[1]]
+			const along = rel[0] * d[0] + rel[1] * d[1]
+			assert.ok(!(along < -100 && along > -6000 && Math.abs(rel[0] * d[1] - rel[1] * d[0]) < 60), `${id} is drawn on the ground ${(-along).toFixed(0)} m short of ${e.id} at ${q.t.toFixed(1)} s`)
+		}
+}
 console.log('ok')

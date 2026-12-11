@@ -8,12 +8,17 @@ const WAY_MAX_M = 320
 /** Vehicles keep this far to their side of a road's middle (m). */
 const LANE_M = 1.6
 
+/** A waiting place is not used when the straight way from it onto the road passes this close (m) to something in `avoid`. */
+const AVOID_M = 4.5
+
 /**
  * For `service` ({ roads: [{ a: [x, y], b: [x, y] }], parking: [{ pos }], driveOnLeft }), returns
  * way(pos, c): the road (map metres, a list of points) that vehicle number `c` takes to an aircraft whose nose wheel
- * is at `pos`, ending at the road's nearest point to it; undefined where no road serves that place.
+ * is at `pos`, ending at the road's nearest point to it (with `away`, the way it drives off again, from that point);
+ * undefined where no road serves that place. `avoid`: places
+ * ([x, y]) a vehicle cannot drive through, such as the posts the jet bridges stand on.
  */
-export function serviceWays(service) {
+export function serviceWays(service, avoid = []) {
 	if (!service?.roads?.length || !service.parking?.length) return () => undefined
 	const nodes = []
 	const index = new Map()
@@ -38,10 +43,15 @@ export function serviceWays(service) {
 		return best
 	}
 	// Where each waiting place joins the roads.
-	const parks = service.parking.map((s) => ({ pos: s.pos, at: nearest(s.pos, NEAR_ROAD_M) })).filter((s) => s.at >= 0)
+	const clear = (a, b) => avoid.every((p) => {
+		const d = [b[0] - a[0], b[1] - a[1]]
+		const k = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1)))
+		return Math.hypot(a[0] + d[0] * k - p[0], a[1] + d[1] * k - p[1]) > AVOID_M
+	})
+	const parks = service.parking.map((s) => ({ pos: s.pos, at: nearest(s.pos, NEAR_ROAD_M) })).filter((s) => s.at >= 0 && clear(s.pos, nodes[s.at].p))
 	const side = service.driveOnLeft ? 1 : -1
 	const kept = new Map()
-	return (pos, c) => {
+	return (pos, c, away = false) => {
 		const key = `${Math.round(pos[0])},${Math.round(pos[1])}`
 		if (!kept.has(key)) {
 			// From the road nearest the aircraft outwards to every node (roads run both ways unless one-way; the few
@@ -70,6 +80,8 @@ export function serviceWays(service) {
 		const start = from[c % from.length]
 		const way = [start.pos]
 		for (let u = start.at; u !== -1; u = next[u]) way.push(nodes[u].p)
+		// (Driven away, the same road the other way, on the other side of it.)
+		if (away) way.reverse()
 		// Each point moved to the vehicle's side of the road, by the direction it arrives from.
 		const out = way.map((p, i) => {
 			if (!i) return p
@@ -77,7 +89,11 @@ export function serviceWays(service) {
 			const len = Math.hypot(d[0], d[1]) || 1
 			return [p[0] - (d[1] / len) * LANE_M * side, p[1] + (d[0] / len) * LANE_M * side]
 		})
-		// Only its last WAY_MAX_M.
+		// Only its last WAY_MAX_M (driven away, its first).
+		if (away) return trimmed(out.slice().reverse()).reverse()
+		return trimmed(out)
+	}
+	function trimmed(out) {
 		let far = 0
 		for (let i = out.length - 1; i > 0; i--) {
 			far += Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1])

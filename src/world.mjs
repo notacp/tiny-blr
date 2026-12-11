@@ -90,6 +90,15 @@ const RUNWAY_MS = 15
 const EXIT_MS = 13
 /** How hard (m/s²) a landing heard only once it is well down the runway slows on its roll-out (1.5 otherwise). */
 const BRAKE_LATE_MS2 = 2.2
+/** A landing touches down this far beyond the runway's threshold (m). */
+const TOUCHDOWN_M = 400
+/**
+ * An aircraft heard in the air, lined up on final, is never put lower than a path this steep (degrees) down to where it
+ * would touch down. Pressure altitude near the field can read at or below the field's own height (QNH unknown, so
+ * taken as standard; 25 ft steps), and was drawing arrivals rolling along the ground a kilometre short of 09R (VT-IRO
+ * on 3 Dec, over the highway). The ILS is 3°: 2° only lifts readings that must be wrong.
+ */
+const FLOOR_DEG = 2
 /**
  * A departure waits this far short of the runway's edge, and those behind it this far apart, in m. It is never played
  * lining up or taking off from its plan alone: only a report on the runway or in the air shows it going.
@@ -236,6 +245,14 @@ export class World {
 		if (!pair) return undefined
 		if (dir === undefined) return pair.find((e) => e.id.startsWith(this.activeDir(now ?? Date.now()))) ?? pair[0]
 		return Math.abs(angDiff(dir, pair[0].hdg)) < 90 ? pair[0] : pair[1]
+	}
+
+	/** The least height (m) an airborne fix `f` lined up on final can be at: FLOOR_DEG down to its touchdown point; 0 when not on final. */
+	glideFloor(f) {
+		const end = this.finalFor(f)
+		if (!end) return 0
+		const short = TOUCHDOWN_M - dot([f.x - end.pos[0], f.y - end.pos[1]], unit(end.hdg))
+		return Math.max(0, short) * Math.tan((FLOOR_DEG * Math.PI) / 180)
 	}
 
 	/** The runway end an airborne aircraft is lined up to land on, if any. */
@@ -762,7 +779,9 @@ export class World {
 			if (r.ground && r.acc !== undefined && r.acc < GROUND_NACP_MIN && tr.fixes.length) continue
 			const who = this.identity.get(r.hex)
 			Object.assign(tr, { callsign: r.callsign ?? tr.callsign, reg: r.reg ?? tr.reg ?? who?.reg, type: r.type ?? tr.type ?? who?.type, cat: r.cat ?? tr.cat, src: r.src })
-			this.addFix(tr, { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }, now)
+			const fix = { t: r.t, x: r.x, y: r.y, z: r.ground ? 0 : aboveField(r.altFt, qnh), altFt: r.altFt, gs: r.gs, trk: r.trk, vs: r.vs, ground: r.ground }
+			if (!r.ground) fix.z = Math.max(fix.z, this.glideFloor(fix))
+			this.addFix(tr, fix, now)
 		}
 		for (const tr of [...this.tracks.values()]) {
 			if (tr.synthetic) continue
@@ -1111,7 +1130,7 @@ export class World {
 			if (end && tr.role === 'arr') {
 				const dir = unit(end.hdg)
 				const v = clamp(last.gs, 58, 90)
-				let down = [end.pos[0] + dir[0] * 400, end.pos[1] + dir[1] * 400]
+				let down = [end.pos[0] + dir[0] * TOUCHDOWN_M, end.pos[1] + dir[1] * TOUCHDOWN_M]
 				// Heard already over the runway beyond where it would touch down: it lands a moment ahead of where it is, never
 				// back behind it, and brakes harder to make an exit ahead (BRAKE_LATE_MS2).
 				const late = dot([p[0] - down[0], p[1] - down[1]], dir) > -3 * v
@@ -1609,7 +1628,12 @@ export class World {
 		// to F, then `extra` over the way across, then the truth's own from where the line joins it, at `from`.
 		const phaseOf = (list, t) => list.filter((ph) => ph[0] <= t).at(-1)?.[1] ?? list[0]?.[1]
 		const said = (from, extra = []) => {
-			const was = (tr.phases ?? tr.plan.phases).filter((ph, i, all) => ph[0] < F && (ph[0] > F - HISTORY_MS || !(all[i + 1]?.[0] <= F - HISTORY_MS)))
+			const old = tr.phases ?? tr.plan.phases
+			const was = old.filter((ph, i, all) => ph[0] < F && (ph[0] > F - HISTORY_MS || !(all[i + 1]?.[0] <= F - HISTORY_MS)))
+			// What it was doing up to F stays said even when no stage of it began before F: the list's first stage holds from
+			// the first, so without this one beginning later (parked, at the end of the way across) was said from the start.
+			// (VT-IIW, still taxiing 200 m to stand 14, was drawn parked and sent stairs and a bus.)
+			if (!was.length && old.length) was.push([F - 1, phaseOf(old, F)])
 			tr.phases = [...was, ...extra, [from, phaseOf(tr.plan.phases, from)], ...tr.plan.phases.filter((ph) => ph[0] > from)]
 		}
 		const pin = (q, t) => (q.h === undefined ? [t, ...q.p, ...q.vel] : [t, ...q.p, ...q.vel, q.h])

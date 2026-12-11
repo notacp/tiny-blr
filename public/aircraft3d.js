@@ -1617,8 +1617,13 @@ export function buildService(shape) {
 		// The baggage train, out beyond the wing tip side of the forward hold: the tractor ahead, three carts behind
 		// (3.6 m apart), drawn about a spot 5.3 m behind the tractor's middle. On a widebody it waits further forward,
 		// beside the loader: back by the hold it would be hidden under the wing and the inner engine.
-		const x = L / 2 - (wide ? 0.16 : 0.36) * L
-		out.tug = { g: train([['baggage_tractor', 5.3], ...[1.4, -2.2, -5.8].map((dx) => [wide ? 'container_dolly' : 'baggage_cart', dx])]), at: spot(x - 4, right(13)), beacon: beaconOf('baggage_tractor').add(new THREE.Vector3(5.3, 0, 0)) }
+		// Its last cart stays 4 m ahead of the wing's ground (public/shared/footprint.js: 0.3 L behind the nose wheel,
+		// 0.1 L either side of that), not under it, with room to turn in there.
+		const g = train([['baggage_tractor', 5.3], ...[1.4, -2.2, -5.8].map((dx) => [wide ? 'container_dolly' : 'baggage_cart', dx])])
+		g.computeBoundingBox()
+		const clear = noseX - 0.3 * L + Math.max(1.5, 0.1 * L) + 4 - g.boundingBox.min.x
+		const x = Math.max(L / 2 - (wide ? 0.16 : 0.36) * L - 4, clear)
+		out.tug = { g, at: spot(x, right(13)), beacon: beaconOf('baggage_tractor').add(new THREE.Vector3(5.3, 0, 0)) }
 	}
 	out.fuel = { g: fromPack('fuel_dispenser'), at: spot(0.05 * L - 0.5, -(S * 0.2 + 3)), beacon: beaconOf('fuel_dispenser') }
 	{
@@ -1630,14 +1635,18 @@ export function buildService(shape) {
 			move: (k, into) => into.makeTranslation(BODY_FORWARD * eased((k - 0.6) / 0.4), lift * eased(k / 0.6), 0),
 		}
 	}
-	out.gpu = { g: fromPack('gpu'), at: spot(L / 2 - 0.08 * L, right(3)), beacon: beaconOf('gpu') }
+	// Its cable reaches 3.5 m to its left, to the nose: it stands far enough out for that to stay off the fuselage's ground
+	// (public/shared/footprint.js: 0.055 L either side).
+	out.gpu = { g: fromPack('gpu'), at: spot(L / 2 - 0.08 * L, -Math.max(R + 3, 0.055 * L + 3.5 + 0.2)), beacon: beaconOf('gpu') }
 	{
 		// Where there is no bridge: stairs square to the fuselage at the front left door (their platform's edge is
 		// 3.95 m ahead of their middle), and the bus alongside, beyond the stairs' foot.
 		// shortcut: the platform is 3.4 m up for every type, a narrowbody's sill; a widebody's door is higher. A second model when it shows.
+		// (Their platform stops at the fuselage's ground as public/shared/footprint.js has it, 0.055 L either side, where
+		// that is wider than the fuselage. The bus stands facing aft, so as to come in from ahead, clear of the wing.)
 		const x = L / 2 - 0.13 * L
-		out.stairs = { g: fromPack('passenger_stairs'), at: [...spot(x, R + 4.15), -Math.PI / 2], beacon: beaconOf('passenger_stairs') }
-		out.bus = { g: fromPack('apron_bus'), at: [...spot(x + 2, R + 14), 0], beacon: beaconOf('apron_bus') }
+		out.stairs = { g: fromPack('passenger_stairs'), at: [...spot(x, Math.max(R, 0.055 * L) + 4.15), -Math.PI / 2], beacon: beaconOf('passenger_stairs') }
+		out.bus = { g: fromPack('apron_bus'), at: [...spot(x + 2, R + 14), Math.PI], beacon: beaconOf('apron_bus') }
 	}
 	if (wide) loader('belt2', -L / 2 + 0.3 * L + 1.2)
 	return out

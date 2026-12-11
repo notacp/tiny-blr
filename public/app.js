@@ -5,6 +5,7 @@ import { drawPlane, wheelbase } from './plane.js'
 import { separate, clearOfLive } from './separation.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
+import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
@@ -516,6 +517,44 @@ const phaseAt = (ac, t) => {
 	return name ?? (ac.role === 'over' ? 'overflight' : ac.ground ? 'on the ground' : 'in the air')
 }
 
+/**
+ * Ground vehicles keep out of where an aircraft on the ground is and will be over this many seconds of its line (10 s
+ * would do for one about to cross a taxiway; an apron bus at walking pace takes longer than that to be across one).
+ */
+const WAY_AHEAD_S = 20
+/** A parked aircraft's line is read this far ahead (s) for when it moves off, for its turnaround's vehicles to go. */
+const LEAVE_LOOK_S = 30
+
+/**
+ * The ground an aircraft on the ground covers now and over the next WAY_AHEAD_S seconds of its line, a footprint
+ * (public/shared/footprint.js) a second, with the box round them: { id, box: [x0, y0, x1, y1], rects }. Undefined
+ * for one in the air, or parked and staying put.
+ */
+function wayAhead(entry, it) {
+	if (it.z > 1) return undefined
+	const rects = []
+	let moves = it.towed || it.speed > 0.3
+	for (let s = 0; s <= WAY_AHEAD_S; s++) {
+		const q = at(entry.ac.path, it.tau + s, 1)
+		if (q.p[2] > 1) break
+		if (Math.hypot(q.p[0] - it.x, q.p[1] - it.y) > 0.5) moves = true
+		const hdg = q.h ?? (q.dir ? (Math.atan2(q.dir[0], q.dir[1]) * 180) / Math.PI : it.hdg)
+		// (Each rectangle says how many seconds ahead it is, `t`.)
+		for (const r of footprint(s ? [q.p[0], q.p[1]] : [it.x, it.y], s ? hdg : it.hdg, entry.ac.type, entry.ac.cat)) rects.push({ ...r, t: s })
+	}
+	// (Standing on its stand and staying there, it is no one's way; standing out on the taxiways, it is.)
+	if (!moves && it.phase === 'parked') return undefined
+	const box = [Infinity, Infinity, -Infinity, -Infinity]
+	for (const r of rects) {
+		const e = r.a + r.b
+		box[0] = Math.min(box[0], r.o[0] - e)
+		box[1] = Math.min(box[1], r.o[1] - e)
+		box[2] = Math.max(box[2], r.o[0] + e)
+		box[3] = Math.max(box[3], r.o[1] + e)
+	}
+	return { id: it.id, box, rects }
+}
+
 /** What the live canvas last showed (see `frame`); it is drawn again only when this changes. */
 let liveShown
 
@@ -545,6 +584,7 @@ function frame(ts) {
 	const t = serverNow() / 1000 - followDelay(dt)
 
 	items = []
+	const ways = []
 	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
 	const list = [...movers.values()]
 	for (const e of list) e.id = e.ac.id
@@ -574,6 +614,18 @@ function frame(ts) {
 		it.steer = entry.steer = (entry.steer ?? 0) + (aim - (entry.steer ?? 0)) * ease('steer')
 		entry.hdg = it.hdg
 		it.soon = phase === 'parked' && (ac.phases ?? []).some(([at, n]) => n === 'pushback' && at > m.tau && at - m.tau < BEACON_BEFORE_S)
+		// When its pushback is planned (s from now), for its turnaround's vehicles to have driven away by then.
+		// Most pushbacks are known only from the line, a few seconds ahead of what is drawn: when it first moves.
+		if (phase === 'parked') {
+			const push = (ac.phases ?? []).find(([at, n]) => n === 'pushback' && at > m.tau)
+			if (push) it.pushIn = push[0] - m.tau
+			for (let s = 1; s <= LEAVE_LOOK_S && !(it.pushIn <= s); s++) {
+				const q = at(ac.path, m.tau + s, 1).p
+				if (Math.hypot(q[0] - it.x, q[1] - it.y) > 0.3) it.pushIn = s
+			}
+		}
+		const way = wayAhead(entry, it)
+		if (way) ways.push(way)
 		// High up, it leaves a contrail.
 		const trail = trails.get(ac.id) ?? []
 		if (it.z > 7500 && (!trail.length || ts - trail.at(-1)[3] > 400)) trail.push([it.x, it.y, it.z, ts])
@@ -631,10 +683,10 @@ function frame(ts) {
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
 				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed || (showTug && it.phase === 'parked'), ghost: it.parked?.assumed,
-				serviced: it.phase === 'parked', phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
+				serviced: it.phase === 'parked', pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
-		models.update(drawn, { view, night, sun, shadow })
+		models.update(drawn, { view, night, sun, shadow, ways })
 		// The live canvas is drawn again only when something on it has changed: the view, the weather's step, a
 		// flashing light, smoke or a contrail fading, a label or the selected aircraft's route moving (to a quarter of
 		// a pixel), or the server's latest word.
