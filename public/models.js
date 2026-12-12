@@ -19,6 +19,8 @@
 import * as THREE from './vendor/three.min.js'
 import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, carsFor, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
+import { yardLamps } from './shared/layout.js'
+import { boundaries } from './boundaries.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare, giveWay } from './traffic.js'
@@ -708,6 +710,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const masts = buildMasts(airport.aprons ?? [])
 	const mastMesh = new THREE.Mesh(masts.geometry, painted)
 	scene.add(mastMesh)
+	const kindShapes = Object.fromEntries(TREE_KINDS.map(({ kind }) => [kind, treeKindShape(kind)]))
+	const showBoundaries = bake ? undefined : boundaries(airport, scene, livePainted, grounded, kindShapes.neem)
+	if (!bake) for (const pos of yardLamps(airport)) masts.heads.push([...pos, 7.5])
 	const lampHeads = new THREE.Points(
 		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(masts.heads.flatMap(([x, y, z]) => [x, z, -y]), 3)),
 		new THREE.PointsMaterial({ map: glow, color: '#ffe6b0', size: 16, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
@@ -761,7 +766,6 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// `baked()`, once the page knows where the tiles reach.
 	const { trees: treeList, lamps: postList } = propsFor(airport)
 	const houseList = airport.ground?.plots?.houses ?? []
-	const kindShapes = Object.fromEntries(TREE_KINDS.map(({ kind }) => [kind, treeKindShape(kind)]))
 	const pair = () => ({ on: new THREE.Group(), off: new THREE.Group() })
 	const trees = pair()
 	const lampPosts = pair()
@@ -1448,6 +1452,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				mesh.visible = mesh.userData.shade.visible = !onTiles && s > 0.3
 				mesh.userData.shade.count = mesh.count
 			}
+			showBoundaries?.(s)
 			bayLines.visible = !onTiles && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)

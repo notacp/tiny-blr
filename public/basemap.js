@@ -4,6 +4,9 @@ import { TILT } from './view.js'
 import { groundPattern } from './textures.js'
 import { propsFor } from './props.js'
 import { addLandmarks, fireStand } from './shared/landmarks.js'
+import { drawYard } from './yard.js'
+import { FIELD } from './infield.js'
+import { ROAD_WIDTH, yardLamps } from './shared/layout.js'
 
 const C = {
 	land: '#d5dcc0',
@@ -79,7 +82,6 @@ const SOFT_M = 1.5
 const SOFT_FROM = 1.5
 /** A stand's red equipment boxes: side (m), how far ahead of the nose wheel's stop (m) and out to each side (m). */
 const EQUIPMENT_BOX_M = [3.5, 6, 9]
-const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
 
 const box = (pts) => {
 	let b = [Infinity, Infinity, -Infinity, -Infinity]
@@ -295,6 +297,13 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 				}
 			}
 		}
+		if (airport.ground.field && hits(FIELD, seen)) {
+			ctx.save()
+			ctx.translate(FIELD[0], FIELD[3])
+			ctx.scale(1, -1)
+			ctx.drawImage(airport.ground.field, 0, 0)
+			ctx.restore()
+		}
 		// Close up, a fine grain of grass and earth over it, so that it reads as ground and not as a blurred photograph.
 		if (s >= TEXTURE_FROM) {
 			ctx.globalAlpha = GROUND_GRAIN
@@ -418,6 +427,11 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	}
 	ctx.stroke()
 	ctx.lineCap = 'round'
+	// The generic stand pads extend beyond the apron. Paint the surveyed
+	// service yard over their ends so its cross lanes stay connected.
+	for (const lot of airport.parking ?? []) {
+		if (lot.use === 'ground-service' && hits(lot.box, seen)) drawYard(ctx, lot, ground('concrete', '#ada99e'), ground('asphalt', '#848382'), s)
+	}
 	// Shoulders, then the taxiways; close up, an ink line outside the shoulders first.
 	for (const [extra, colour] of s >= INK_FROM ? [[9 + 2 * INK_M, INK], [9, C.shoulder], [0, C.taxiway]] : s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
 		ctx.strokeStyle = colour === INK ? INK : ground('asphalt', colour)
@@ -758,20 +772,27 @@ export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(
 			const nodes = airport.graph.nodes
 			for (const [a, , kind] of airport.graph.edges) if (kind === 0 && hits([nodes[a][0], nodes[a][1], nodes[a][0], nodes[a][1]], seen)) lamp(nodes[a][0], nodes[a][1], '#6bf0a0', size * 0.6, 2)
 		}
-		// Floodlit aprons.
-		for (const st of airport.stands) {
-			const q = v.project(st.pos[0], st.pos[1], 0)
-			const rad = 46 * s
-			if (rad < 3) continue
-			const g = ctx.createRadialGradient(q[0], q[1], 0, q[0], q[1], rad)
+		// Foreshorten the gradient and the footprint together, so the light
+		// fades to transparent on the north and south edges too.
+		ctx.save()
+		ctx.scale(1, TILT)
+		ctx.globalAlpha = 1
+		const flood = ([x, y], radius) => {
+			const rad = radius * s
+			if (rad < 3) return
+			const [u, vScreen] = v.project(x, y, 0)
+			const h = vScreen / TILT
+			const g = ctx.createRadialGradient(u, h, 0, u, h, rad)
 			g.addColorStop(0, `rgb(255 236 190 / ${0.22 * night})`)
 			g.addColorStop(1, 'rgb(255 236 190 / 0)')
-			ctx.globalAlpha = 1
 			ctx.fillStyle = g
 			ctx.beginPath()
-			ctx.ellipse(q[0], q[1], rad, rad * TILT, 0, 0, 7)
+			ctx.arc(u, h, rad, 0, 7)
 			ctx.fill()
 		}
+		for (const st of airport.stands) flood(st.pos, 46)
+		for (const [x, y] of yardLamps(airport)) flood([x, y - 10], 26)
+		ctx.restore()
 		ctx.globalAlpha = 1
 	}
 }

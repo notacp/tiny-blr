@@ -1,9 +1,9 @@
 // Turns an OpenStreetMap extract of the airport into the model's own map: everything in local metres, with a
 // taxi graph (taxiways, runways and a lead-in to every stand) that aircraft are routed along.
+import { MAP_VERSION, YARD } from '../public/shared/layout.js'
 import { ORIGIN, toXY, bearing, dist, angDiff } from '../public/shared/geo.js'
 
-/** Bumped whenever the map gains something new, so that a kept map is built again. 2: car parks. */
-export const MAP_VERSION = 2
+export { MAP_VERSION }
 
 const r1 = (v) => Math.round(v * 10) / 10
 const pt = (n) => {
@@ -75,23 +75,27 @@ export function convert(osm) {
 
 	// Every tagged area, whether drawn as one closed way or as a multipolygon.
 	const areas = []
-	for (const w of ways.values()) if (w.tags && closed(w)) areas.push({ tags: w.tags, poly: line(w.nodes) })
-	for (const r of rels) if (r.tags?.type === 'multipolygon') for (const poly of rings(r)) areas.push({ tags: r.tags, poly })
+	for (const w of ways.values()) if (w.tags && closed(w)) areas.push({ osm: w.id, tags: w.tags, poly: line(w.nodes) })
+	for (const r of rels) if (r.tags?.type === 'multipolygon') for (const poly of rings(r)) areas.push({ osm: -r.id, tags: r.tags, poly })
 
 	const buildings = []
 	const parking = []
 	const aprons = []
 	const cover = []
 	const airfield = []
-	for (const { tags: t, poly } of areas) {
+	for (const { osm, tags: t, poly } of areas) {
 		if (poly.length < 4) continue
 		const isBuilding = (t.building && t.building !== 'no') || t.aeroway === 'terminal' || t.aeroway === 'hangar' || t.aeroway === 'tower'
 		if (isBuilding) {
 			const kind = t.aeroway === 'terminal' ? 'terminal' : t.aeroway === 'tower' ? 'tower' : t.aeroway === 'hangar' || t.building === 'hangar' ? 'hangar' : t.building === 'roof' ? 'roof' : 'building'
 			buildings.push({ poly, h: height(t), kind, ...(t.name ? { name: t.name } : {}), ...(t.ref ? { ref: t.ref } : {}) })
 		} else if (t.aeroway === 'apron') aprons.push({ poly, ...(t.disused === 'yes' ? { disused: true } : {}) })
-		else if (t.amenity === 'parking' && !['underground', 'multi-storey', 'rooftop'].includes(t.parking)) parking.push({ poly })
-		else if (t.aeroway === 'aerodrome') airfield.push(poly)
+		else if (t.amenity === 'parking' && !['underground', 'multi-storey', 'rooftop'].includes(t.parking)) {
+			// Staff car parks can be restricted too. Keep all lots in source order
+			// because each one seeds its parked cars by its position in the list.
+			const yard = osm === YARD || t.name === 'Ground Vehicle Parking'
+			parking.push({ poly, osm, name: t.name, access: t.access, use: yard ? 'ground-service' : 'cars' })
+		} else if (t.aeroway === 'aerodrome') airfield.push(poly)
 		else {
 			const hit = COVER.find(([test]) => test(t))
 			if (hit) cover.push({ kind: hit[1], poly })
@@ -142,9 +146,17 @@ export function convert(osm) {
 	const jetBridges = []
 	const roads = []
 	const rail = []
+	const barriers = []
 	for (const w of ways.values()) {
 		const t = w.tags
 		if (!t) continue
+		if (t.barrier === 'wall' || t.barrier === 'fence') {
+			// The airport perimeter is also the aerodrome polygon. The two
+			// shorter walls belong to the cargo village and Terminal 2.
+			if (t.aeroway === 'aerodrome' || w.id === 251882750 || w.id === 1389717032) {
+				barriers.push({ osm: w.id, kind: t.barrier, line: line(w.nodes) })
+			}
+		}
 		if (t.aeroway === 'runway') {
 			const l = line(w.nodes)
 			const a = l[0]
@@ -216,6 +228,7 @@ export function convert(osm) {
 		aprons,
 		buildings,
 		parking,
+		barriers,
 		jetBridges,
 		stands,
 		holds,

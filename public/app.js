@@ -11,6 +11,8 @@ import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
 import { createTiles } from './tiles.js'
+import { loadField } from './infield.js'
+import { MAP_VERSION } from './shared/layout.js'
 import { flightCard, welcome, liveLine, weatherLine, troubleLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
 import { ATC_TOWER, FIRE_STATION } from './shared/landmarks.js'
 
@@ -1327,7 +1329,7 @@ const sky = () => {
 }
 
 try {
-	const res = await fetch('/api/airport')
+	const res = await fetch(`/api/airport?v=${MAP_VERSION}`)
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
 	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
@@ -1344,6 +1346,12 @@ try {
 		// The trees found in the canopy height map (tools/ground/trees.py), for props.js.
 		const mapped = await fetch('/ground/trees.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
 		if (mapped && airport.ground) airport.ground.trees = mapped.trees
+		if (airport.ground && (bake || !tilesOn())) {
+			airport.ground.field = await loadField().catch((err) => {
+				if (bake) throw err
+				console.warn('Using the base infield colours', err)
+			})
+		}
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1', outline: +(params.get('outline') ?? 1), probe: params.get('probe') === '1' ? { render: false } : undefined })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).

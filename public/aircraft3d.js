@@ -147,16 +147,15 @@ function fromPack(name) {
 	return g
 }
 
-/** Packed vehicles as one geometry, each `dx` metres forward of the origin: a tractor and what it tows. `units`: [[name, dx], …]. */
-function train(units) {
+/** Packed vehicles as one geometry, with their individual colours. */
+function combineVehicles(geometries) {
 	const pos = []
 	const nor = []
 	const col = []
 	const idx = []
-	for (const [name, dx] of units) {
-		const g = fromPack(name)
+	for (const g of geometries) {
 		const base = pos.length / 3
-		g.getAttribute('position').array.forEach((v, k) => pos.push(k % 3 ? v : v + dx))
+		pos.push(...g.getAttribute('position').array)
 		nor.push(...g.getAttribute('normal').array)
 		col.push(...g.getAttribute('color').array)
 		for (const k of g.getIndex().array) idx.push(base + k)
@@ -167,6 +166,15 @@ function train(units) {
 	out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
 	out.setIndex(idx)
 	return out
+}
+
+/** A tractor and what it tows, each unit dx metres forward of the origin. */
+function train(units) {
+	return combineVehicles(units.map(([name, dx]) => fromPack(name).translate(dx, 0, 0)))
+}
+
+export function storedVehicles(units) {
+	return combineVehicles(units.map(({ kind, pos: [x, y], angle }) => fromPack(kind).rotateY(angle).translate(x, 0, -y)))
 }
 
 /** Where a packed vehicle's amber beacon is, in its own frame. */
@@ -1527,6 +1535,7 @@ export function carsFor(parking) {
 	const out = []
 	const bays = []
 	parking.forEach((lot, n) => {
+		if (lot.use === 'ground-service') return
 		const ring = lot.poly
 		if (area(ring) < 300) return
 		const rnd = seeded(n * 104729 + 7)

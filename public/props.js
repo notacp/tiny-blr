@@ -2,6 +2,7 @@
 // and lamp posts along the main roads. Laid out at random but from fixed seeds, so they stay put and every bake
 // matches. Shared by the 3D layer (models.js, which draws them) and the base map (basemap.js, which paints their
 // shadows). Ground metres throughout: x east, y north.
+import { ROAD_WIDTH } from './shared/layout.js'
 import { T2 } from './shared/landmarks.js'
 import { TREE_KINDS } from './aircraft3d.js'
 /** Terminal 2's garden: more palms and rain trees. */
@@ -25,7 +26,7 @@ const LAMP_EVERY_M = 38
 const LAMP_OFF_M = 1.5
 /** Roads that get lamp posts, and how wide each class is (m), as basemap.js draws them. */
 const LIT = new Set(['motorway', 'trunk', 'primary', 'secondary'])
-export const ROAD_WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9, unclassified: 7, residential: 6, service: 5 }
+export { ROAD_WIDTH }
 /** With mapped trees (tools/ground/trees.py): a placed tree is kept if no mapped one is within this (m, to a cell either way). */
 const MAPPED_NEAR_M = 10
 /** ...at most this many trees in all (the 3D layer's budget, docs/SMOOTHNESS.md §3.4), and none taller than this (m). */

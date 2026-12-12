@@ -386,3 +386,25 @@ not seen working; `feeds.nowcast()` and `weatherFrom()` were run by hand. There 
 The server logs one line an hour (UTC) for each source: its answers, the aircraft and the aircraft on the ground in
 them on average, and the most in one answer (`heard in 2026-12-03T09Z: adsbLol …; adsbFi …`). Not seen running, for
 the same reason. Step 2 waits on the owner's email to airplanes.live.
+
+### Terminal 2 and the service yard, 12 Dec 2026
+
+Map version 3 keeps the OpenStreetMap identifier, name, access and use of each parking area.
+Way 840025691 is Ground Vehicle Parking. Other restricted lots can still hold passenger cars.
+Keep the source order because each lot's index seeds its cars and bay markings.
+
+The airport perimeter, cargo village and short Terminal 2 wall follow OpenStreetMap ways
+252746837, 251882750 and 1389717032. The longer planted strip by the terminal is illustrative.
+`public/shared/layout.js` leaves openings for mapped roads, service routes and rail. The 3D
+walls, landscaping and spare equipment in `public/boundaries.js` appear over either map.
+They do not enter the routing graph. The yard markings and the mown verge are design choices.
+
+Between Terminal 2 and taxiway G, `public/infield.js` uses the annual vegetation index in
+`public/ground/green.png` at 10 m intervals to vary the soil and grass colours. Finer texture
+comes from a fixed seed. The layer is drawn before the pavement. The vector map can fall back
+to the regular infield colours if the vegetation data is missing.
+
+For a release, use a version 3 map in `data/airport.json` and rebuild the Worker map. Changes
+to the yard surface or infield require fresh plain and styled tiles including the coarser levels.
+The regular bake skips files already on disk. Keep a backup and use a clean bake for a full
+rebuild. Check `node test/layout.mjs` and `python3 tools/bake/seamcheck.py` before publishing.
