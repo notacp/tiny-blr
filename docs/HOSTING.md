@@ -163,6 +163,9 @@ not set it up without the owner.
 
 ### 6.1 The request limit, prepared and not applied (12 Dec 2026)
 
+**Superseded by docs/LAUNCH.md §2** (built, not deployed): 120 a minute per route and address, in `worker/api.mjs`,
+with the page backing off (`public/shared/net.js`). The draft below is kept as it was.
+
 A workers.dev address has no Cloudflare zone, so a dashboard rate-limiting rule (WAF) cannot apply to it; that needs a
 custom domain. On workers.dev the limit is the Workers Rate Limiting binding
 (https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/), checked in `worker/index.mjs`. Only

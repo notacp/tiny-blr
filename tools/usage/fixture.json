@@ -1,0 +1,22 @@
+{
+	"data": {
+		"viewer": {
+			"accounts": [
+				{
+					"workers": [
+						{ "sum": { "requests": 800, "errors": 0 }, "dimensions": { "scriptName": "tiny-blr", "datetimeHour": "2026-12-11T23:00:00Z" } },
+						{ "sum": { "requests": 3100, "errors": 2 }, "dimensions": { "scriptName": "tiny-blr", "datetimeHour": "2026-12-12T10:00:00Z" } },
+						{ "sum": { "requests": 900, "errors": 0 }, "dimensions": { "scriptName": "other-worker", "datetimeHour": "2026-12-12T10:00:00Z" } },
+						{ "sum": { "requests": 2400, "errors": 1 }, "dimensions": { "scriptName": "tiny-blr", "datetimeHour": "2026-12-12T11:00:00Z" } },
+						{ "sum": { "requests": 700, "errors": 0 }, "dimensions": { "scriptName": "other-worker", "datetimeHour": "2026-12-12T11:00:00Z" } }
+					],
+					"objects": [
+						{ "sum": { "requests": 4200 }, "dimensions": { "datetimeHour": "2026-12-12T10:00:00Z" } },
+						{ "sum": { "requests": 4300 }, "dimensions": { "datetimeHour": "2026-12-12T11:00:00Z" } }
+					]
+				}
+			]
+		}
+	},
+	"errors": null
+}
