@@ -53,6 +53,10 @@ DOCS = {
 	'737ng': ('boeing-737ng.pdf', 'Boeing D6-58325-7, 737 Airplane Characteristics for Airport Planning (737-600/700/800/900), rev C, Oct 2025', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/737NG_REV_C.pdf'),
 	'787': ('boeing-787.pdf', 'Boeing D6-58333, 787 Airplane Characteristics for Airport Planning, rev Q, Oct 2025', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/787_ACAP_Rev_Q.pdf'),
 	'777': ('boeing-777lr.pdf', 'Boeing D6-58329-2, 777-200LR/-300ER/-Freighter Airplane Characteristics for Airport Planning, rev G, Dec 2024', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/777-200LR-300ER-F_Rev_G.pdf'),
+	'747-8': ('boeing-747-8_Rev_E.pdf', 'Boeing D6-58326-3, 747-8 Airplane Characteristics for Airport Planning, rev E, Jan 2026', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/747-8_Rev_E.pdf'),
+	'757': ('boeing-757_Rev_H.pdf', 'Boeing D6-58327, 757-200/-300 Airplane Characteristics for Airport Planning, rev H, Dec 2024', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/757_Rev_H.pdf'),
+	'767': ('boeing-767_REV_K.pdf', 'Boeing D6-58328, 767 Airplane Characteristics for Airport Planning, rev K, Dec 2024', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/767_REV_K.pdf'),
+	'777-200': ('boeing-777-200-200ER-300_Rev_E.pdf', 'Boeing D6-58329, 777-200/-200ER/-300 Airplane Characteristics for Airport Planning, rev E, Dec 2024', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/777-200-200ER-300_Rev_E.pdf'),
 	'747': ('boeing-747-400.pdf', 'Boeing D6-58326-1, 747-400 Airplane Characteristics for Airport Planning, rev F, Dec 2024', 'https://www.boeing.com/content/dam/boeing/v2/airports/acaps/747-400_Rev_F.pdf'),
 }
 
@@ -81,7 +85,7 @@ TYPES = {
 	'A359': {'doc': 'a350', 'figure': '2-2-0 figure 2-2-0-991-001-A01 (A350-900), pages 2-3 of 2-2-0', 'views': {
 		'side': {'page': 50, 'image': 1, 'clip': (150, 200, 1820, 680), 'how': 'image', 'ink': 245, 'open': 3, 'ground': True},
 		'front': {'page': 50, 'image': 1, 'clip': (200, 1300, 1840, 1790), 'how': 'image', 'ink': 245, 'open': 3, 'ground': 0.2},
-		'plan': {'page': 51, 'image': 1, 'clip': (150, 150, 1930, 1950), 'how': 'image', 'ink': 245, 'open': 3}}},
+		'plan': {'page': 51, 'image': 1, 'clip': (150, 150, 1930, 1950), 'how': 'image', 'ink': 245, 'open': 1}}},
 	'B38M': {'doc': '737max', 'figure': '2.2.2 General Dimensions: Model 737-8 / -8-200 / BBJ MAX 8, page 2-10', 'views': {
 		'plan': {'page': 26, 'image': 0, 'clip': (200, 95, 1200, 1002), 'how': 'image', 'open': 2,
 			'erase': [(224, 95, 232, 538), (1180, 160, 1193, 374), (455, 434, 536, 450), (1000, 900, 1200, 1002), (796, 95, 815, 117), (836, 95, 848, 118), (785, 118, 829, 125)]},
@@ -93,9 +97,55 @@ TYPES = {
 		'plan': {'page': 35, 'clip': (130, 112, 500, 447), 'how': 'lines', 'erase': [(450, 395, 500, 447)]},
 		'side': {'page': 35, 'clip': (130, 398, 500, 520), 'how': 'lines', 'erase': [(280, 395, 395, 447)], 'open': 2},
 		'front': {'page': 35, 'clip': (140, 536, 478, 660), 'how': 'lines', 'open': 2}}},
+	'B789': {'doc': '787', 'figure': '2.2.2 General Dimensions: Model 787-9, page 2-6', 'views': {
+		'plan': {'page': 22, 'image': 0, 'clip': (20, 0, 1100, 1003), 'how': 'image', 'open': 2,
+			'erase': [(28, 0, 40, 468), (1062, 120, 1072, 335), (310, 332, 368, 344), (40, 10, 670, 22), (40, 52, 640, 64), (741, 30, 750, 70), (940, 900, 1100, 1005)]},
+		'side': {'page': 22, 'image': 0, 'clip': (20, 915, 1100, 1205), 'how': 'image', 'open': 2, 'ground': True,
+			'erase': [(650, 915, 760, 1003), (250, 1005, 262, 1063), (132, 1190, 510, 1206), (32, 1190, 105, 1206), (20, 1150, 32, 1206)]},
+		'front': {'page': 22, 'image': 0, 'clip': (60, 1325, 1110, 1612), 'how': 'image', 'open': 2, 'ground': 0.2,
+			'erase': [(440, 1376, 590, 1390), (617, 1376, 995, 1390), (995, 1365, 1110, 1400)]}}},
+	# The 747-8's page is a 974 × 1281 scan (0.1 m a pixel) under a grid as black as the drawing: not traced.
+	'B748': {'doc': '747-8', 'figure': '2.2.1 General Dimensions: Model 747-8F, page 2-4', 'views': {}},
+	'B77L': {'doc': '777', 'figure': '2.2.3 General Dimensions: Model 777F, page 2-5', 'views': {
+		'plan': {'page': 19, 'clip': (180, 122, 452, 397), 'how': 'lines', 'open': 2},
+		'side': {'page': 19, 'clip': (180, 398, 452, 482), 'how': 'lines', 'open': 2, 'keep': 0.0008},
+		'front': {'page': 19, 'clip': (200, 515, 480, 605), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'B752': {'doc': '757', 'figure': '2.2.1 General Dimensions: Model 757-200, -200PF, page 2-10', 'views': {
+		'plan': {'page': 20, 'clip': (160, 154, 428, 370), 'how': 'lines', 'open': 2},
+		'side': {'page': 20, 'clip': (160, 380, 428, 462), 'how': 'lines', 'open': 2, 'keep': 0.0008},
+		'front': {'page': 20, 'clip': (222, 545, 440, 625), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'B772': {'doc': '777-200', 'figure': '2.2.1 General Dimensions: Model 777-200, page 2-8', 'views': {
+		'plan': {'page': 20, 'clip': (172, 162, 460, 432), 'how': 'lines', 'open': 2},
+		'side': {'page': 20, 'clip': (172, 440, 460, 532), 'how': 'lines', 'open': 2, 'keep': 0.0008},
+		'front': {'page': 20, 'clip': (205, 572, 480, 660), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'B763': {'doc': '767', 'figure': '2.2.3 General Dimensions: Model 767-300 Freighter, page 2-10', 'views': {
+		'plan': {'page': 30, 'clip': (128, 135, 452, 413), 'how': 'lines', 'open': 2, 'erase': [(380, 390, 452, 413)]},
+		'side': {'page': 30, 'clip': (128, 390, 452, 490), 'how': 'lines', 'open': 2, 'keep': 0.0008, 'erase': [(300, 385, 345, 415)]},
+		'front': {'page': 30, 'clip': (165, 560, 448, 662), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'B739': {'doc': '737ng', 'figure': '2.2.8 General Dimensions: Model 737-900W, -900ERW, page 2-16', 'views': {
+		'plan': {'page': 37, 'clip': (118, 112, 505, 447), 'how': 'lines', 'open': 2, 'erase': [(440, 400, 505, 447)]},
+		'side': {'page': 37, 'clip': (118, 400, 505, 526), 'how': 'lines', 'open': 2, 'keep': 0.0008, 'erase': [(330, 395, 380, 447)], 'ground': True},
+		'front': {'page': 37, 'clip': (127, 540, 462, 663), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'B737': {'doc': '737ng', 'figure': '2.2.4 General Dimensions: Model 737-700W, BBJ1, page 2-12', 'views': {
+		'plan': {'page': 33, 'clip': (135, 112, 450, 445), 'how': 'lines', 'open': 2, 'erase': [(395, 400, 450, 445)]},
+		'side': {'page': 33, 'clip': (135, 400, 450, 524), 'how': 'lines', 'open': 2, 'keep': 0.0008, 'erase': [(300, 395, 360, 450)], 'ground': True},
+		'front': {'page': 33, 'clip': (145, 540, 478, 660), 'how': 'lines', 'open': 2, 'keep': 0.0008}}},
+	'A332': {'doc': 'a330', 'figure': '2-2-0 figure 2-2-0-991-002-A01 (A330-200, post mod 48979), pages 5-6 of 2-2-0', 'views': {
+		'side': {'page': 64, 'clip': (153, 204, 459, 302), 'how': 'fill'},
+		'front': {'page': 64, 'clip': (148, 411, 464, 508), 'how': 'fill'},
+		'plan': {'page': 65, 'clip': (141, 255, 471, 589), 'how': 'fill'}}},
+	'A321': {'doc': 'a321', 'figure': '2-2-0 (A321-200 with sharklets), sheets 3-4, pages 4-5 of 2-2-0', 'views': {
+		'side': {'page': 69, 'clip': (128, 171, 492, 274), 'how': 'fill'},
+		'front': {'page': 69, 'clip': (159, 415, 454, 521), 'how': 'fill'},
+		'plan': {'page': 70, 'clip': (123, 220, 486, 517), 'how': 'fill'}}},
+	'A35K': {'doc': 'a350', 'figure': '2-2-0 (A350-1000), pages 4-5 of 2-2-0', 'views': {
+		'side': {'page': 52, 'image': 1, 'clip': (100, 150, 1900, 700), 'how': 'image', 'ink': 245, 'open': 3, 'ground': True},
+		'front': {'page': 52, 'image': 1, 'clip': (150, 1250, 1900, 1800), 'how': 'image', 'ink': 245, 'open': 3, 'ground': 0.2},
+		'plan': {'page': 53, 'image': 1, 'clip': (100, 100, 1960, 2000), 'how': 'image', 'ink': 245, 'open': 1}}},
 	'B788': {'doc': '787', 'figure': '2.2.1 General Dimensions: Model 787-8, page 2-5', 'views': {
-		'plan': {'page': 21, 'image': 0, 'clip': (110, 15, 1150, 1050), 'how': 'image', 'open': 2,
-			'erase': [(121, 15, 133, 522), (1074, 150, 1087, 360), (362, 360, 418, 373), (940, 930, 1150, 1050), (135, 35, 690, 46), (135, 74, 690, 86), (745, 15, 762, 50)]},
+		'plan': {'page': 21, 'image': 0, 'clip': (110, 28, 1150, 1050), 'how': 'image', 'open': 2,
+			'erase': [(121, 15, 133, 522), (1074, 150, 1087, 360), (362, 360, 418, 373), (940, 930, 1150, 1050), (135, 35, 690, 46), (135, 74, 690, 86),
+				(700, 40, 752, 50), (772, 76, 808, 86), (801, 52, 808, 86)]},
 		'side': {'page': 21, 'image': 0, 'clip': (110, 960, 1135, 1256), 'how': 'image', 'open': 2, 'ground': True,
 			'erase': [(690, 950, 815, 1040), (362, 1075, 377, 1114)]},
 		'front': {'page': 21, 'image': 0, 'clip': (110, 1365, 1160, 1665), 'how': 'image', 'open': 2, 'ground': True,
@@ -106,7 +156,7 @@ TYPES = {
 		'front': {'page': 18, 'clip': (198, 540, 486, 628), 'how': 'lines', 'keep': 0.0008, 'open': 2}}},
 	'B744': {'doc': '747', 'figure': '2.2.1 General Dimensions: Model 747-400, -400 Combi, -400ER, page 2-14', 'views': {
 		'plan': {'page': 31, 'clip': (170, 155, 455, 414), 'how': 'lines', 'open': 2},
-		'side': {'page': 31, 'clip': (170, 414, 455, 497), 'how': 'lines', 'keep': 0.0008, 'open': 1, 'ground': True},
+		'side': {'page': 31, 'clip': (170, 414, 455, 502), 'how': 'lines', 'keep': 0.0008, 'open': 1, 'ground': True},
 		'front': {'page': 31, 'clip': (190, 515, 455, 590), 'how': 'lines', 'keep': 0.0008, 'open': 1, 'seal': 3}}},
 }
 
@@ -178,7 +228,8 @@ def cut_ground(ink, v):
 	if not v.get('ground'):
 		return ink
 	share = 0.3 if v['ground'] is True else v['ground']
-	long = [r for r in range(ink.shape[0]) if max((b - a for a, b in runs(ink[r])), default=0) > share * ink.shape[1]]
+	# (Only in the view's lowest sixth: higher up, a long straight belly is not the ground.)
+	long = [r for r in range(round(ink.shape[0] * 5 / 6), ink.shape[0]) if max((b - a for a, b in runs(ink[r])), default=0) > share * ink.shape[1]]
 	if not long:
 		return ink
 	# The line may be several pixels thick: cut at the top of the lowest band of such rows.
@@ -201,7 +252,13 @@ def drawing(type_, view):
 		if pix.n - pix.alpha != 1:
 			pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
 		grey = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n)[:, :, 0]
-		ink = grey[y0:y1, x0:x1] < v.get('ink', 160)
+		full = grey < v.get('ink', 160)
+		if v.get('grid'):
+			# A grid as dark as the drawing (the 747-8's page): whole rows and columns of ink, taken out. Where the
+			# aircraft's lines crossed them they are left with one-pixel breaks, closed again by `seal`.
+			full[full.mean(1) > 0.8] = False
+			full[:, full.mean(0) > 0.8] = False
+		ink = full[y0:y1, x0:x1]
 		scale = 1.0
 		for e in v.get('erase', []):
 			ink[max(e[1] - y0, 0):max(e[3] - y0, 0), max(e[0] - x0, 0):max(e[2] - x0, 0)] = False
@@ -244,13 +301,14 @@ def region(view, part, u, v, nu, nv, s):
 	# within 0.9 m of a leg.)
 	if view == 'front' and v < s['zc'] and any(abs(abs(u) - g) < 0.9 for g in [s.get('track', 0)] + ([s['bodyGear']['track'] / 2] if s.get('bodyGear') else [])):
 		return 'landing gear'
-	if view != 'plan' and v < s.get('belly', 0) - 0.1:
+	if view != 'plan' and v < s.get('belly', 0) + 0.3:
 		nose = -L / 2 + (s.get('noseGear') or 0.12 * L)
 		main = nose + (s.get('base') or 0.34 * L)
 		legs = [nose, main] if view == 'side' else [0, s.get('track', 0), -s.get('track', 0)]
 		if s.get('bodyGear'):
 			legs += [-s['bodyGear']['track'] / 2, s['bodyGear']['track'] / 2] if view == 'front' else [main - s['bodyGear']['back'] / 2, main + s['bodyGear']['back'] / 2]
-		if any(abs(u - g) < 1.3 for g in legs):
+		reach = 1.3 if (s.get('wheels') or 2) <= 2 else 2.2  # a bogie's wheels run a metre either side of its leg
+		if any(abs(u - g) < reach for g in legs):
 			return 'landing gear'
 	if part == 1:
 		if view == 'front':
@@ -330,6 +388,8 @@ def measure_view(t, view, model_dir, meta, out_dir):
 	Lc[oy:oy + M.shape[0], ox:ox + M.shape[1]] = lab
 	Dc = np.zeros((CH, CW), bool)
 	Dc[oy + top:oy + top + H, ox + left:ox + left + W] = D0
+	# Outlines are outer edges: a pinhole between two parts of the model (or of the drawing) is not one.
+	Mc, Dc = ndimage.binary_fill_holes(Mc), ndimage.binary_fill_holes(Dc)
 	bM = Mc & ~ndimage.binary_erosion(Mc)
 	bD = Dc & ~ndimage.binary_erosion(Dc)
 	toD = ndimage.distance_transform_edt(~bD) * mpp
@@ -463,6 +523,15 @@ def points(t, model_dir, mpp=0.02):
 	centre = [r for r in runs(Po[:, c]) if r[0] <= rc <= r[1] + 1][0]
 	chalf = (centre[1] - centre[0] + 1) * mpp / 2
 	Lf = (np.flatnonzero(P[int(rc) - 1:int(rc) + 1].any(0))[-1] + 1) * mpp
+	# A blunt tail cone ends where its width in plan drops at once (a fin seen from above may run on past it, thin).
+	prev = None
+	for k in range(col(0.85 * L), col(Lf)):
+		q = [q for q in runs(P[:, k]) if q[0] <= rc <= q[1] + 1]
+		hw = (q[0][1] + 1 - q[0][0]) * mpp / 2 if q else 0
+		if prev is not None and prev < 0.8 and hw < 0.2 and hw < prev - 0.1:
+			Lf = k * mpp
+			break
+		prev = hw
 	# Walk from the cabin out to each end, following the fuselage's run in each column: its top may only fall and its
 	# belly only rise going outwards (where they would not, the fin, a fairing or the gear is in the way, and the value
 	# is filled in from either side); the same for its half width in plan (the wing, the tailplane).
@@ -489,9 +558,20 @@ def points(t, model_dir, mpp=0.02):
 			tops.append(tp)
 			bots.append(bt)
 			halves.append(h)
+	# Where the side view stops seeing the cone well before the plan's end (the views of a 747 differ), the cone ends there.
+	seen = [i for i, (tp, bt) in enumerate(zip(tops, bots)) if tp is not None or bt is not None]
+	if seen and Lf - xs[seen[-1]] > 0.3:
+		cut = seen[-1] + 1
+		xs, tops, bots, halves = xs[:cut + 1], tops[:cut + 1], bots[:cut + 1], halves[:cut + 1]
+		halves[-1], tops[-1], bots[-1] = 0.05, None, None
+		Lf = xs[-1]
 	# The tail's tip: unseen top or width are the belly plus a round section.
 	if halves[-1] is None:
 		halves[-1] = 0.05
+	if tops[-1] is None and bots[-1] is None:
+		k = max(i for i in range(len(tops)) if tops[i] is not None and bots[i] is not None)
+		mid = (tops[k] + bots[k]) / 2
+		tops[-1], bots[-1] = mid + halves[-1], mid - halves[-1]
 	if tops[-1] is None and bots[-1] is not None:
 		tops[-1] = bots[-1] + 2 * halves[-1]
 	# The cabin's own section, where the walks start.
@@ -598,13 +678,23 @@ def points(t, model_dir, mpp=0.02):
 		use &= np.abs(tz - np.polyval(fit, ty)) < 0.2
 	tz = list(np.polyval(fit, ty))
 	tail_out = simplify([[a[0], a[1], a[2], z] for a, z in zip(tail, tz)], tol)
-	# The fin, row by row above the fuselage in the side view.
+	# The fin, row by row above the fuselage's top behind the wing (lower than the cabin's on a 747) in the side view.
+	# Where a row still cuts the fuselage, the fin starts where the fuselage's top falls below that row.
+	bx, btop = [b[0] for b in body], [b[1] for b in body]
+	aft_top = min(t_ for x_, t_ in zip(bx, btop) if x_ > 0.6 * L)
 	fin = []
-	for r in range(0, zrow(ctop + 0.05, D)):
-		rs = [q for q in runs(D[r]) if q[0] * mpp > 0.65 * L]
+	for r in range(0, zrow(aft_top + 0.05, D)):
+		z = z_of(r, D)
+		rs = [q for q in runs(D[r]) if (q[1] + 1) * mpp > 0.75 * L]
 		if rs:
 			q = max(rs, key=lambda q: q[1])
-			fin.append([z_of(r, D), q[0] * mpp, (q[1] + 1) * mpp])
+			start = q[0] * mpp
+			if start < 0.65 * L:
+				cross = next((x_ for x_, t_ in zip(bx, btop) if x_ > 0.5 * L and t_ < z), None)
+				if cross is None:
+					continue
+				start = max(start, cross)
+			fin.append([z, start, (q[1] + 1) * mpp])
 	# Down from the tip, the fin's leading edge only moves forward: where it jumps back, what is below is something
 	# else seen behind it (a tailplane at the fin's foot).
 	fin = sorted(fin, reverse=True)
@@ -653,12 +743,48 @@ def points(t, model_dir, mpp=0.02):
 			q = [q for q in runs(D[r]) if 0.35 * L < q[0] * mpp and (q[1] + 1) * mpp < 0.7 * L][0]
 			tip['x'] = round(q[0] * mpp, 2)
 			tip['c'] = round((q[1] + 1 - q[0]) * mpp, 2)
+		# The blade, level by level from where it leaves the wing to its top: how far out it is (the middle of its run in
+		# the front view), and its leading and trailing edges, from the side view where it shows above the fuselage, else
+		# from the plan row that far out (the blade leans out, so each row out is one level up).
+		levels = []
+		for z in np.linspace(tip['z'] + 0.1 * tip['h'], tip['z'] + tip['h'] - 0.05, 8):
+			r = zrow(z, F)
+			ys_at = []
+			for sgn in (-1, 1):
+				q = [q for q in runs(F[r]) if sgn * ((q[0] + q[1] + 1) / 2 - fc) * mpp > 0.8 * S / 2]
+				if q:
+					ys_at.append(abs((q[0][0] + q[0][1] + 1) / 2 - fc) * mpp if sgn > 0 else abs((q[-1][0] + q[-1][1] + 1) / 2 - fc) * mpp)
+			if not ys_at:
+				continue
+			y = float(np.mean(ys_at))
+			edge = None
+			if z > ctop + 0.15:
+				q = [q for q in runs(D[zrow(z, D)]) if 0.35 * L < q[0] * mpp and (q[1] + 1) * mpp < 0.72 * L]
+				if q:
+					edge = (q[0][0] * mpp, (q[0][1] + 1) * mpp)
+			if edge is None and y > tip['y'] + 0.08:
+				got = []
+				for rr in (round(rc - 0.5 - y / mpp), round(rc - 0.5 + y / mpp)):
+					if 0 <= rr < P.shape[0]:
+						q = [q for q in runs(P[rr]) if q[0] * mpp < 0.75 * L]
+						if q:
+							got.append((q[0][0] * mpp, (q[0][1] + 1) * mpp))
+				if got:
+					edge = tuple(float(np.mean(v)) for v in zip(*got))
+			levels.append([float(z), y, edge[0] if edge else None, edge[1] if edge else None])
+		if levels:
+			zs = [l[0] for l in levels]
+			le_ = fill_gaps(zs, [l[2] for l in levels])
+			te_ = fill_gaps(zs, [l[3] for l in levels])
+			if all(v is not None for v in le_ + te_):
+				le_, te_ = med(le_, 1), med(te_, 1)
+				tip['sections'] = [[round(v, 2) for v in row] for row in simplify([[z, y, a, b] for (z, y, _, _), a, b in zip(levels, le_, te_)], tol)]
 	# The wing-to-body fairing in the side view: the belly's lowest line between the nose and the tail, where no
 	# engine or wheel is in front of it.
 	belly = []
 	main = (s.get('noseGear') or 0.12 * L) + (s.get('base') or 0.34 * L)
 	for x in np.arange(0.25 * L, 0.75 * L, 0.25):
-		if any(e.get('lip', -99) - 0.3 < x < e.get('lip', -99) + 1.5 * (e.get('len') or 1.5 * (e.get('d') or 0.06 * L)) for e in s['engines']):
+		if any(e.get('lip', -99) - 0.5 < x < e.get('lip', -99) + 2.2 * (e.get('len') or 1.5 * (e.get('d') or 0.06 * L)) for e in s['engines']):
 			continue
 		if abs(x - main) < 1.2:
 			continue
@@ -697,14 +823,26 @@ def points(t, model_dir, mpp=0.02):
 		if not got:
 			continue
 		lip, d, yc = (float(np.mean(v)) for v in zip(*got))
-		low = [q for q in runs(D[:, col(lip + 0.4)])]
-		clear = z_of(low[-1][1], D) - mpp / 2 if low else None
-		length = None
-		if clear is not None:
-			row = zrow(clear + 0.12 * d, D)
-			q = [q for q in runs(D[row]) if abs(q[0] * mpp - lip) < 0.5]
+		# In the side view, the nacelle is what hangs below the belly within a few metres behind the lip (the side and
+		# plan sheets may place the lip a little apart): its lowest point (the documents' clearance), and its fan cowl as
+		# long as a line just above that point runs.
+		bottoms = []
+		for x in np.arange(lip - 1.0, lip + 4.0, 0.1):
+			rs = runs(Do[:, col(x)])
+			if rs:
+				b = z_of(rs[-1][1], D) - mpp / 2
+				if 0.25 < b < cbot - 0.2:
+					bottoms.append((x, b))
+		clear = length = None
+		if bottoms:
+			x_lip, b_lip = bottoms[0]
+			low = min(b for _, b in bottoms)
+			row = zrow(low + 0.12 * d, D)
+			q = [q for q in runs(D[row]) if abs(q[0] * mpp - x_lip) < 0.6]
 			if q:
-				length = (q[0][1] + 1) * mpp - lip
+				length = (q[0][1] + 1) * mpp - q[0][0] * mpp
+			clear = low
+		clear = clear if clear is not None and clear > 0.25 else None  # lower is a wheel or the ground line, not a nacelle
 		nacelles.append([round(yc, 2), round(lip, 2), round(d, 2), round(length, 2) if length else None, round(clear, 2) if clear is not None else None])
 	# The tyres in the side view: at the ground the nose and main wheels' runs; each run's widest point within its
 	# first metre and a half up is the tyre's diameter.

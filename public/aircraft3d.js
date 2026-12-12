@@ -589,9 +589,10 @@ function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
 // Aircraft
 
 /**
- * A type's engines: as the planning documents give them, with what the traced outline gives where they do not (each
- * traced engine [out, intake lip back from the nose, diameter, fan cowl length, height of its lowest point]). A
- * document's nacelle length well over the drawing's fan cowl includes the core cowl: the drawing's is taken then.
+ * A type's engines, each traced one [out, intake lip back from the nose, diameter, fan cowl length, height of its
+ * lowest point]: where it is, how wide and how high as the drawing shows it (a document's engine figures may be for
+ * another engine than the one drawn); how long as the document gives it where it does, but a document's nacelle
+ * length well over the drawing's fan cowl includes the core cowl, and the drawing's is taken then.
  */
 function tracedEngines(a) {
 	const traced = a.outline?.engines
@@ -599,7 +600,7 @@ function tracedEngines(a) {
 	const known = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null))
 	return (a.engines ?? []).map((e, i) => {
 		const [y, lip, d, len, clear] = traced[i] ?? []
-		const merged = { ...known({ y, lip, d, len, clear }), ...e }
+		const merged = { ...known({ len }), ...e, ...known({ y, lip, d, clear }) }
 		if (len && e.len > 1.3 * len) merged.len = len
 		return merged
 	})
@@ -798,16 +799,18 @@ export function buildAircraft(type, cat, paint) {
 	}
 
 	// Wingtip devices: a blade rising from the tip, leaning out by its kind; the 737 MAX's has a second blade below.
-	// Traced: the top's leading edge `x` back from the nose and its chord `c`, as the side view shows them.
+	// Traced: the top's leading edge `x` back from the nose and its chord `c`, as the side view shows them; or the whole
+	// blade, `sections` [height, out, leading edge and trailing edge back from the nose] from the wing up, curving as
+	// the drawings have it.
 	const blade = (up, lean, traced) => {
 		const tip = outer
 		const c = tip.c
+		/** A thin lens: leading edge at body x `x`, chord `ch`, at (y, z). */
+		const lens = (x, ch, y, z, w) => [[x, y, z], [x - 0.45 * ch, y + w, z], [x - ch, y, z], [x - 0.45 * ch, y - w, z]]
+		const root = lens(tip.x - 0.1 * c, 0.9 * c, tip.y, tip.z, 0.04)
+		if (traced?.sections) return loft([root, ...traced.sections.map(([z, y, le, te]) => lens(h - le, te - le, y, z, Math.max(0.03, 0.05 * (te - le))))])
 		const top = traced ? { x: h - traced.x, c: traced.c } : { x: tip.x - 0.7 * c, c: 0.35 * c }
-		const [y, z] = [tip.y + lean * Math.abs(up), tip.z + up]
-		return loft([
-			[[tip.x - 0.1 * c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y + 0.04, tip.z], [tip.x - c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y - 0.04, tip.z]],
-			[[top.x, y, z], [top.x - 0.45 * top.c, y + 0.03, z], [top.x - top.c, y, z], [top.x - 0.45 * top.c, y - 0.03, z]],
-		])
+		return loft([root, lens(top.x, top.c, tip.y + lean * Math.abs(up), tip.z + up, 0.03)])
 	}
 	if (!['none', 'raked'].includes(s.tip.kind) && !(out && !out.tip)) {
 		// Traced: the blade's top is `h` above the wing's top at the tip and `out` beyond it; a split tip's lower blade
@@ -816,7 +819,8 @@ export function buildAircraft(type, cat, paint) {
 		const up = t ? t.z + t.h - outer.z : s.tip.h ?? 0.075 * S
 		const lean = t ? t.out / up : CANT[s.tip.kind] ?? 0.15
 		const down = t ? outer.z - (t.z - t.below) : up * 0.28
-		const blades = s.tip.kind === 'split' ? [blade(t ? up : up * 0.72, lean, t?.x && t), blade(-down, lean)] : [blade(up, lean, t?.x && t)]
+		const shape = t?.sections || t?.x ? t : undefined
+		const blades = s.tip.kind === 'split' ? [blade(t ? up : up * 0.72, lean, shape), blade(-down, lean)] : [blade(up, lean, shape)]
 		// Coloured on both faces: the airline's winglet colour where it has one, else its fin's.
 		for (const wl of blades) parts.push([wl, paint.winglet ?? paint.tail], [mirrored(wl), paint.winglet ?? paint.tail])
 	}

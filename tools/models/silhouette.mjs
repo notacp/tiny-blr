@@ -150,7 +150,7 @@ function render(tris, project) {
 
 for (const type of types) {
 	const { tris, shape } = triangles(type)
-	const meta = { type, mpp, views: {}, shape: { S: shape.S, L: shape.L, R: shape.R, Rz: shape.Rz, zc: shape.zc, H: shape.finTop, engines: shape.engines ?? [], tip: shape.tip, noseGear: AIRFRAMES[type]?.noseGear, base: AIRFRAMES[type]?.base, track: shape.track, bodyGear: shape.bodyGear, belly: shape.zc - shape.Rz } }
+	const meta = { type, mpp, views: {}, shape: { S: shape.S, L: shape.L, R: shape.R, Rz: shape.Rz, zc: shape.zc, H: shape.finTop, engines: shape.engines ?? [], tip: shape.tip, noseGear: AIRFRAMES[type]?.noseGear, base: AIRFRAMES[type]?.base, track: shape.track, wheels: shape.wheels, bodyGear: shape.bodyGear, belly: shape.zc - shape.Rz } }
 	for (const [view, project] of Object.entries(VIEWS)) {
 		const { W, H, label, u0, v1 } = render(tris, project)
 		fs.writeFileSync(path.join(out, `${type}-${view}.png`), png(W, H, label))
