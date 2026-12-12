@@ -11,7 +11,7 @@ landside cars start from a free kit; the aircraft keep their measured shapes and
 
 - **Aircraft** (`public/aircraft3d.js`): measured per type, with gear, lamps, moving surfaces, and a livery painted
   on a canvas (`liveryTexture`: colours, windows, doors, cockpit, the airline's name, tail art under `LOGOS`). The
-  shapes are good. Against `docs/reference/tinysfo-apron.jpg` the paint is plain (blocks of colour, grey wings with
+  shapes are good, and since 12 Dec 2026 traced from the makers' three-view drawings (`docs/AIRFRAMES.md`). Against `docs/reference/tinysfo-apron.jpg` the paint is plain (blocks of colour, grey wings with
   no lines) and the ink outline is heavier.
 - **Turnaround vehicles** (`buildService`): `belt`, `belt2`, `tug`, `fuel`, `catering`, `gpu`, each a few boxes and
   four wheels. **The pushback tug** (`buildTug`): three boxes, four wheels and a bar. Seen in

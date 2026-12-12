@@ -1,0 +1,180 @@
+# Airframes: the models laid over the makers' drawings
+
+Written 12 Dec 2026. The aircraft models (`public/aircraft3d.js`, from the numbers in `public/shared/airframes.js`)
+were checked view by view against the three-view drawings in the manufacturers' airport-planning documents, and what
+the drawings give was added to `airframes.js` (its `outline` field) for the builder to use. This page says how, how
+close the models now come, and where they do not.
+
+The documents are downloaded by hand into `local/planning/` (in `.gitignore`); they are never committed or served.
+Only numbers come into the project. The pictures the tools make (`out/aircraft-audit/`, also ignored) show outlines
+and silhouettes, never the drawings.
+
+## 1. How
+
+1. **The model's silhouettes** (`node tools/models/silhouette.mjs [--public DIR] [TYPE …]`): each type is built by
+   the page's own code and its triangles filled into plan, side and front views, orthographic, **0.02 m a pixel**,
+   gear down and flaps in, each pixel labelled with the part seen there (fuselage, fin, wing, tailplane, nacelle,
+   wingtip device, gear, fairing). `--public` builds from another copy of `public/` (an earlier commit's).
+2. **The drawing's outline** (`tools/models/audit.py`, which needs numpy, Pillow, scipy and PyMuPDF):
+   - Airbus A320, A321, A330 pages are vector, and the aircraft is one pale yellow filled path: those paths alone are
+     drawn at 10× (1 px ≈ 1.2–1.9 cm at the drawings' scale). The outline is the path itself.
+   - Boeing 737NG, 777, 747-400 pages are vector line drawings, the aircraft in one colour and the dimensions in
+     another: the aircraft's paths alone are drawn at 10× (1.1–2.6 cm a pixel) and the outside flooded from the view's
+     edge; what the flood cannot reach is the aircraft. Error: under one line width, about 2 cm.
+   - Boeing 737 MAX and 787 pages, and the A350's, are pictures inside the PDF: dark pixels are lines, the outside is
+     flooded as above. Dimension lines that would close a loop with the aircraft, and the ground line, are cut by hand
+     (boxes listed per view in the tool), and lines left hanging on the outline are removed by an opening of 2–3 px.
+     Error: one pixel and half a line, 4 cm (737 MAX, A350) to 6 cm (787); a few remnants are noted in §3.
+3. **Laid over and measured** (`audit.py measure`): the plan view is stretched to the type's length and span and
+   centred on the fuselage; the side view to its length, the front view to its span (each at one scale up and
+   across). Plan and side are placed by the nose, side and front stand on the lowest tyre. For every point of each
+   outline the distance to the nearest point of the other; the largest is the gap (a Hausdorff distance), named from
+   the model part nearest it and which edge of it. The drawings' own consistency: the plan's span-to-length scale
+   differs by under 1.1 % (A320 family 1.1 %, Boeings under 0.5 %).
+4. **Traced into `airframes.js`** (`audit.py points --write`): from the drawing's silhouettes, the fuselage's top,
+   belly and half width at stations along it (walked out from the cabin, so the fin, a fairing or the gear in front of
+   it are skipped), the wing's leading and trailing edges and top and bottom at stations out to the tip (engines and
+   flap-track fairings left out by running medians), the tailplane's edges and its height (a straight line from
+   ahead), the fin's edges up from the fuselage, the wingtip device (where it leaves the wing, how high and far out
+   its top is, its top's chord from the side), the flap-track fairings' positions and reach, the wing-to-body fairing's
+   lowest line, the tyres' radii and each nacelle's lip, diameter, fan cowl length and lowest point. Points are kept
+   to within 1.5 of the drawing's own pixels, or 5 cm. The builder uses them where they are there and class
+   proportions where not: its wing, tailplane and fin are lofted through the traced sections, its fuselage through the
+   traced stations. The documents' own engine figures come before the traced ones, except a document's nacelle length
+   well over the drawing's fan cowl (it includes the core).
+
+Rerun everything: `node tools/models/silhouette.mjs --out out/aircraft-audit/after/model`, then
+`python3 tools/models/audit.py measure --model out/aircraft-audit/after/model --out out/aircraft-audit/after`, and
+`audit.py sheet --before DIR --after DIR A20N B38M A21N AT76` for the sheets.
+
+## 2. Two figures checked
+
+- **A359 length: 66.80 m.** Airbus A350 AC rev 17 (Jul 01/26), 2-2-0, figure 2-2-0-991-001-A01: sheet 2 (plan,
+  2-2-0 page 3) gives 66.80 m from the nose to the tailplane's tips, the aircraft's aftmost point; sheet 1 (side view,
+  page 2) gives 66.61 m, which ends at the fin's tip. `airframes.js` had 66.61; now 66.80.
+- **B38M length: 39.47 m.** Boeing D6-38A004 rev K (Jul 2025), §2.2.2 "General Dimensions: Model 737-8 / -8-200 /
+  BBJ MAX 8", page 2-10: 129 ft 6 in (39.47 m) overall in the plan view; the side view's 128 ft 4 in (39.12 m) is
+  measured to a different point. 39.52 m appears nowhere in the document. `airframes.js` is right as it was.
+
+## 3. The gaps, before and after
+
+Largest gap between the outlines, metres, and where. "Without the gear": the same, leaving out points near a landing
+gear leg (the model's gear is struts and wheels; the drawings have doors, braces and bogie detail).
+
+| Type | View | Before | After | After, without the gear |
+|---|---|---|---|---|
+| A20N | plan | 1.23, tailplane leading edge | 0.33, wingtip device | 0.33, wingtip device |
+| A20N | side | 1.21, tail cone | 0.48, landing gear | 0.29, nacelle |
+| A20N | front | 0.72, wingtip | 0.62, landing gear | 0.49, wing-to-body fairing |
+| B38M | plan | 1.76, tail cone | 0.37, wing-to-body fairing | 0.37, wing-to-body fairing |
+| B38M | side | 1.10, tail cone | 0.36, landing gear | 0.34, nacelle |
+| B38M | front | 1.18, tailplane | 0.80, landing gear | 0.78, wingtip device |
+| A21N | plan | 2.36, tailplane leading edge | 0.32, wingtip device | 0.32, wingtip device |
+| A21N | side | 1.33, fin tip | 0.52, landing gear | 0.46, nacelle |
+| A21N | front | 0.74, wingtip | 0.60, landing gear | 0.51, wing |
+| A320 | plan | 1.57, wing trailing edge | 0.44, nacelle | 0.44, nacelle |
+| A320 | side | 1.22, tail cone | 0.59, nacelle | 0.59, nacelle |
+| A320 | front | 0.71, wingtip | 0.64, landing gear | 0.49, wing-to-body fairing |
+| B738 | plan | 2.08, fin | 0.48, fin | 0.48, fin |
+| B738 | side | 1.56, fin trailing edge | 0.49, tailplane | 0.49, tailplane |
+| B738 | front | 1.04, tailplane | 0.92, landing gear | 0.46, fuselage |
+| B77W | plan | 4.32, tailplane tip | 0.48, tailplane trailing edge | 0.48, tailplane trailing edge |
+| B77W | side | 2.83, fin leading edge | 0.80, landing gear | 0.50, nacelle |
+| B77W | front | 1.88, landing gear | 1.85, landing gear | 0.87, nacelle |
+| B788 | plan | 3.74, wing trailing edge | 1.13, wing trailing edge | 1.13, wing trailing edge |
+| B788 | side | 2.74, tail cone | 1.22, landing gear | 0.63, main wheels (named "nose") |
+| B788 | front | 2.08, wingtip | 0.91, wing | 0.91, wing |
+| A333 | plan | 3.57, tailplane leading edge | 0.54, wingtip device | 0.54, wingtip device |
+| A333 | side | 2.82, wingtip device | 1.04, landing gear | 0.63, nacelle |
+| A333 | front | 3.01, wingtip device | 0.85, wing-to-body fairing | 0.85, wing-to-body fairing |
+| B744 | plan | 4.43, wing trailing edge | 0.86, wingtip device | 0.86, wingtip device |
+| B744 | side | 2.06, tail cone | 1.17, landing gear | 0.87, tail cone |
+| B744 | front | 2.12, nacelle | 1.82, landing gear | 0.80, nacelle |
+| A359 | plan | 4.08, tailplane trailing edge | 1.12, fin | 1.12, fin |
+| A359 | side | 2.97, tail cone | 0.74, fuselage crown | 0.74, fuselage crown |
+| A359 | front | 2.37, wingtip device | 0.98, landing gear | 0.87, wing |
+
+**Not within 0.3 m, and why** (no view of any type is within 0.3 m once the gear is counted):
+
+- **Landing gear, every type, 0.4–1.9 m.** The model's gear is a strut, a brace and wheels; the drawings show doors,
+  drag braces, torque links and bogie beams, and the 777's six-wheel bogies. Matching them is a new gear model, not
+  numbers.
+- **Nacelles, 0.3–0.9 m.** The model's nacelle is a straight body of revolution on a level axis; the real ones droop,
+  their lower lip is flattened (737) and their core cowls and pylons differ by engine. The 777's, 747's and A320ceo's
+  lowest points in the documents' figures and in the drawings also disagree by up to 0.3 m.
+- **Wing-to-body fairing and the wing's root seen from ahead, 0.5–0.9 m.** The model's fairing is an ellipse under a
+  round fuselage; the drawings' bellies are flat and wide, and the gear bays' doors hang below the wing root.
+- **Wingtip devices, 0.3–0.9 m** (A320 family 0.32–0.34, 737 MAX 0.78 from ahead, 747 0.86, A330 0.54): the model's
+  blade is two sections; the real ones curve, and the 737 MAX's lower blade is a separate fin.
+- **Drawing remnants**: the 787's upper wingtip keeps a short dimension line (1.13 m in plan; the lower tip, without
+  it, is within 0.3 m); the A350 plan loses its fin's thin tip behind the tail cone to the opening (1.12 m "fin").
+- **Fuselage cross-section**: the model's sections are ellipses; the A350's crown in the side view (0.74 m) and the 747's
+  tail cone (0.87 m) are where a station's top and width do not make the real section.
+
+The first four types' sheets, each view before and after: `out/aircraft-audit/sheet-A20N.png`, `sheet-B38M.png`,
+`sheet-A21N.png`, `sheet-AT76.png`.
+
+**Draw calls and triangles** (`tiny.models.stats()` through `tools/harness/shot.mjs`, recorded traffic at 3700 s,
+the HEAD copy and this tree served side by side; budget from `docs/SMOOTHNESS.md` §3.4):
+
+| View | Before | After | Budget |
+|---|---|---|---|
+| Opening view (14 aircraft shown) | 82 calls, 742 k triangles | 82 calls, 797 k | under 150, under 1 M |
+| Apron, 4 px/m (`--at 560,430,4`) | 55 calls, 532 k | 55 calls, 550 k | under 60 calls |
+| Widebody stands, 5 px/m (`--at 1730,190,5`) | 29 calls, 298 k | 28 calls, 312 k | |
+
+`tools/harness/perf.mjs` (software GL, calls counted, not rasterised): 79.7 → 80.1 calls a render in the wide phases,
+72.1 → 73.7 close; frame times there are the loaded machine's, not comparable. A model's triangles: A20N 4,740 →
+5,524, B38M 4,772 → 5,252, A21N 4,740 → 6,292, A359 4,964 → 7,428, B744 6,828 → 9,556, B788 5,012 → 6,108 (the
+traced wing, fin and tailplane carry more sections; one draw call a model as before).
+
+## 4. Types without a drawing here
+
+- **AT76**: ATR publishes no airport planning manual on its site (its AC document is for customers, through ATRnavX);
+  the 72-600 brochure has no three-view. Its model is as it was.
+- **E75L**: Embraer's airport planning manuals are on flyembraer.com, which refuses automated downloads; not fetched.
+
+Other types seen at Bengaluru (distinct aircraft in `tools/fixtures/*.ndjson` and `data/positions.ndjson`, most seen
+first) and their documents:
+
+| Type | Seen | Document | URL |
+|---|---|---|---|
+| B77L | 8 | Boeing D6-58329-2, 777-200LR/-300ER/-Freighter ACAP, rev G, Dec 2024 | boeing.com/content/dam/boeing/v2/airports/acaps/777-200LR-300ER-F_Rev_G.pdf |
+| AN32 | 5 | none public | |
+| A332 | 5 | Airbus A330 AC, rev 35, Dec 01/26 (A330-200 sheets) | mediaassets.airbus.com/pm_38_947_947445-4pkcw1ooov.pdf?fileName=ac-a330-dec-2026.pdf |
+| D228 | 4 | none public | |
+| A321 | 4 | Airbus A321 AC, rev 35, Jul 01/26 | mediaassets.airbus.com/pm_38_916_916230-7u6neg4lfg.pdf?fileName=aca32101-jul-2026.pdf |
+| B752 | 3 | Boeing D6-58327, 757-200/-300 ACAP, rev H, Dec 2024 | boeing.com/content/dam/boeing/v2/airports/acaps/757_Rev_H.pdf |
+| GL7T | 3 | none public (Bombardier publishes its regional aircraft's, not the Globals') | |
+| B772 | 3 | Boeing D6-58329, 777-200/-200ER/-300 ACAP, rev E, Dec 2024 | boeing.com/content/dam/boeing/v2/airports/acaps/777-200-200ER-300_Rev_E.pdf |
+| H25B | 3 | none public | |
+| E50P | 2 | Embraer (flyembraer.com), not fetched | flyembraer.com |
+| B789 | 2 | Boeing D6-58333, 787 ACAP, rev Q, Oct 2025 (§2.2.2) | boeing.com/content/dam/boeing/v2/airports/acaps/787_ACAP_Rev_Q.pdf |
+| F2TH | 2 | none public | |
+| E35L | 2 | Embraer (flyembraer.com), not fetched | flyembraer.com |
+| B748 | 2 | Boeing D6-58326-3, 747-8 ACAP, rev E, Jan 2026 | boeing.com/content/dam/boeing/v2/airports/acaps/747-8_Rev_E.pdf |
+| GLEX, GL5T, CL60, CL35 | 2, 2, 2, 1 | none public | |
+| A35K | 1 | Airbus A350 AC, rev 17, Jul 01/26 (A350-1000 sheets) | mediaassets.airbus.com/pm_38_916_916746-gxtwm2qvq4.pdf?fileName=a350-aircraft-characteristics-airport-and-maintenance-planning.pdf |
+| E75S, E170 | 1, 1 | Embraer APM-2259 / E170 APM (flyembraer.com), not fetched | flyembraer.com |
+| B732 | 1 | Boeing D6-58325-6, 737-100 through -500 ACAP, rev E, Nov 2023 | boeing.com/content/dam/boeing/v2/airports/acaps/737CL_REV_E.pdf |
+| B737, B739 | 1, 1 | Boeing D6-58325-7, 737 ACAP (-600/-700/-800/-900), rev C, Oct 2025 | boeing.com/content/dam/boeing/v2/airports/acaps/737NG_REV_C.pdf |
+| B763 | 1 | Boeing D6-58328, 767 ACAP, rev K, Dec 2024 | boeing.com/content/dam/boeing/v2/airports/acaps/767_REV_K.pdf |
+| ALH, G280, A748, HT40, DRON, GA5C, IL76, C56X, C30J, C25A, P180, B429, T206, H160 | 1–2 | none public | |
+
+## 5. Sources
+
+Downloaded 11 Dec 2026 from the makers' sites into `local/planning/`:
+
+- Airbus A320 Aircraft Characteristics – Airport and Maintenance Planning, rev 46, Jul 01/26:
+  https://mediaassets.airbus.com/pm_38_916_916266-iujedqawwy.pdf?fileName=aca32001-jul-2026-2.pdf
+- Airbus A321 AC, rev 35, Jul 01/26: https://mediaassets.airbus.com/pm_38_916_916230-7u6neg4lfg.pdf?fileName=aca32101-jul-2026.pdf
+- Airbus A330 AC, rev 35, Dec 01/26: https://mediaassets.airbus.com/pm_38_947_947445-4pkcw1ooov.pdf?fileName=ac-a330-dec-2026.pdf
+- Airbus A350 AC, rev 17, Jul 01/26: https://mediaassets.airbus.com/pm_38_916_916746-gxtwm2qvq4.pdf?fileName=a350-aircraft-characteristics-airport-and-maintenance-planning.pdf
+- Boeing D6-38A004, 737 MAX ACAP, rev K, Jul 2025: https://www.boeing.com/content/dam/boeing/v2/airports/acaps/737MAX_RevK.pdf
+- Boeing D6-58325-7, 737 (NG) ACAP, rev C, Oct 2025: https://www.boeing.com/content/dam/boeing/v2/airports/acaps/737NG_REV_C.pdf
+- Boeing D6-58333, 787 ACAP, rev Q, Oct 2025: https://www.boeing.com/content/dam/boeing/v2/airports/acaps/787_ACAP_Rev_Q.pdf
+- Boeing D6-58329-2, 777-200LR/-300ER/-F ACAP, rev G, Dec 2024: https://www.boeing.com/content/dam/boeing/v2/airports/acaps/777-200LR-300ER-F_Rev_G.pdf
+- Boeing D6-58326-1, 747-400 ACAP, rev F, Dec 2024: https://www.boeing.com/content/dam/boeing/v2/airports/acaps/747-400_Rev_F.pdf
+- ATR 72-600 brochure (2 pages, Nov 2026): https://www.atr-aircraft.com/wp-content/uploads/2026/11/260611-Digital-72_600Brochure-3.pdf (no three-view)
+
+The figures each type uses are cited beside it in `airframes.js`.

@@ -333,20 +333,24 @@ function wheel(x, y, z, r, w) {
  * An airfoil: [share of chord back from the leading edge, height as a share of the thickness], round the section
  * from the leading edge over the top to the trailing edge and back underneath. Fuller above than below.
  */
+/** The airfoil's top, as a share of its thickness above the chord line (AIRFOIL's highest point). */
+const AIRFOIL_TOP = 0.82
+/** Its whole depth, top to bottom, as a share of its thickness. */
+const AIRFOIL_DEPTH = 1.12
 const AIRFOIL = [[0, 0], [0.025, 0.42], [0.12, 0.72], [0.3, 0.82], [0.6, 0.6], [1, 0.02], [0.6, -0.2], [0.3, -0.3], [0.12, -0.27], [0.025, -0.18]]
 
 /**
  * A wing-like surface through `sections` from root to tip, each { x: leading edge, y: across, z: height, c: chord },
- * `t` the thickness as a share of chord.
+ * `t` the thickness as a share of chord (a section's own `t` where it has one).
  */
 function surface(sections, t = 0.11) {
-	return loft(sections.map(({ x, y, z, c }) => AIRFOIL.map(([f, h]) => [x - f * c, y, z + h * t * c])))
+	return loft(sections.map(({ x, y, z, c, t: own }) => AIRFOIL.map(([f, h]) => [x - f * c, y, z + h * (own ?? t) * c])))
 }
 
-/** The fin: an upright surface from `root` (at the fuselage) to `tip`, each { x: leading edge, z, c }, `t` thick. */
-function fin(root, tip, t = 0.1) {
+/** The fin: an upright surface through `sections` from the fuselage up, each { x: leading edge, z, c }, `t` thick. */
+function fin(sections, t = 0.1) {
 	const section = ({ x, z, c }) => [[x, 0, z], [x - 0.3 * c, t * c * 0.5, z], [x - c, 0, z], [x - 0.3 * c, -t * c * 0.5, z]]
-	return loft([section(root), section(tip)])
+	return loft(sections.map(section))
 }
 
 // Liveries
@@ -585,6 +589,23 @@ function liveryTexture(paint, L, R, fin, cockpit, canopy = false) {
 // Aircraft
 
 /**
+ * A type's engines: as the planning documents give them, with what the traced outline gives where they do not (each
+ * traced engine [out, intake lip back from the nose, diameter, fan cowl length, height of its lowest point]). A
+ * document's nacelle length well over the drawing's fan cowl includes the core cowl: the drawing's is taken then.
+ */
+function tracedEngines(a) {
+	const traced = a.outline?.engines
+	if (!traced) return a.engines
+	const known = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null))
+	return (a.engines ?? []).map((e, i) => {
+		const [y, lip, d, len, clear] = traced[i] ?? []
+		const merged = { ...known({ y, lip, d, len, clear }), ...e }
+		if (len && e.len > 1.3 * len) merged.len = len
+		return merged
+	})
+}
+
+/**
  * The proportions of a type, in metres: span S, length L, fuselage radius R and centre height zc, where its wheels
  * are, and which kind of aircraft it is.
  */
@@ -595,10 +616,12 @@ export function shapeOf(type, cat) {
 	const prop = PROPS.has(type)
 	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !DIMS[type])
 	const wide = WIDEBODY(S)
-	const R = a.W ? a.W / 2 : clamp(L * (wide ? 0.05 : 0.052), 0.75, 3.2)
-	const Rz = a.Hf ? a.Hf / 2 : R * 1.04
+	// The cabin's section: from the traced outline (its tallest station) where there is one, else measured, else by class.
+	const cabin = a.outline?.body.reduce((m, b) => (b[1] - b[2] > m[1] - m[2] ? b : m))
+	const R = cabin ? cabin[3] : a.W ? a.W / 2 : clamp(L * (wide ? 0.05 : 0.052), 0.75, 3.2)
+	const Rz = cabin ? (cabin[1] - cabin[2]) / 2 : a.Hf ? a.Hf / 2 : R * 1.04
 	// The fuselage's middle: the fin's top less the fin less half the fuselage, where the drawings give them.
-	const zc = a.H && a.fin ? a.H - a.fin - Rz : R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
+	const zc = cabin ? (cabin[1] + cabin[2]) / 2 : a.H && a.fin ? a.H - a.fin - Rz : R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
 	const noseX = L / 2 - (a.noseGear ?? (prop ? 0.1 : 0.12) * L)
 	const mainX = noseX - (a.base ?? (prop ? 0.4 : wide ? 0.38 : 0.34) * L)
 	const sweep = a.sweep !== undefined ? Math.tan((a.sweep + (prop ? 0 : LE_OVER_QUARTER_DEG)) * D) : prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
@@ -609,7 +632,8 @@ export function shapeOf(type, cat) {
 		lowWing: !!lay.lowWing, lowTail: !!lay.lowTail, noseProp: !!lay.noseProp, blades: a.prop?.blades ?? lay.blades ?? 6,
 		track: a.track ? a.track / 2 : (prop ? 0.085 : wide ? 0.09 : 0.105) * S,
 		wheels: a.wheels ?? (wide ? 4 : 2),
-		bodyGear: a.body, engines: a.engines, wingRoot: a.wingRoot, finTop: a.H, tailSpan: a.tail, cockpit: a.cockpit, propD: a.prop?.d, doors: a.doors,
+		bodyGear: a.body, engines: tracedEngines(a), wingRoot: a.wingRoot, finTop: a.H, tailSpan: a.tail, cockpit: a.cockpit, propD: a.prop?.d, doors: a.doors,
+		outline: a.outline,
 	}
 }
 
@@ -641,8 +665,13 @@ export function buildAircraft(type, cat, paint) {
 		st.push({ x: -h + tl * (1 - t), r, dz: (R - r) * 0.92 * (Rz / R) })
 	}
 	const N = 28
-	const fus = loft(st.map(({ x, r, dz }) => ring(x, 0, zc + dz, Math.max(r, 0.02), Math.max((r * Rz) / R, 0.02), N)), {
-		uv: (i, v) => [(st[i].x + h) / L, v * FUS_V],
+	const out = s.outline
+	// Traced from the drawings where there is an outline: each station [back from the nose, top, belly, half width].
+	const rings = out
+		? out.body.map(([b, top, bot, half]) => ({ x: h - b, z: (top + bot) / 2, ry: half, rz: (top - bot) / 2 }))
+		: st.map(({ x, r, dz }) => ({ x, z: zc + dz, ry: r, rz: (r * Rz) / R }))
+	const fus = loft(rings.map(({ x, z, ry, rz }) => ring(x, 0, z, Math.max(ry, 0.02), Math.max(rz, 0.02), N)), {
+		uv: (i, v) => [(rings[i].x + h) / L, v * FUS_V],
 	})
 
 	// Wings: low on a jet, high on a turboprop, swept and tapered, with a little dihedral.
@@ -661,56 +690,80 @@ export function buildAircraft(type, cat, paint) {
 	// The wing's root leading edge (body x): measured, or found from the first engine's intake (an intake sits about
 	// its nacelle's length ahead of the wing), or by class.
 	const first = engines[0]
+	const thick = out?.thick ?? (prop ? 0.14 : 0.12)
+	/**
+	 * A traced section [out, leading edge and trailing edge back from the nose, top, bottom] as a section of `surface`:
+	 * the airfoil reaches AIRFOIL_TOP of its thickness above its chord line, and AIRFOIL_DEPTH top to bottom. Without a
+	 * bottom, `t` thick.
+	 */
+	const traced = (rows, t) => rows.map(([y, le, te, top, bottom]) => {
+		const c = te - le
+		const own = bottom !== undefined ? (top - bottom) / (AIRFOIL_DEPTH * c) : t
+		return { x: h - le, y, z: top - AIRFOIL_TOP * own * c, c, t: own }
+	})
+	const tracedWing = out && traced(out.wing, thick)
 	const xr =
-		s.wingRoot !== undefined ? h - s.wingRoot
+		tracedWing ? tracedWing[0].x
+		: s.wingRoot !== undefined ? h - s.wingRoot
 		: first?.lip !== undefined ? h - first.lip - (first.ahead ?? INTAKE_AHEAD_PER_LEN * first.len) + sweep * (first.y - R)
 		: prop ? 0.06 * L : rear ? 0.0 : 0.13 * L
-	const wz = prop && !s.lowWing ? zc + Rz * 0.92 : zc - Rz * 0.62
+	const wz = tracedWing ? tracedWing[0].z : prop && !s.lowWing ? zc + Rz * 0.92 : zc - Rz * 0.62
 	const dihedral = prop ? 0.01 : 0.085
-	// A raked tip is a second, more swept panel over the last tenth of the span.
-	const raked = s.tip.kind === 'raked'
+	// A raked tip is a second, more swept panel over the last tenth of the span (a traced wing has its tip already).
+	const raked = s.tip.kind === 'raked' && !tracedWing
 	const ys = raked ? R + (sw - R) * 0.9 : sw
-	const wingTip = { x: xr - sweep * (ys - R), y: ys, z: wz + dihedral * (ys - R), c: raked ? ct * 1.3 : ct }
+	const wingTip = tracedWing ? tracedWing.at(-1) : { x: xr - sweep * (ys - R), y: ys, z: wz + dihedral * (ys - R), c: raked ? ct * 1.3 : ct }
 	// A jet's trailing edge runs straight out from the body to a kink, then sweeps to the tip.
 	const yk = R + KINK_SHARE * (sw - R)
 	const kink = { x: xr - sweep * (yk - R), y: yk, z: wz + dihedral * (yk - R) }
 	kink.c = kink.x - (xr - cr) - INBOARD_TE_SWEEP * (yk - R)
-	const wingSections = prop || rear ? [{ x: xr, y: R * 0.6, z: wz, c: cr }, wingTip] : [{ x: xr, y: R * 0.6, z: wz, c: cr }, kink, wingTip]
-	const wingL = surface(wingSections, prop ? 0.14 : 0.12)
+	const wingSections =
+		tracedWing ? [{ ...tracedWing[0], y: R * 0.6 }, ...tracedWing]
+		: prop || rear ? [{ x: xr, y: R * 0.6, z: wz, c: cr }, wingTip] : [{ x: xr, y: R * 0.6, z: wz, c: cr }, kink, wingTip]
+	const wingL = surface(wingSections, thick)
 	const parts = [[wingL, COLOURS.wing], [mirrored(wingL), COLOURS.wing]]
 	const outer = raked ? { x: wingTip.x - (sw - ys) * (sweep + 0.6), y: sw, z: wz + dihedral * (sw - R), c: ct * 0.35 } : wingTip
 	if (raked) {
 		const rk = surface([wingTip, outer], 0.1)
 		parts.push([rk, COLOURS.wing], [mirrored(rk), COLOURS.wing])
 	}
-	/** The wing's chord at `y` metres out, through its sections. */
-	const chordAt = (y) => {
+	/** `key` of the wing's sections at `y` metres out, in straight lines between them. */
+	const wingAt = (y, key) => {
 		const ss = wingSections
 		for (let i = 1; i < ss.length; i++)
 			if (y <= ss[i].y || i === ss.length - 1) {
 				const k = clamp((y - ss[i - 1].y) / (ss[i].y - ss[i - 1].y), 0, 1)
-				return ss[i - 1].c + (ss[i].c - ss[i - 1].c) * k
+				return ss[i - 1][key] + (ss[i][key] - ss[i - 1][key]) * k
 			}
-		return ct
 	}
+	/** The wing's chord, leading edge (body x) and chord plane's height at `y` metres out. */
+	const chordAt = (y) => wingAt(y, 'c')
+	const leAt = (y) => wingAt(y, 'x')
+	const zAt = (y) => wingAt(y, 'z')
 	if (!prop && !rear) {
 		// The wing-to-body fairing: a long, low blister under the wing root.
-		const f0 = xr + 0.15 * cr
-		const f1 = xr - 1.2 * cr
+		// Traced: its lowest line [back from the nose, height], under a fuselage as wide as the cabin.
 		const rings = []
-		for (let i = 0; i <= 8; i++) {
-			const t = i / 8
-			const k = Math.sin(t * Math.PI) ** 0.5
-			rings.push(ring(f0 + (f1 - f0) * t, 0, zc - Rz * 0.5, Math.max(R * 1.12 * k, 0.02), Math.max(Rz * 0.58 * k, 0.02), 16))
+		if (out?.belly?.length) {
+			const zt = zc - Rz * 0.3
+			for (const [b, low] of out.belly) rings.push(ring(h - b, 0, zt, R * 1.02, Math.max(zt - low, 0.02), 16))
+		} else {
+			const f0 = xr + 0.15 * cr
+			const f1 = xr - 1.2 * cr
+			for (let i = 0; i <= 8; i++) {
+				const t = i / 8
+				const k = Math.sin(t * Math.PI) ** 0.5
+				rings.push(ring(f0 + (f1 - f0) * t, 0, zc - Rz * 0.5, Math.max(R * 1.12 * k, 0.02), Math.max(Rz * 0.58 * k, 0.02), 16))
+			}
 		}
 		parts.push([loft(rings), paint.belly])
 		// Flap-track fairings: pods under the trailing edge that stick out behind it.
-		for (const f of FLAP_TRACKS) {
-			const y = R + f * (sw - R)
+		// Traced: [out, how far it reaches behind the trailing edge].
+		for (const [y, jut] of out?.pods ?? FLAP_TRACKS.map((f) => [R + f * (sw - R), 0.3 * chordAt(R + f * (sw - R))])) {
 			const c = chordAt(y)
-			const te = xr - sweep * (y - R) - c
-			const zw = wz + dihedral * (y - R) - 0.05 * c
-			const pod = lathe([[te + 0.5 * c, 0.02], [te + 0.3 * c, 0.075 * c], [te, 0.07 * c], [te - 0.25 * c, 0.03 * c], [te - 0.3 * c, 0.01]], y, zw, 8)
+			const te = leAt(y) - c
+			const zw = zAt(y) - 0.05 * c
+			const pod = lathe([[te + 0.5 * c, 0.02], [te + 0.3 * c, 0.075 * c], [te, 0.07 * c], [te - 0.83 * jut, 0.03 * c], [te - jut, 0.01]], y, zw, 8)
 			parts.push([pod, COLOURS.wing], [mirrored(pod), COLOURS.wing])
 		}
 	}
@@ -718,7 +771,7 @@ export function buildAircraft(type, cat, paint) {
 	{
 		// The wing in plan, which is what is seen most from above (docs/MODELS.md §6.3): thin strips a little above
 		// its top. `f` is a share of the chord back from the leading edge, `y` metres out from the centre line.
-		const top = (y, f) => [xr - sweep * (y - R) - f * chordAt(y), y, wz + dihedral * (y - R) + (prop ? 0.065 : 0.055) * chordAt(y) * (f < 0.5 ? 1 : 2 * (1 - f)) + 0.02]
+		const top = (y, f) => [leAt(y) - f * chordAt(y), y, zAt(y) + (prop ? 0.065 : 0.055) * chordAt(y) * (f < 0.5 ? 1 : 2 * (1 - f)) + 0.02]
 		const span = sw - R
 		const strip = (y0, f0, y1, f1, w, colour) => {
 			const g = beam(top(y0, f0), top(y1, f1), w, 0.03)
@@ -745,19 +798,25 @@ export function buildAircraft(type, cat, paint) {
 	}
 
 	// Wingtip devices: a blade rising from the tip, leaning out by its kind; the 737 MAX's has a second blade below.
-	const blade = (up, lean) => {
+	// Traced: the top's leading edge `x` back from the nose and its chord `c`, as the side view shows them.
+	const blade = (up, lean, traced) => {
 		const tip = outer
 		const c = tip.c
-		const top = { x: tip.x - 0.75 * c, y: tip.y + lean * Math.abs(up), z: tip.z + up }
+		const top = traced ? { x: h - traced.x, c: traced.c } : { x: tip.x - 0.7 * c, c: 0.35 * c }
+		const [y, z] = [tip.y + lean * Math.abs(up), tip.z + up]
 		return loft([
 			[[tip.x - 0.1 * c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y + 0.04, tip.z], [tip.x - c, tip.y, tip.z], [tip.x - 0.55 * c, tip.y - 0.04, tip.z]],
-			[[top.x + 0.05 * c, top.y, top.z], [top.x - 0.1 * c, top.y + 0.03, top.z], [top.x - 0.3 * c, top.y, top.z], [top.x - 0.1 * c, top.y - 0.03, top.z]],
+			[[top.x, y, z], [top.x - 0.45 * top.c, y + 0.03, z], [top.x - top.c, y, z], [top.x - 0.45 * top.c, y - 0.03, z]],
 		])
 	}
-	if (!['none', 'raked'].includes(s.tip.kind)) {
-		const up = s.tip.h ?? 0.075 * S
-		const lean = CANT[s.tip.kind] ?? 0.15
-		const blades = s.tip.kind === 'split' ? [blade(up * 0.72, lean), blade(-up * 0.28, lean)] : [blade(up, lean)]
+	if (!['none', 'raked'].includes(s.tip.kind) && !(out && !out.tip)) {
+		// Traced: the blade's top is `h` above the wing's top at the tip and `out` beyond it; a split tip's lower blade
+		// reaches `below` under it.
+		const t = out?.tip
+		const up = t ? t.z + t.h - outer.z : s.tip.h ?? 0.075 * S
+		const lean = t ? t.out / up : CANT[s.tip.kind] ?? 0.15
+		const down = t ? outer.z - (t.z - t.below) : up * 0.28
+		const blades = s.tip.kind === 'split' ? [blade(t ? up : up * 0.72, lean, t?.x && t), blade(-down, lean)] : [blade(up, lean, t?.x && t)]
 		// Coloured on both faces: the airline's winglet colour where it has one, else its fin's.
 		for (const wl of blades) parts.push([wl, paint.winglet ?? paint.tail], [mirrored(wl), paint.winglet ?? paint.tail])
 	}
@@ -768,12 +827,40 @@ export function buildAircraft(type, cat, paint) {
 	const finH = s.finTop ? s.finTop - finRoot.z : (prop ? 0.21 : wide ? 0.15 : 0.165) * L
 	const finTip = { x: finRoot.x - (prop ? 0.55 : 0.85) * finH, z: finRoot.z + finH, c: (prop ? 0.1 : 0.075) * L }
 	// The fin takes its paint from the livery texture, so that it can carry the airline's mark.
-	const finShape = { root: finRoot, tip: finTip, x0: Math.min(finRoot.x - finRoot.c, finTip.x - finTip.c), x1: Math.max(finRoot.x, finTip.x), z0: finRoot.z, z1: finTip.z }
-	const finGeometry = finUV(fin(finRoot, finTip, 0.11), finShape)
+	// Traced: [height, leading edge and trailing edge back from the nose], from the fuselage's top up; its foot is
+	// carried down to just inside the fuselage's top, which falls away under the fin.
+	const finSections = out ? out.fin.map(([z, le, te]) => ({ x: h - le, z, c: te - le })) : [finRoot, finTip]
+	if (out) {
+		/** The traced fuselage's top `b` metres back from the nose. */
+		const topAt = (b) => {
+			const i = out.body.findIndex((r) => r[0] >= b)
+			if (i <= 0) return out.body[Math.max(i, 0)][1]
+			const [p, q] = [out.body[i - 1], out.body[i]]
+			return p[1] + ((q[1] - p[1]) * (b - p[0])) / (q[0] - p[0])
+		}
+		const foot = finSections[0]
+		finSections.unshift({ ...foot, z: Math.min(topAt(h - foot.x), topAt(h - foot.x + foot.c)) - 0.1 })
+	}
+	const fz0 = finSections[0].z
+	const fz1 = finSections.at(-1).z
+	// For the paint: the fin's foot a sixth of the way up (above a dorsal fillet) and its tip.
+	const paintRoot = out ? finSections.reduce((m, f) => (Math.abs(f.z - (fz0 + (fz1 - fz0) / 6)) < Math.abs(m.z - (fz0 + (fz1 - fz0) / 6)) ? f : m)) : finRoot
+	const finShape = {
+		root: paintRoot, tip: finSections.at(-1), x0: Math.min(...finSections.map((f) => f.x - f.c)), x1: Math.max(...finSections.map((f) => f.x)),
+		z0: fz0, z1: fz1,
+	}
+	const finGeometry = finUV(fin(finSections, 0.11), finShape)
 	const hs = s.tailSpan ? s.tailSpan / 2 : (prop ? 0.31 : rear ? 0.33 : wide ? 0.34 : 0.36) * S * 0.5
 	const tpRoot = ttail ? { x: finTip.x + 0.01 * L, y: 0.2, z: finTip.z - 0.2, c: finTip.c * 1.1 } : { x: -h + 0.19 * L, y: R * 0.35, z: zc + R * 0.15, c: 0.105 * L }
 	const tpTip = { x: tpRoot.x - (prop ? 0.1 : 0.6) * hs, y: hs, z: tpRoot.z + (ttail ? 0 : 0.06 * hs), c: tpRoot.c * 0.42 }
-	const tp = surface([tpRoot, tpTip], 0.1)
+	// Traced: sections [out, leading edge and trailing edge back from the nose, top], the first carried in to the middle.
+	const tracedTail = out && traced(out.tail, 0.1)
+	if (tracedTail) {
+		tracedTail.unshift({ ...tracedTail[0], y: 0.2 })
+		Object.assign(tpRoot, tracedTail[0])
+		Object.assign(tpTip, tracedTail.at(-1))
+	}
+	const tp = surface(tracedTail ?? [tpRoot, tpTip], 0.1)
 	parts.push([tp, COLOURS.wing], [mirrored(tp), COLOURS.wing])
 	{
 		// The elevator's hinge line, as the wing's.
@@ -840,8 +927,8 @@ export function buildAircraft(type, cat, paint) {
 		for (const e of fitted)
 			for (const side of [1, -1]) {
 				const y = side * e.y
-				const lex = xr - sweep * (e.y - R)
-				const zw = wz + dihedral * (e.y - R)
+				const lex = leAt(e.y)
+				const zw = zAt(e.y)
 				if (prop) {
 					const x0 = lex + 0.07 * L
 					nacelle(x0, y, zw - e.r * 0.2, e.len, e.r)
@@ -864,8 +951,6 @@ export function buildAircraft(type, cat, paint) {
 	// the leading edge. Hinges are in the model frame; `slide` is how far the panel moves aft when fully out (metres;
 	// forward is negative).
 	const panels = []
-	const leAt = (y) => xr - sweep * (y - R)
-	const zAt = (y) => wz + dihedral * (y - R)
 	const addPanel = (kind, y1, y2, f0, f1, t, lift, hingeF, slideShare) => {
 		const sec = (y, side) => {
 			const c = chordAt(y)
@@ -908,12 +993,14 @@ export function buildAircraft(type, cat, paint) {
 	)
 
 	// Landing gear, kept apart so that it can be raised: struts, and the wheels on them.
-	const tyre = clamp(L * 0.017, 0.35, 0.68)
+	// Tyre radii: traced [nose, main] where there is an outline, else by length.
+	const tyre = out?.tyres?.[1] ?? clamp(L * 0.017, 0.35, 0.68)
+	const noseTyre = out?.tyres?.[0] ?? tyre * 0.82
 	const gearParts = []
 	const belly = zc - Rz * 0.75
 	// The nose gear is apart from the main gear, so that it can steer.
-	const noseParts = [[beam([s.noseX, 0, belly], [s.noseX, 0, tyre], 0.22, 0.22), COLOURS.metal]]
-	for (const side of [1, -1]) noseParts.push([wheel(s.noseX, side * tyre * 0.55, tyre, tyre * 0.82, tyre * 0.7), COLOURS.tyre])
+	const noseParts = [[beam([s.noseX, 0, belly], [s.noseX, 0, noseTyre], 0.22, 0.22), COLOURS.metal]]
+	for (const side of [1, -1]) noseParts.push([wheel(s.noseX, side * noseTyre * 0.67, noseTyre, noseTyre, noseTyre * 0.85), COLOURS.tyre])
 	// Main legs: two, or on a 747 two under the wings and two under the body, the wheelbase running to between them.
 	const legs = s.bodyGear
 		? [{ x: s.mainX + s.bodyGear.back / 2, y: s.track, top: wz - 0.2 }, { x: s.mainX - s.bodyGear.back / 2, y: s.bodyGear.track / 2, top: belly }]
@@ -923,6 +1010,8 @@ export function buildAircraft(type, cat, paint) {
 		for (const side of [1, -1]) {
 			const y = side * leg.y
 			gearParts.push([beam([leg.x, y, leg.top], [leg.x, y, tyre], 0.3, 0.3), COLOURS.metal])
+			// A jet's side brace, from the leg up and in to the wing root.
+			if (!prop && !rear && leg.y > R * 1.2) gearParts.push([beam([leg.x, y, tyre * 2.2], [leg.x, side * R * 0.95, leg.top + 0.1], 0.14, 0.14), COLOURS.metal])
 			for (let i = 0; i < axles; i++) {
 				const dx = (i - (axles - 1) / 2) * AXLE_SPACING_TYRES * tyre
 				for (const dy of [0.5, -0.5]) gearParts.push([wheel(leg.x + dx, y + dy * tyre * 1.25, tyre, tyre, tyre * 0.75), COLOURS.tyre])
