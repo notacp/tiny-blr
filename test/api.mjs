@@ -167,6 +167,7 @@ for (const mode of ['hang', 'throw', '500']) {
 	assert.equal(addressKey('2001:db8:0:1:aaaa::1'), addressKey('2001:db8:0:1:ffff:ffff:ffff:ffff'), 'one /64, one key')
 	assert.notEqual(addressKey('2001:db8:0:1::1'), addressKey('2001:db8:0:2::1'))
 	assert.equal(addressKey(null), undefined)
+	assert.equal(addressKey('::ffff:198.51.100.7'), '::ffff:198.51.100.7', 'IPv4 written as IPv6: whole')
 }
 
 // Shared answers: 50 asking together reach the object once; until X-Until (at most 30 s) the same answer; then afresh.

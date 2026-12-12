@@ -10,7 +10,7 @@
 // woken, the first aircraft appear a delay after it first asks the feeds, so the sooner it is asked the better. Not
 // when baking the tiles (?bake=1), which must not wake the feeds.
 // (When it came is kept: public/app.js sets its clock by it, and drops an answer kept too long by a hidden tab.)
-if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive = fetch('/api/live', { cache: 'no-store' }).then((r) => ((window.firstLiveAt = Date.now()), r), (e) => e)
+if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive = fetch('/api/live', { cache: 'no-store' }).then((r) => ((window.firstLiveAt = Date.now()), r), (e) => ((window.firstLiveAt = Date.now()), e))
 </script>
 <style>
 	:root {

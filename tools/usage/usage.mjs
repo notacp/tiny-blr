@@ -13,7 +13,7 @@ export const TIERS = [
 	{ pct: 70, level: 'watch', act: 'Busier than usual. Look again in an hour; hold back on sharing the link further today.' },
 ]
 /** The warning when the figures cannot be read. */
-export const UNREAD = { pct: 1, level: 'unknown', act: 'The usage figures cannot be read: check CF_ACCOUNT_ID and CF_API_TOKEN in local/usage.env (a token expired, revoked or rotated in ClipChase?).' }
+export const UNREAD = { pct: 1, level: 'unknown', act: 'The usage figures cannot be read: check CF_ACCOUNT_ID and CF_API_TOKEN in local/usage.env (a token expired, revoked or rotated?).' }
 /** A projection needs at least this much of the UTC day gone (ms) and this many requests, else it is not made. */
 export const PROJECT_AFTER_MS = 2 * 3_600_000
 export const PROJECT_MIN = 2000

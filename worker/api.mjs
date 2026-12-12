@@ -23,7 +23,8 @@ export const UNAVAILABLE_S = 5
  * could otherwise step through addresses to get round the limit).
  */
 export function addressKey(ip) {
-	if (!ip || !ip.includes(':')) return ip || undefined
+	// (Whole when it has a dot: IPv4, or IPv4 written as IPv6, ::ffff:a.b.c.d.)
+	if (!ip || !ip.includes(':') || ip.includes('.')) return ip || undefined
 	const [head, tail = ''] = ip.toLowerCase().split('::')
 	const a = head ? head.split(':') : []
 	const b = ip.includes('::') && tail ? tail.split(':') : []
