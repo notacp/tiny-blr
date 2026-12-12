@@ -276,8 +276,8 @@ async function introUntilReady() {
 				}
 		}
 		await Promise.all((levels[0] ?? []).map((key) => tiles.layer?.load(key)))
-		// The closer levels load after the intro: on a slow phone they were about 2.3 of its 14 MB before the map could
-		// be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
+		// The closer levels are not waited for (they load from here on, while the intro fades): on a slow phone they were
+		// about 2.3 of its 14 MB before the map could be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
 		for (const key of new Set(levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
 	})()
 	const modelsReady = (async () => {
@@ -434,16 +434,19 @@ const validLive = (d) => Array.isArray(d?.aircraft) && Number.isFinite(d?.now) &
 async function poll() {
 	// The server leaves out the lines this page already has: it is told which, by each line's mark.
 	const have = [...movers.values()].filter((e) => e.ac.pv && e.ac.path).map((e) => `${e.ac.id}:${e.ac.pv}`).join(',')
-	const first = window.firstLive
+	// (Not if it came more than FIRST_FRESH_MS ago, as in a tab opened hidden: asked afresh instead.)
+	const first = window.firstLive && !(Date.now() - window.firstLiveAt > FIRST_FRESH_MS) ? window.firstLive : undefined
 	window.firstLive = undefined
 	const r = await getJson(`/api/live${have ? `?have=${encodeURIComponent(have)}` : ''}`, { valid: validLive, first })
+	// The clock is set by when the answer came, not when it was read.
+	const cameAt = first && window.firstLiveAt ? window.firstLiveAt : Date.now()
 	if (!r.ok) {
 		console.warn('/api/live:', r.error)
 		return r
 	}
 	const d = r.body
-	okAt = Date.now()
-	offsets.push(d.now - Date.now())
+	okAt = cameAt
+	offsets.push(d.now - cameAt)
 	if (offsets.length > 7) offsets.shift()
 	offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
 	data = d
@@ -465,12 +468,16 @@ async function poll() {
 }
 /** When the last good answer came (page ms, 0 before any). */
 let okAt = 0
+/** The answer index.html asked for is used only if it came less than this long ago (ms). */
+const FIRST_FRESH_MS = 5000
+/** Set when the page could not start: it then asks nothing more. */
+let dead = false
 /**
  * The one loop asking for what is live (public/shared/net.js): every POLL_MS, or HOSTED_POLL_MS for the hosted page;
  * after a failure a wait that grows (from 2 s to a minute, never sooner than the server's Retry-After), so that a first
  * failure never falls into fast asking; never while the tab is hidden.
  */
-const livePoll = createPoller({ run: poll, every: () => (data?.hosted ? HOSTED_POLL_MS : POLL_MS), hidden: () => document.hidden || bake })
+const livePoll = createPoller({ run: poll, every: () => (data?.hosted ? HOSTED_POLL_MS : POLL_MS), hidden: () => document.hidden || bake || dead })
 /** id -> { route, aircraft }: what a moving aircraft's card said of it, for when it stands parked. */
 const known = new Map()
 // Hidden: nothing is asked. Back in view: each loop asks once it is due, as it would have (never at once just for
@@ -527,7 +534,7 @@ const boards = createPoller({
 		return r
 	},
 	every: () => (data?.hosted && boardEmpty() ? BOARD_EMPTY_MS : BOARD_MS),
-	hidden: () => document.hidden || bake,
+	hidden: () => document.hidden || bake || dead,
 	active: () => $('d-flights').open,
 })
 
@@ -1001,17 +1008,18 @@ function renderHud() {
 	document.body.classList.toggle('night', night > 0.5)
 	// The page's own touch with the model: how long since its last good answer, and when it asks again.
 	const ageS = okAt ? Math.round((Date.now() - okAt) / 1000) : undefined
-	const link = linkLine({ failures: livePoll.failures, status: livePoll.last?.status, error: livePoll.last?.error, retryS: Math.ceil((livePoll.dueAt - Date.now()) / 1000), ageS })
-	const linkKey = link && `link:${livePoll.last?.status === 429 ? 'limited' : data ? 'lost' : 'none'}`
+	const linkText = linkLine({ failures: livePoll.failures, status: livePoll.last?.status, error: livePoll.last?.error, retryS: Math.ceil((livePoll.dueAt - Date.now()) / 1000), ageS })
+	const linkKey = linkText && `link:${livePoll.last?.status === 429 ? 'limited' : data ? 'lost' : 'none'}`
 	if (!data) {
-		setText('live-line', link ? undefined : 'Asking for the latest positions…')
+		setText('live-line', linkText ? undefined : 'Asking for the latest positions…')
 		$('live-line').classList.add('wait')
-		setText('trouble', link)
-		return say(linkKey ?? 'asking', link ?? 'Asking for the latest positions.')
+		setText('trouble', linkText)
+		return say(linkKey ?? 'asking', linkText ?? 'Asking for the latest positions.')
 	}
 	// Long out of touch, what was last heard is no longer worth showing: the aircraft go (their lines end where they were
 	// last heard, so nothing is moved on from it meanwhile), and come back with the next good answer.
-	if (ageS > behind + STALE_S && movers.size) movers.clear()
+	// (Only while failing: a tab hidden for a while, asking nothing, keeps them until its next answer.)
+	if (livePoll.failures && ageS > behind + STALE_S && movers.size) movers.clear()
 	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
 	// empty until the drawn time reaches the first (ms).
 	const starts = [...movers.values()].map((e) => e.ac.path?.[0]?.[0]).filter((t) => t !== undefined)
@@ -1029,8 +1037,8 @@ function renderHud() {
 	setText('wx', weatherLine(data.metar))
 	$('wx').title = data.metar?.raw ?? ''
 	const feedTrouble = troubleLine(data.feeds)
-	setText('trouble', link ?? feedTrouble)
-	say(linkKey ?? (feedTrouble ? 'feeds' : gatherS ? 'gathering' : waitS ? 'catching' : none ? 'none' : 'live'), link ?? feedTrouble ?? (gatherS ? `Gathering positions: the map catches up in about ${gatherS} seconds.` : waitS ? `Catching up: aircraft appear in about ${waitS} seconds.` : none ? 'No aircraft on the map just now.' : 'Aircraft are on the map.'))
+	setText('trouble', linkText ?? feedTrouble)
+	say(linkKey ?? (feedTrouble ? 'feeds' : gatherS ? 'gathering' : waitS ? 'catching' : none ? 'none' : 'live'), linkText ?? feedTrouble ?? (gatherS ? `Gathering positions: the map catches up in about ${gatherS} seconds.` : waitS ? `Catching up: aircraft appear in about ${waitS} seconds.` : none ? 'No aircraft on the map just now.' : 'Aircraft are on the map.'))
 	const used = Object.keys(POSITION_NAMES).filter((k) => data.feeds[k] && !data.feeds[k].off)
 	setText('credit-short', (used.length ? used : ['adsbLol']).map((k) => POSITION_NAMES[k]).join(', '))
 	if ($('d-data').open) setHtml('about', aboutData(behind, drawn, first))
@@ -1448,7 +1456,11 @@ try {
 	// For looking at the model from the console.
 	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, get tiles() { return tiles.layer }, select, showThing, pickThing, zoomAt, touch }
 } catch (e) {
-	if (e !== 'baking') show(`Tiny BLR could not start: ${e.message}`)
+	if (e !== 'baking') {
+		dead = true
+		livePoll.stop()
+		show(`Tiny BLR could not start: ${e.message}`)
+	}
 }
 
 // Baking (tools/bake drives these through ?bake=1)

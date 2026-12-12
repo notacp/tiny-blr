@@ -138,6 +138,37 @@ for (const mode of ['hang', 'throw', '500']) {
 	assert.equal(o.asked.length, 2)
 }
 
+// The request that started an ask is cancelled (its visitor gone), so neither its object fetch nor its own timer ever
+// settles (simulated: that timer swallowed). Those sharing it are answered 503 within answerMs + 1 s, and once that
+// time has passed a new asker asks afresh rather than waiting on it.
+{
+	t = Date.UTC(2026, 11, 12, 7, 30)
+	const o = object()
+	o.mode = 'hang'
+	const env = { FIELD: o.FIELD }
+	const api = createApi({ airport: '{}', now, answerMs: 50 })
+	const realSetTimeout = globalThis.setTimeout
+	globalThis.setTimeout = (fn, ms, ...a) => (ms === 50 ? 0 : realSetTimeout(fn, ms, ...a))
+	const start = performance.now()
+	const stuck = await ask(api, env, '/api/board', { ip: '' })
+	globalThis.setTimeout = realSetTimeout
+	assert.equal(stuck.status, 503, 'a sharer of a dead ask is answered')
+	assert.ok(performance.now() - start < 2000, 'within answerMs + 1 s')
+	o.mode = 'ok'
+	t += 1100
+	assert.equal((await ask(api, env, '/api/board', { ip: '' })).status, 200, 'the next asker asks afresh')
+	assert.equal(o.asked.length, 2)
+}
+
+// IPv6 is counted by its /64; IPv4 whole.
+{
+	const { addressKey } = await import('../worker/api.mjs')
+	assert.equal(addressKey('198.51.100.7'), '198.51.100.7')
+	assert.equal(addressKey('2001:db8:0:1:aaaa::1'), addressKey('2001:db8:0:1:ffff:ffff:ffff:ffff'), 'one /64, one key')
+	assert.notEqual(addressKey('2001:db8:0:1::1'), addressKey('2001:db8:0:2::1'))
+	assert.equal(addressKey(null), undefined)
+}
+
 // Shared answers: 50 asking together reach the object once; until X-Until (at most 30 s) the same answer; then afresh.
 // The board and health are kept BOARD_MS. A failure is not kept.
 {

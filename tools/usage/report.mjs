@@ -13,7 +13,7 @@
 // are printed. TINY_SCRIPT: the Worker's name (default tiny-blr).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { assess, format, alertsDue } from './usage.mjs'
 
 const HOUR = 3_600_000
@@ -72,14 +72,19 @@ async function main() {
 			console.error('Set CF_ACCOUNT_ID and CF_API_TOKEN (Account Analytics: Read), or use --fixture or --dry-run.')
 			process.exit(2)
 		}
-		const res = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: `Bearer ${process.env.CF_API_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(q) })
-		answer = await res.json().catch(() => ({ errors: [{ message: `HTTP ${res.status}, not JSON` }] }))
-		if (!res.ok) answer.errors ??= [{ message: `HTTP ${res.status}` }]
+		try {
+			const res = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: `Bearer ${process.env.CF_API_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(q), signal: AbortSignal.timeout(20_000) })
+			answer = await res.json().catch(() => ({ errors: [{ message: `HTTP ${res.status}, not JSON` }] }))
+			if (!res.ok) answer.errors ??= [{ message: `HTTP ${res.status}` }]
+		} catch (e) {
+			answer = { errors: [{ message: e?.name === 'TimeoutError' ? 'no answer in 20 s' : 'Cloudflare could not be reached' }] }
+		}
 	}
 	const s = summarise(answer, now, process.env.TINY_SCRIPT ?? 'tiny-blr')
 	const assessed = ['workerRequests', 'objectRequests'].map((k) => assess(k, s[k], now))
 	console.log(format(assessed, { now, site: s.site }))
 	if (s.errors?.length) console.log(`Cloudflare said: ${s.errors.join('; ')}`)
+	if (s.errors?.length || assessed.some((a) => a.unknown)) process.exitCode = 1
 	if (!args.includes('--alert')) return
 	let state
 	try {
@@ -88,7 +93,7 @@ async function main() {
 	const { due, next } = alertsDue(state, assessed, now)
 	const delivered = []
 	for (const d of due) {
-		const text = `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used (${d.tier.level}). ${d.tier.act}`
+		const text = d.key === 'unread' ? `Tiny BLR: ${d.tier.act}` : `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used (${d.tier.level}). ${d.tier.act}`
 		if (!process.env.USAGE_WEBHOOK) {
 			console.log(`WARNING: ${text}`)
 			delivered.push(d.key)
@@ -102,8 +107,10 @@ async function main() {
 			console.error('The warning could not be delivered; it is tried again next run.')
 		}
 	}
+	// (A fixture is not today's real usage: what it warned of is not marked as sent.)
+	if (opt('fixture')) return
 	mkdirSync(path.dirname(STATE_FILE), { recursive: true })
 	writeFileSync(STATE_FILE, JSON.stringify(next(delivered)))
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main()
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()

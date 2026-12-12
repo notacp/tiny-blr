@@ -5,6 +5,7 @@
 // many were turned away (429) or failed otherwise, how many reached the object, and how long the Worker took (real ms,
 // the stand-in object's wait included; no network).
 // usage: node tools/launch/visitors.mjs: the table of docs/LAUNCH.md §5.
+import { pathToFileURL } from 'node:url'
 import { createApi } from '../../worker/api.mjs'
 import { createPoller, getJson } from '../../public/shared/net.js'
 
@@ -155,7 +156,7 @@ export async function simulate({ visitors = 10, arrive = 'staggered', spreadMs =
 	return { asks, object, p50: q(0.5), p95: q(0.95), pagesFailed: pages.filter((p) => p.failed).length }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const rows = []
 	for (const visitors of [1, 10, 50, 100])
 		for (const arrive of ['staggered', 'together'])

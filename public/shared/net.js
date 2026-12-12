@@ -87,7 +87,8 @@ export function createPoller({ run, every, hidden = () => false, active = () => 
 		let r
 		try {
 			r = await run()
-		} catch {
+		} catch (e) {
+			console.error(e)
 			r = { ok: false }
 		}
 		p.running = false

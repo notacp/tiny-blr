@@ -18,6 +18,19 @@ export const LIMITED_S = 60
 /** After the object fails or is slow, in s: soon, but not at once. */
 export const UNAVAILABLE_S = 5
 
+/**
+ * The address as counted: IPv4 whole, IPv6 by its first 64 bits (one household or phone is given a whole /64, so it
+ * could otherwise step through addresses to get round the limit).
+ */
+export function addressKey(ip) {
+	if (!ip || !ip.includes(':')) return ip || undefined
+	const [head, tail = ''] = ip.toLowerCase().split('::')
+	const a = head ? head.split(':') : []
+	const b = ip.includes('::') && tail ? tail.split(':') : []
+	const full = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a
+	return full.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64'
+}
+
 const ROUTES = { '/api/live': 'live', '/api/board': 'board', '/api/health': 'health', '/api/airport': 'airport' }
 const JSON_TYPE = 'application/json'
 const fail = (status, error, extra = {}) => new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': JSON_TYPE, 'Cache-Control': 'no-store', ...extra } })
@@ -54,7 +67,9 @@ export function createApi({ airport, now = Date.now, answerMs = ANSWER_MS } = {}
 		const k = kept.get(route)
 		if (k && now() < k.until) return k.answer
 		const answer = ask(env, route)
-		const entry = { until: Infinity, answer }
+		// Shared while it comes, but never longer than the ask may take: if the request that started it is cancelled
+		// (its visitor gone), its I/O may never settle, and later askers must not wait on it.
+		const entry = { until: now() + answerMs + 1000, answer }
 		kept.set(route, entry)
 		answer.then(
 			(a) => {
@@ -76,7 +91,7 @@ export function createApi({ airport, now = Date.now, answerMs = ANSWER_MS } = {}
 	 * misconfigured deployment shows in /api/health.
 	 */
 	const allowed = async (req, env, name) => {
-		const who = req.headers.get('cf-connecting-ip')
+		const who = addressKey(req.headers.get('cf-connecting-ip'))
 		if (!env.PER_ADDRESS || !who) {
 			counts.unlimited++
 			if (!warned && !env.PER_ADDRESS) console.log(JSON.stringify({ limiter: 'missing' }))
@@ -101,7 +116,10 @@ export function createApi({ airport, now = Date.now, answerMs = ANSWER_MS } = {}
 		if (!(await allowed(req, env, name))) return fail(429, 'Too many requests from this address; try again in a minute.', { 'Retry-After': String(LIMITED_S) })
 		if (name === 'airport') return new Response(airport, { headers: { 'Content-Type': JSON_TYPE, 'Cache-Control': 'public, max-age=3600' } })
 		try {
-			const a = await shared(env, name, name === 'board' ? BOARD_MS : HEALTH_MS)
+			// Each asker waits at most a little longer than the ask may take, whoever started it.
+			let timer
+			const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), answerMs + 1000)))
+			const a = await Promise.race([shared(env, name, name === 'board' ? BOARD_MS : HEALTH_MS), late]).finally(() => clearTimeout(timer))
 			if (a.status !== 200) return fail(503, 'The model is not answering.', { 'Retry-After': String(UNAVAILABLE_S) })
 			let body = a.body
 			// Each viewer's copy of the live answer has `now` stamped afresh, since the page sets its clock by it: a second

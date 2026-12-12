@@ -59,7 +59,7 @@ function page({ every = 15_000, answer = () => ({ ok: true }) } = {}) {
 	return { clock, state, asks, p, most: () => most }
 }
 
-// The delays after failures: 5 s doubling to a minute, a quarter more at most at random; Retry-After honoured.
+// The delays after failures: 2 s doubling to a minute, a quarter more at most at random; Retry-After honoured.
 assert.equal(retryDelay(1, undefined, () => 0), FIRST_MS)
 assert.equal(retryDelay(2, undefined, () => 0), 2 * FIRST_MS)
 assert.equal(retryDelay(20, undefined, () => 0), MAX_MS)
@@ -141,6 +141,41 @@ assert.equal(retryDelay(1, 'junk', () => 0), FIRST_MS, 'a Retry-After that is no
 	assert.equal(v.p.failures, 0)
 }
 
+// Kicked, and hidden, while an ask is under way: still one at a time; hidden, nothing more until back in view and due.
+{
+	const clock = fakeClock()
+	const state = { hidden: false }
+	let release
+	const asks = []
+	const p = createPoller({
+		clock,
+		every: () => 15_000,
+		hidden: () => state.hidden,
+		run: async () => {
+			asks.push(clock.now())
+			await new Promise((r) => (release = r))
+			return { ok: true }
+		},
+	})
+	p.kick()
+	p.kick()
+	p.kick()
+	assert.equal(asks.length, 1, 'kicks during an ask start no second one')
+	state.hidden = true
+	p.stop()
+	release()
+	await clock.run(120_000)
+	assert.equal(asks.length, 1, 'hidden during an ask: nothing after it')
+	state.hidden = false
+	p.kick()
+	await clock.run(120_001)
+	assert.equal(asks.length, 2, 'back in view, long due: one ask')
+	release()
+	await clock.run(135_001)
+	assert.equal(asks.length, 3, 'then every 15 s')
+	release()
+}
+
 // Turned away (429, Retry-After 60): it waits at least a minute.
 {
 	const v = page({ answer: (n) => (n === 1 ? { ok: false, status: 429, retryAfterS: 60 } : { ok: true }) })
@@ -152,8 +187,13 @@ assert.equal(retryDelay(1, 'junk', () => 0), FIRST_MS, 'a Retry-After that is no
 // A run that throws counts as a failure, not a stopped loop.
 {
 	const v = page({ answer: (n) => { if (n === 1) throw new Error('boom'); return { ok: true } } })
+	const logged = []
+	const error = console.error
+	console.error = (e) => logged.push(e)
 	v.p.kick()
 	await v.clock.run(30_000)
+	console.error = error
+	assert.equal(logged[0]?.message, 'boom', 'the throw is logged, not swallowed')
 	assert.ok(v.asks.length >= 2, 'the loop goes on after a throw')
 }
 

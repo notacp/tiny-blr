@@ -23,7 +23,11 @@ assert.equal(none.unknown, true)
 assert.match(format([none], { now: at(12) }), /UNKNOWN/)
 const stale = w(90, at(12), { newest: at(7) })
 assert.equal(stale.stale, true)
-assert.equal(alertsDue(undefined, [none, stale], at(12)).due.length, 0, 'nothing sent from unknown or stale figures')
+assert.deepEqual(alertsDue(undefined, [stale], at(12)).due, [], 'no step warning from stale figures')
+const unread = alertsDue(undefined, [none, stale], at(12))
+assert.deepEqual(unread.due.map((d) => d.key), ['unread'], 'unreadable figures: one warning that they cannot be read')
+assert.deepEqual(alertsDue(unread.next(['unread']), [none], at(15)).due, [], 'and only once a day')
+assert.deepEqual(alertsDue(unread.next(['unread']), [none], at(1, 0, 13)).due.map((d) => d.key), ['unread'], 'again the next day')
 
 // Projections: not from a handful early in the day; when made, the time it runs out.
 assert.equal(assess('workerRequests', { used: 900, lastHour: 900, newest: at(0, 50) }, at(1)).projected, undefined, 'too early')

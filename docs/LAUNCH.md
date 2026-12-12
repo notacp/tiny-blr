@@ -24,7 +24,8 @@ Checked in the code at `1c30380` and on the deployed site (read only: `wrangler 
 - **The Worker keeps the live answer** until the object's `X-Until`, at most 30 s, in each Worker instance's memory.
   It is not global: each Cloudflare location (and each instance there) asks the object on its own. The object also
   reuses its own serialised answer for 2 s. Two faults found and fixed (§2):
-  - an object that never answered left every later asker in that instance waiting for ever;
+  - an object that never answered left every later asker in that instance waiting for ever (also if the visitor whose
+    request started the ask went away, cancelling it);
   - a failure was answered with no `Cache-Control: no-store`.
 - **The page** asked `/api/live` every 15 s hosted (2.5 s at home). The Flights panel asked `/api/board` on opening,
   and again every 20 s for as long as it was open. The panel is closed by default; no board request is made at load.
@@ -50,8 +51,8 @@ Old figures (HOSTING.md §7, POSITIONS.md §6) were from `wrangler dev` or a one
 **What it does.** Before anything else, each `/api/` request is checked against Cloudflare's
 [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) (GA since
 September 2025; needs Wrangler 4.36 or later, here 4.173.1). The key is the route and the address Cloudflare
-itself puts on the request (`CF-Connecting-IP`), for example `live:198.51.100.7`. The query string is ignored. Over
-the limit, the answer is:
+itself puts on the request (`CF-Connecting-IP`), for example `live:198.51.100.7`. An IPv6 address counts by its first 64
+bits, since one home or phone is given a whole /64. The query string is ignored. Over the limit, the answer is:
 
 - HTTP 429;
 - `Retry-After: 60`;
@@ -99,7 +100,9 @@ Why 120, counted per route:
 **The object slow or gone.** Every request to the object is given up after 8 s. The asker gets a 503 with
 `Retry-After: 5` and `no-store`, and none of the object's error text. The next asker asks afresh. A failure is shared
 by those already waiting for the same answer, but is never kept for later askers. Tested with an object that hangs,
-throws or answers 500.
+throws or answers 500. An ask shared by several askers is shared for at most 9 s, and each asker waits at most 9 s
+whoever started it: if the request that started it is cancelled (its visitor gone), its I/O may never settle (found
+in review; simulated in `test/api.mjs`, not reproduced on Cloudflare).
 
 **Answers shared for longer:**
 - `/api/live`: until `X-Until`, now capped at 30 s even if the object said later.
@@ -155,7 +158,11 @@ requests failed then waited 44 s for its first answer, against 15.5 s before.
 
 **Stale data:**
 - Hosted lines end where each aircraft was last heard, so nothing is moved on past what is known.
-- Out of touch for longer than the drawn delay plus 5 minutes, the aircraft are taken off the map.
+- Failing for longer than the drawn delay plus 5 minutes, the aircraft are taken off the map (a tab only hidden for a
+  while keeps them until its next answer).
+- The answer `index.html` asked for early is used only if it came less than 5 s before the page was ready to take it
+  (a tab opened hidden asks afresh), and the clock is set by when it came.
+- If the page cannot start (the map fails to load), it stops asking.
 - They come back with the next good answer, with "No aircraft on the map just now" and the "last came" line meanwhile.
 
 The countdown is the time until the next request, which is real. Screen readers hear a short sentence once per change
@@ -359,6 +366,9 @@ every request the Worker answered from its own memory, which is most of them.
 - One warning per metric per step per UTC day. A jump past several steps sends only the highest; the lower ones are
   not sent after it.
 - A failed delivery is not marked sent, so it is tried again at the next run.
+- If the figures cannot be read at all (a token expired, revoked or rotated, a wrong account), one warning says so,
+  once a day, and the run exits 1, so a broken watch is not mistaken for a quiet one.
+- `--fixture` never marks warnings as sent.
 - The state lives in `local/usage-alerts.json` (never committed). Delete it and the day's warnings may come again;
   nothing worse.
 - Tested just below, at and above each step, with no figures, stale figures, a new UTC day, a failed delivery and a

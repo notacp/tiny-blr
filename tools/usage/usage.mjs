@@ -12,6 +12,8 @@ export const TIERS = [
 	{ pct: 85, level: 'act', act: 'Stop sharing the link for today. If this keeps happening, plan for Workers Paid.' },
 	{ pct: 70, level: 'watch', act: 'Busier than usual. Look again in an hour; hold back on sharing the link further today.' },
 ]
+/** The warning when the figures cannot be read. */
+export const UNREAD = { pct: 1, level: 'unknown', act: 'The usage figures cannot be read: check CF_ACCOUNT_ID and CF_API_TOKEN in local/usage.env (a token expired, revoked or rotated in ClipChase?).' }
 /** A projection needs at least this much of the UTC day gone (ms) and this many requests, else it is not made. */
 export const PROJECT_AFTER_MS = 2 * 3_600_000
 export const PROJECT_MIN = 2000
@@ -73,13 +75,16 @@ const hm = (ms) => `${Math.floor(ms / 3_600_000)} h ${String(Math.floor((ms % 3_
  * Which warnings to send now. `state`: { day, sent: { key: highest pct sent } }, as last saved; `assessed`: assess()'s.
  * One warning per metric for the highest step reached and not yet sent this UTC day: a jump from 60 to 96% sends the
  * 95% one only, and the 70 and 85 are not sent after it. A new UTC day starts afresh. Unknown or stale figures send
- * nothing. Returns { day, due: [{ key, tier, a }], next(sentKeys) }: `next` gives the state to save once those keys were
+ * nothing, but figures that cannot be read at all send one 'unread' warning a day. Returns { day, due: [{ key, tier, a }], next(sentKeys) }: `next` gives the state to save once those keys were
  * delivered (a failed delivery is left out, and so tried again at the next run).
  */
 export function alertsDue(state, assessed, now) {
 	const day = new Date(now).toISOString().slice(0, 10)
 	const sent = state?.day === day ? { ...state.sent } : {}
 	const due = assessed.filter((a) => !a.unknown && !a.stale && a.tier && a.tier.pct > (sent[a.key] ?? 0)).map((a) => ({ key: a.key, tier: a.tier, a }))
+	// Figures that cannot be read at all (a token expired or revoked, a wrong account): said once a day, so that a
+	// broken watch is not mistaken for a quiet one.
+	if (assessed.some((a) => a.unknown) && !sent.unread) due.push({ key: 'unread', tier: UNREAD })
 	return {
 		day,
 		due,
