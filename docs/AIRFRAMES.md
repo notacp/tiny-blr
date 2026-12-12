@@ -264,3 +264,35 @@ Downloaded 11 and 12 Dec 2026 from the makers' sites into `local/planning/`:
 - ATR 72-600 brochure (2 pages, Nov 2026): https://www.atr-aircraft.com/wp-content/uploads/2026/11/260611-Digital-72_600Brochure-3.pdf (no three-view)
 
 The figures each type uses are cited beside it in `airframes.js`.
+
+## 6. One size for everything (12 Dec 2026)
+
+The server (stands, footprints, queueing), `tools/replay.mjs` and the page (footprints, separation, the drawn model,
+its wheels) read an aircraft's size from one function, `size(type, category)` in `public/shared/types.js`: span,
+length, nose tip to nose wheel and wheelbase, measured from `airframes.js` where the type is there, from `DIMS` (now
+only the types not measured; a type is in one table, never both) or the ADS-B category otherwise, gear by class
+proportions where nothing gives it. `dims()` is that function's span and length.
+
+Before, sizes were read in these places, not always alike:
+
+- `public/shared/types.js` `dims()` (DIMS, then the category): `public/shared/footprint.js`, `src/world.mjs`
+  (widebody test, turnaround time, the stand letter's span check, the queue spacing), `public/plane.js`,
+  `tools/replay.mjs`. DIMS disagreed with `airframes.js` by a few centimetres for most measured types and by 2.7 m for
+  the E175's span (28.7 m, the E190's; the E175 with winglets spans 26.0 m).
+- `public/aircraft3d.js` `shapeOf()`: `airframes.js`'s span and length, else `dims()`; its own nose-wheel and
+  wheelbase proportions (`models.js` takes its sizes from here).
+- `public/shared/footprint.js`: the nose 12 % of the length ahead of the nose wheel, for every type.
+- `public/plane.js`: its own nose wheel (13 %) and wheelbase (34 %, 40 % turboprops); `wheelbase()` used
+  `airframes.js` first, else these.
+- `tools/replay.mjs`: the wheelbase 34 % of the length, for every type.
+
+Now all of them go through `size()`; `src/world.mjs` exports `fitsLetter(letter, type, cat)` for the stand letter
+check. `test/sizes.mjs` checks, for every type in both tables and every category: the footprint's length, span and
+nose; the stand letter; the drawn model's span, length, nose wheel and wheelbase, and that its overall extent is
+within 0.25 m of the table's.
+
+Three kinds of untraced model were drawn bigger than their table and now are not (no traced shape changed): a
+wingtip device leaning out past the wing's tip (the wing now stops short by its lean: A19N, B39M, A339, A343, E290,
+E295, E75L, the business jets; up to 1.5 m of span too much before), a swept T-tail reaching behind the tail
+(moved forward: the CRJs and business jets, up to 1.3 m of length), and a nose propeller's spinner ahead of the nose
+(C208, PC12, HT40; 0.4 m).

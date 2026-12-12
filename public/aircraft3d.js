@@ -8,7 +8,7 @@
 // at ground level. Parts are written in the body frame used elsewhere in this project (x forward, y to the left,
 // z up) and turned into the model frame by `B`.
 import * as THREE from './vendor/three.min.js'
-import { dims, DIMS, QUADS, PROPS, WINGLETS, LAYOUT } from './shared/types.js'
+import { size, known, QUADS, PROPS, WINGLETS, LAYOUT } from './shared/types.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { STATUE, ATC_TOWER, T2 } from './shared/landmarks.js'
 
@@ -613,9 +613,10 @@ function tracedEngines(a) {
 export function shapeOf(type, cat) {
 	// Measured where the type is in the table, by class proportions where it is not or a figure is missing.
 	const a = AIRFRAMES[type] ?? {}
-	const [S, L] = a.S ? [a.S, a.L] : dims(type, cat)
+	const z = size(type, cat)
+	const [S, L] = [z.span, z.length]
 	const prop = PROPS.has(type)
-	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !DIMS[type])
+	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !known(type))
 	const wide = WIDEBODY(S)
 	// The cabin's section: from the traced outline (its tallest station) where there is one, else measured, else by class.
 	const cabin = a.outline?.body.reduce((m, b) => (b[1] - b[2] > m[1] - m[2] ? b : m))
@@ -623,8 +624,8 @@ export function shapeOf(type, cat) {
 	const Rz = cabin ? (cabin[1] - cabin[2]) / 2 : a.Hf ? a.Hf / 2 : R * 1.04
 	// The fuselage's middle: the fin's top less the fin less half the fuselage, where the drawings give them.
 	const zc = cabin ? (cabin[1] + cabin[2]) / 2 : a.H && a.fin ? a.H - a.fin - Rz : R + (prop ? 1.0 : wide ? 2.1 : 1.45) + L * 0.003
-	const noseX = L / 2 - (a.noseGear ?? (prop ? 0.1 : 0.12) * L)
-	const mainX = noseX - (a.base ?? (prop ? 0.4 : wide ? 0.38 : 0.34) * L)
+	const noseX = L / 2 - z.noseGear
+	const mainX = noseX - z.wheelbase
 	const sweep = a.sweep !== undefined ? Math.tan((a.sweep + (prop ? 0 : LE_OVER_QUARTER_DEG)) * D) : prop ? 0.05 : rear ? 0.4 : wide ? 0.58 : 0.5
 	const tip = a.tip ?? { kind: WINGLETS.has(type) ? 'blended' : 'none' }
 	const lay = LAYOUT[type] ?? {}
@@ -712,7 +713,11 @@ export function buildAircraft(type, cat, paint) {
 	const dihedral = prop ? 0.01 : 0.085
 	// A raked tip is a second, more swept panel over the last tenth of the span (a traced wing has its tip already).
 	const raked = s.tip.kind === 'raked' && !tracedWing
-	const ys = raked ? R + (sw - R) * 0.9 : sw
+	// An untraced wingtip device leans out beyond the wing's tip (CANT): the wing stops short by as much, so that the
+	// aircraft spans `S` (size()), as its footprint does.
+	const device = !tracedWing && !['none', 'raked'].includes(s.tip.kind)
+	const reach = device ? (CANT[s.tip.kind] ?? 0.15) * (s.tip.h ?? 0.075 * S) * (s.tip.kind === 'split' ? 0.72 : 1) : 0
+	const ys = raked ? R + (sw - R) * 0.9 : sw - reach
 	const wingTip = tracedWing ? tracedWing.at(-1) : { x: xr - sweep * (ys - R), y: ys, z: wz + dihedral * (ys - R), c: raked ? ct * 1.3 : ct }
 	// A jet's trailing edge runs straight out from the body to a kink, then sweeps to the tip.
 	const yk = R + KINK_SHARE * (sw - R)
@@ -863,6 +868,13 @@ export function buildAircraft(type, cat, paint) {
 		tracedTail.unshift({ ...tracedTail[0], y: 0.2 })
 		Object.assign(tpRoot, tracedTail[0])
 		Object.assign(tpTip, tracedTail.at(-1))
+	} else {
+		// A swept tailplane (on a T-tail especially) may not reach behind the aircraft's length: moved forward if it would.
+		const over = -h - (tpTip.x - tpTip.c)
+		if (over > 0) {
+			tpRoot.x += over
+			tpTip.x += over
+		}
 	}
 	const tp = surface(tracedTail ?? [tpRoot, tpTip], 0.1)
 	parts.push([tp, COLOURS.wing], [mirrored(tp), COLOURS.wing])
@@ -925,8 +937,9 @@ export function buildAircraft(type, cat, paint) {
 		const fitted = s.noseProp ? [] : engines.length ? engines : (s.quad ? [0.3, 0.62] : [prop ? 0.29 : 0.34]).map((f) => ({ y: R + f * (sw - R), r: er, len: el }))
 		if (s.noseProp) {
 			// One propeller on the nose, in front of the cowling: a spinner and the blades' disc.
-			parts.push([lathe([[h + 0.55 * R, 0.02], [h + 0.2 * R, R * 0.35], [h - 0.05, R * 0.42]], 0, zc, 12), COLOURS.spinner])
-			props.push({ x: h + 0.15 * R, y: 0, z: zc, r: NOSE_PROP_PER_L * L, n: s.blades })
+			// Its tip is the aircraft's nose, so that it is `L` long overall (size()).
+			parts.push([lathe([[h, 0.02], [h - 0.35 * R, R * 0.35], [h - 0.6 * R, R * 0.42]], 0, zc, 12), COLOURS.spinner])
+			props.push({ x: h - 0.4 * R, y: 0, z: zc, r: NOSE_PROP_PER_L * L, n: s.blades })
 		}
 		for (const e of fitted)
 			for (const side of [1, -1]) {

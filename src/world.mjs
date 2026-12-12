@@ -13,7 +13,7 @@ import { makeGraph, RUNWAY } from './graph.mjs'
 import { aboveField } from './feeds.mjs'
 import { thin, fillet, length, drive, ease, lay, slowing, takeoff, at, pointAt, walk } from './paths.mjs'
 import { dist, unit, bearing, angDiff, clamp } from '../public/shared/geo.js'
-import { flightNumber, dims } from '../public/shared/types.js'
+import { flightNumber, size } from '../public/shared/types.js'
 import { footprint, overlap } from '../public/shared/footprint.js'
 export { footprint, overlap }
 import { readFileSync } from 'node:fs'
@@ -71,10 +71,12 @@ export function calibrateStands(airport, fixes = {}) {
 }
 
 /** The wingspan (m) below which an aircraft fits a stand of each ICAO size letter. */
-const SIZE_SPAN_M = { A: 15, B: 24, C: 36, D: 52, E: 65, F: 80 }
+export const SIZE_SPAN_M = { A: 15, B: 24, C: 36, D: 52, E: 65, F: 80 }
 /** Wingspan (m) from which an aircraft is code D or wider, a widebody in the stand rules. */
 const CODE_D_M = 36
-const wide = (type, cat) => dims(type, cat)[0] > CODE_D_M
+const wide = (type, cat) => size(type, cat).span > CODE_D_M
+/** Whether an aircraft fits a stand of ICAO size letter `letter` (its span, as `size()` has it, under the letter's). */
+export const fitsLetter = (letter, type, cat) => size(type, cat).span < SIZE_SPAN_M[letter]
 
 /** The page draws this far behind real time, and the line is left alone up to this long after what is being drawn. */
 export const DELAY_MS = 12_000
@@ -135,7 +137,7 @@ const IST_MS = 5.5 * 3600_000
 /** Until when a parked aircraft is kept, from when it parked (ms), whether it was assumed, and its type and category. */
 export function parkedUntil(since, assumed, type, cat) {
 	if (!assumed) return since + PARKED_MAX_MS
-	const turn = since + (dims(type, cat)[0] > CODE_D_M ? ASSUMED_MS.wide : ASSUMED_MS.narrow)
+	const turn = since + (wide(type, cat) ? ASSUMED_MS.wide : ASSUMED_MS.narrow)
 	const local = new Date(since + IST_MS)
 	const hour = local.getUTCHours()
 	if (hour < NIGHT_FROM_H && hour >= NIGHT_TO_H) return turn
@@ -564,7 +566,7 @@ export class World {
 	 */
 	tooSmall(s, type, cat) {
 		// Where the stand's size letter is known (src/xplane.mjs), that decides: it takes no wingspan above its letter's.
-		if (SIZE_SPAN_M[s.size]) return dims(type, cat)[0] >= SIZE_SPAN_M[s.size]
+		if (SIZE_SPAN_M[s.size]) return !fitsLetter(s.size, type, cat)
 		if (!wide(type, cat) || s.hdg === undefined) return false
 		const key = `${s.ref} ${type ?? cat}`
 		this.smallFor ??= new Map()
@@ -1230,7 +1232,7 @@ export class World {
 			const a = Math.max((prev.gs - last.gs) / ((last.t - prev.t) / 1000), SLOWING_MS2)
 			stop = last.gs ** 2 / (2 * a)
 		}
-		const L = dims(tr.type, tr.cat)[1]
+		const L = size(tr.type, tr.cat).length
 		// Its way every 4 m, found once (in one walk) for all the aircraft it may pass.
 		const every4 = []
 		const step = walk(way)
@@ -1246,7 +1248,7 @@ export class World {
 			for (; s < Math.min(total, stop + 200); s += 4) if (dist(at4(s / 4), [f.x, f.y]) < 25) break
 			// Right beside it already: that one is not in front of it.
 			if (s < 10 || s >= total) continue
-			stop = Math.min(stop, s - (L + dims(o.type, o.cat)[1]) / 2 - BEHIND_M)
+			stop = Math.min(stop, s - (L + size(o.type, o.cat).length) / 2 - BEHIND_M)
 		}
 		if (!(stop < total - 1)) return
 		stop = Math.max(0, stop)

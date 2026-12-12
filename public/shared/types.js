@@ -1,14 +1,17 @@
 // Aircraft sizes and airline colours, shared by the server (for stand spacing) and the page (for drawing).
+import { AIRFRAMES } from './airframes.js'
 
-/** [wingspan, length] in metres by ICAO type. */
+/**
+ * [wingspan, length] in metres by ICAO type, for the types not measured in airframes.js (which holds the rest: a type
+ * is in one table or the other, never both). Read them through `size()`.
+ */
 export const DIMS = {
-	A19N: [35.8, 33.8], A319: [35.8, 33.8], A20N: [35.8, 37.6], A320: [35.8, 37.6], A21N: [35.8, 44.5], A321: [35.8, 44.5],
-	B737: [35.8, 33.6], B738: [35.8, 39.5], B739: [35.8, 42.1], B38M: [35.9, 39.5], B39M: [35.9, 42.2], B752: [38.1, 47.3],
-	B763: [47.6, 54.9], B772: [60.9, 63.7], B77L: [64.8, 63.7], B77W: [64.8, 73.9], B788: [60.1, 56.7], B789: [60.1, 62.8],
-	B78X: [60.1, 68.3], B744: [64.4, 70.7], B748: [68.4, 76.3], A306: [44.8, 54.1], A332: [60.3, 58.8], A333: [60.3, 63.7],
-	A339: [64, 63.7], A343: [60.3, 63.7], A359: [64.75, 66.8], A35K: [64.75, 73.8], A388: [79.8, 72.7],
-	AT72: [27.05, 27.17], AT75: [27.05, 27.17], AT76: [27.05, 27.17], DH8D: [28.4, 32.8],
-	E190: [28.7, 36.2], E195: [28.7, 38.7], E290: [33.7, 36.2], E295: [35.1, 41.5], E75L: [28.7, 31.7],
+	A19N: [35.8, 33.8], A319: [35.8, 33.8],
+	B39M: [35.9, 42.2],
+	B78X: [60.1, 68.3], A306: [44.8, 54.1],
+	A339: [64, 63.7], A343: [60.3, 63.7], A388: [79.8, 72.7],
+	AT72: [27.05, 27.17], AT75: [27.05, 27.17], DH8D: [28.4, 32.8],
+	E190: [28.7, 36.2], E195: [28.7, 38.7], E290: [33.7, 36.2], E295: [35.1, 41.5],
 	CRJ7: [23.2, 32.5], CRJ9: [24.9, 36.4], BCS1: [35.1, 35], BCS3: [35.1, 38.7],
 	C208: [15.9, 11.5], B350: [17.7, 14.2], PC12: [16.3, 14.4], E35L: [21.2, 26.3], GLF6: [30.4, 30.4], GL7T: [31.7, 33.9],
 	CL60: [19.6, 20.9], C56X: [17, 16], C68A: [22, 19], F2TH: [19.3, 20.2], F900: [19.3, 20.2], IL76: [50.5, 46.6],
@@ -36,7 +39,30 @@ export const LAYOUT = {
 /** Types with upturned wingtips: sharklets, blended and split winglets, and the A350's curved tips. */
 export const WINGLETS = new Set(['GA5C', 'A19N', 'A20N', 'A21N', 'B738', 'B739', 'B38M', 'B39M', 'B752', 'B763', 'A359', 'A35K', 'A332', 'A333', 'A339', 'A343', 'E290', 'E295', 'CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A'])
 
-export const dims = (type, category) => DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
+/**
+ * An aircraft's size: the one place the server (stands, footprints, queues), the replay and the page (the drawn model,
+ * its wheels) read it from. Measured in airframes.js where the type is there, else from DIMS, else by its ADS-B
+ * category. { span, length, noseGear: nose tip to nose wheel, wheelbase: nose wheel to main wheels, measured }, metres;
+ * where airframes.js gives no gear, by class proportions (a turboprop's nose wheel 10 % of its length back and its main
+ * wheels 40 % behind that; a jet's 12 %, and 34 %, or 38 % on a widebody).
+ */
+export function size(type, category) {
+	const a = AIRFRAMES[type]
+	const [span, length] = a?.S ? [a.S, a.L] : DIMS[type] ?? CATEGORY_DIMS[category] ?? CATEGORY_DIMS.A3
+	const prop = PROPS.has(type)
+	return {
+		span, length, measured: !!a?.S,
+		noseGear: a?.noseGear ?? (prop ? 0.1 : 0.12) * length,
+		wheelbase: a?.base ?? (prop ? 0.4 : span > 44 ? 0.38 : 0.34) * length,
+	}
+}
+/** Whether a type's size is known (in either table), not taken from its category. */
+export const known = (type) => !!(AIRFRAMES[type]?.S || DIMS[type])
+/** [wingspan, length], metres, as `size()` has them. */
+export const dims = (type, category) => {
+	const s = size(type, category)
+	return [s.span, s.length]
+}
 
 /**
  * Airlines by ICAO callsign prefix: IATA code, name and paint (fin, fuselage, belly, engine cowls, winglets, titles and

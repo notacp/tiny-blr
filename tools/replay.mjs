@@ -21,7 +21,7 @@ const rest = process.argv.slice(2)
 const { World, VOBL_STAND_RULES, footprint, overlap } = await import(path.join(project, 'src/world.mjs'))
 const { makeMover } = await import(path.join(project, 'public/motion.js'))
 const { separate, clearOfLive } = await import(path.join(project, 'public/separation.js'))
-const { dims } = await import(path.join(project, 'public/shared/types.js'))
+const { size } = await import(path.join(project, 'public/shared/types.js'))
 const fixtures = path.join(project, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
 const pollsAt = rest.indexOf('--polls')
@@ -122,8 +122,8 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	if (!rest.includes('--no-separate')) separate(list, t, DT, phaseAt)
 	for (const e of list) {
 		const { ac, mover } = e
-		const [S, L] = dims(ac.type, ac.cat)
-		const m = mover.step(ac, e.tau ?? t, DT, { wheelbase: L * 0.34, rate: e.rate ?? 1 })
+		// The wheelbase as the page has it (public/app.js, through size()).
+		const m = mover.step(ac, e.tau ?? t, DT, { wheelbase: size(ac.type, ac.cat).wheelbase, rate: e.rate ?? 1 })
 		e.pose = { p: m.pos, hdg: m.hdg }
 		// Drawn beyond its last report: after it, moving away from where it was heard and more than 10 m past it (on the
 		// ground; in the air after a 20 s coast).

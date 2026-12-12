@@ -1,7 +1,6 @@
 // Draws an aircraft as a small solid model: every part is a shape at its own height, built from the type's span and
 // length, tilted with the aircraft's pitch and bank, and put through the same camera as the map. No pictures are used.
-import { dims, DIMS, QUADS, PROPS, WINGLETS } from './shared/types.js'
-import { AIRFRAMES } from './shared/airframes.js'
+import { size, known, QUADS, PROPS, WINGLETS } from './shared/types.js'
 
 const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900'])
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
@@ -13,9 +12,10 @@ const shapes = new Map()
 function shapeOf(type, cat) {
 	const key = `${type}/${cat}`
 	if (shapes.has(key)) return shapes.get(key)
-	const [S, L] = dims(type, cat)
+	const z = size(type, cat)
+	const [S, L] = [z.span, z.length]
 	const prop = PROPS.has(type)
-	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !DIMS[type])
+	const rear = REAR_ENGINED.has(type) || (!prop && (cat === 'A1' || cat === 'A2') && !known(type))
 	const r = clamp(L * 0.052, 0.8, 3.3)
 	const zc = r + (prop ? 1.1 : 1.6) + L * 0.004
 	const h = L / 2
@@ -43,8 +43,8 @@ function shapeOf(type, cat) {
 			}
 	const wingZ = prop ? zc + r * 0.9 : zc - r * 0.45
 	// The nose wheel, which the motion follows on the ground, and the main wheels, about which the aircraft rotates.
-	const noseX = h - (prop ? 0.1 : 0.13) * L
-	const mainX = noseX - (prop ? 0.4 : 0.34) * L
+	const noseX = h - z.noseGear
+	const mainX = noseX - z.wheelbase
 	const s = {
 		S,
 		L,
@@ -81,12 +81,8 @@ const mix = (hex, to, k) => {
 }
 const NIGHT = [22, 30, 58]
 
-/** Wheelbase of a type, in metres: how far the main wheels trail the nose wheel. Measured where the type is known. */
-export const wheelbase = (type, cat) => {
-	if (AIRFRAMES[type]?.base) return AIRFRAMES[type].base
-	const s = shapeOf(type, cat)
-	return s.noseX - s.mainX
-}
+/** Wheelbase of a type, in metres: how far the main wheels trail the nose wheel (`size()`). */
+export const wheelbase = (type, cat) => size(type, cat).wheelbase
 
 /**
  * Draws one aircraft. `p` is { x, y, z: where its nose wheel is, hdg, pitch and roll in degrees (nose up, right wing
