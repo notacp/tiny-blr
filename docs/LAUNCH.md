@@ -1,0 +1,541 @@
+# Before sharing Tiny BLR more widely (12 Dec 2026)
+
+Three changes for public visitors, on the Cloudflare Free plan as it is: the API held to a limit per address, a usage
+report with warnings for the owner, and a faster first minute. Branch `launch-prep`, from `1c30380` (the deployed
+version). Nothing is committed, deployed or switched on: §8 is the order to do that in.
+
+Planning figures, to be checked against what really happens: 1,000 visits a day of ten minutes each, and bursts of 50
+to 100 people arriving within a few minutes when the link is shared.
+
+## 1. What runs, as found
+
+Checked in the code at `1c30380` and on the deployed site (read only: `wrangler deployments list`, one
+`/api/health`).
+
+- **Static files never run the Worker** (`wrangler.toml`: `run_worker_first = ["/api/*"]`). The page, code, tiles,
+  models and ground pictures are free and unlimited on every plan
+  ([pricing](https://developers.cloudflare.com/workers/platform/pricing/)). One exception found: a path with no file
+  falls through to the Worker. Every browser asks for `/favicon.ico`, which did not exist (production answers 404), so
+  each page load cost one Worker request. Fixed: `index.html` names an empty icon.
+- **One Durable Object, `VOBL`**, holds the airport. Its alarms ask the feeds only while someone has asked
+  `/api/live` in the last 60 s. Any number of viewers share it; `test/api.mjs` checks that 100 viewers over four
+  Worker instances cause exactly the same feed requests as one (adsb.lol 3, weather 1, nowcast 1 in ten minutes,
+  stand-in feeds).
+- **The Worker keeps the live answer** until the object's `X-Until`, at most 30 s, in each Worker instance's memory.
+  It is not global: each Cloudflare location (and each instance there) asks the object on its own. The object also
+  reuses its own serialised answer for 2 s. Two faults found and fixed (§2):
+  - an object that never answered left every later asker in that instance waiting for ever;
+  - a failure was answered with no `Cache-Control: no-store`.
+- **The page** asked `/api/live` every 15 s hosted (2.5 s at home). The Flights panel asked `/api/board` on opening,
+  and again every 20 s for as long as it was open. The panel is closed by default; no board request is made at load.
+  Faults found and fixed (§3):
+  - **A first failure fell into the home pace.** Before any good answer the page does not know it is hosted, so a
+    hosted page whose first ask failed asked again every 2.5 s, indefinitely (measured: 3 asks in 7.5 s).
+  - **A 429 or 5xx on the board crashed its redraw.** The error JSON was taken as the board, and the redraw (once a
+    second) threw on `board.arrivals.length`.
+  - **The board kept asking while the tab was hidden.**
+  - **Coming back to the tab asked at once, every time.**
+  - **"Waiting for the server…" covered the whole map**, and blocked it, until the first answer came.
+  - **The hosted board is always empty**, because the airport's flight feed is off. The panel lists the aircraft
+    followed, taken from `/api/live`. Each board request was a Durable Object request that returned nothing.
+- **Production on 12 Dec, 18:40 IST:**
+  - `1c30380` deployed at 12:07 UTC.
+  - The object had been put away. The one `/api/health` woke it: 1 fetch, 0 alarms, 0 tracks.
+  - adsb.lol had been asked 56 times of 1,000 that day.
+
+Old figures (HOSTING.md §7, POSITIONS.md §6) were from `wrangler dev` or a one-hour test, and are not used below.
+
+## 2. The API limit (`worker/api.mjs`, `worker/wrangler.toml`)
+
+**What it does.** Before anything else, each `/api/` request is checked against Cloudflare's
+[Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) (GA since
+September 2025; needs Wrangler 4.36 or later, here 4.173.1). The key is the route and the address Cloudflare
+itself puts on the request (`CF-Connecting-IP`), for example `live:198.51.100.7`. The query string is ignored. Over
+the limit, the answer is:
+
+- HTTP 429;
+- `Retry-After: 60`;
+- `Cache-Control: no-store`;
+- `{"error":"Too many requests from this address; try again in a minute."}`.
+
+The object is never asked for a request that is turned away (tested).
+
+**The limit: 120 requests a minute, per route, per address, per Cloudflare location.** The binding allows a period of
+only 10 or 60 s. The 60 requests a minute in the old draft were tested against ordinary use first:
+
+| Who | /api/live a minute | /api/board a minute | Fits 60 per route? | Fits 120 per route? |
+|---|---|---|---|---|
+| One page | 4 | 0 (closed) or 0.2 (open, hosted) | yes | yes |
+| One person, 3 tabs | 12 | 0.6 | yes | yes |
+| 10 visitors behind one address (home Wi-Fi, an office) | 40 | 2 | yes | yes |
+| 10 behind one address, Flights open | 40 | 2 (was 30) | yes | yes |
+| 20 behind one address (a meeting, a club night) | 80 | 4 | **no** | yes |
+| A mobile network's shared address (carrier NAT) | many | many | **no** | up to about 30 pages |
+
+Why 120, counted per route:
+
+- **Shared addresses.** Mobile networks in India put many customers behind one address. A link shared in a group chat
+  may well be opened by several of them at once. At 60, a sixteenth page on one address would be turned away; at
+  120, a thirty-first.
+- **Per route.** An open Flights panel can never use up the live answers.
+- **What it still catches.** A script asking 4 times a second loses half its requests. The visitors around it lose
+  none (`tools/launch/visitors.mjs`, below).
+
+**Tuning:**
+- The figure is `limit` in `worker/wrangler.toml`; redeploy to change it.
+- Each route counts separately, so a page needs at most 4 a minute on the busiest route.
+- `/api/health` reports `worker.limited` (counted per Worker instance). If ordinary visitors are being turned away it
+  rises while the day's totals look normal: raise the limit.
+
+**No address, no limiter, a failing limiter.**
+- On Cloudflare every request carries an address. Without one (only off Cloudflare), the request goes through,
+  counted as `unlimited`. Unidentified requests are never pooled under one key.
+- If the binding is missing (a deployment without it), every request goes through. `/api/health` then shows
+  `"limiter":"missing"`, and the log carries one line per instance. That is how a misconfiguration shows.
+- If the limiter throws, the request goes through and `limiterErrors` counts it. A visitor is never turned away for
+  the Worker's own fault.
+- No address and no personal data is logged or kept.
+
+**The object slow or gone.** Every request to the object is given up after 8 s. The asker gets a 503 with
+`Retry-After: 5` and `no-store`, and none of the object's error text. The next asker asks afresh. A failure is shared
+by those already waiting for the same answer, but is never kept for later askers. Tested with an object that hangs,
+throws or answers 500.
+
+**Answers shared for longer:**
+- `/api/live`: until `X-Until`, now capped at 30 s even if the object said later.
+- `/api/board` and `/api/health`: 10 s, shared by everyone who asks in that time. The page asks for the board every
+  20 s, so this costs nothing in freshness.
+- `/api/airport`: made into text once per instance instead of at each request. It is about 0.5 MB, and turning it
+  into text took 1.8 ms on a Mac, a share of the 10 ms of CPU a free request may use.
+
+**The limitation that matters most.** A request turned away inside the Worker is still a Worker request:
+- it counts against the 100,000 a day;
+- the limit is per Cloudflare location and approximate (Cloudflare's own words: "eventually consistent");
+- it protects the object and the feeds, and tells well-behaved pages to slow down;
+- it does not cap the day's spending, and does not stop many addresses at once.
+
+What the plan does when the day's 100,000 are used:
+- `/api/*` fails with Cloudflare's own 429 or error 1027 (the docs say both, on different pages) until 05:30 IST;
+- the page and map still load, because static files are not counted;
+- the page now says so ("The site has used today's free allowance; positions come back by 05:30 IST").
+
+## 3. The page's requests (`public/shared/net.js`, `public/app.js`)
+
+One loop for `/api/live` and one for the board (`createPoller`). Each:
+- **never overlaps itself**: no second request starts while one is under way;
+- **pauses when the tab is hidden**;
+- **asks only when due** when the tab comes back or the panel reopens, so flicking between tabs or toggling the panel
+  asks no more often;
+- **gives each request 15 s** (`getJson`). Anything that is not a 2xx with the expected shape counts as a failure:
+  late, not JSON, an error answer, a cut-off body.
+
+After a failure the loop waits 2 s, then 4, 8, 16, 32 and 60 s at most, each with up to 25% added at random, and
+never less than `Retry-After` (5 s on the Worker's 503, 60 s on its 429). The first success returns it to every 15 s
+(2.5 at home). Before, a failing hosted page asked every 2.5 s for as long as it failed. The first waits are kept
+short because a visitor's first minute matters most; a first version started at 5 s, and a page whose first three
+requests failed then waited 44 s for its first answer, against 15.5 s before.
+
+**Board, hosted:**
+- asked on opening if due, then every 20 s; every 5 minutes while the airport's feed has nothing, which hosted is
+  always;
+- a failed request keeps the last good board;
+- with none yet, the panel shows the aircraft followed, as it does for an empty board.
+
+**Errors on the panel, not over the map:**
+
+| State | What the page says |
+|---|---|
+| Before the first answer | "Asking for the latest positions…" |
+| The model is unreachable | "Can't reach the airport model yet. Trying again in N s." |
+| A failure after answers have come | "Lost touch with the model. Trying again in N s." |
+| More than a minute without an answer | "Positions last came 3 minutes ago. Trying again in N s." |
+| Turned away by the limit | "Too many requests from this network just now. Trying again in N s." |
+| The day's allowance used | "The site has used today's free allowance; positions come back by 05:30 IST." |
+| The feeds failing (from the model) | As before: "Positions are not coming in just now; trying again." |
+
+**Stale data:**
+- Hosted lines end where each aircraft was last heard, so nothing is moved on past what is known.
+- Out of touch for longer than the drawn delay plus 5 minutes, the aircraft are taken off the map.
+- They come back with the next good answer, with "No aircraft on the map just now" and the "last came" line meanwhile.
+
+The countdown is the time until the next request, which is real. Screen readers hear a short sentence once per change
+of state, through a polite live region; not every second, and not every countdown tick. On a phone, with the panel
+folded, the waiting line and the trouble line stay visible.
+
+## 4. The first minute (`public/index.html`, `public/app.js`)
+
+Two separate waits:
+1. **The page**: the code, map, ground pictures and tiles download, and the 3D layer builds.
+2. **The history**: the hosted page draws about two minutes behind, so after a model wakes, the first aircraft
+   appear a delay after the first request reaches the feeds.
+
+**Changes:**
+- **`/api/live` is asked first**, by a line in `index.html` before any code loads (not with `?bake=1`). On a model
+  that is asleep this is what wakes it, so on a slow phone the airport is now heard about a minute sooner.
+  `app.js` takes that answer as its first: still one loop, and no second request.
+- **The intro waits only for the first view's own tiles.** The two closer zoom levels load after it. On the slow
+  phone they were 2.3 MB of what loaded before the map could be used.
+- **Two new states on the live line**, "Gathering positions: the map catches up in about N s." (the model has only just
+  started following) and the existing "Catching up…". Both are counted from the answer's own times: when the model
+  started watching, and when each line begins. Neither is guessed. "No aircraft on the map just now." when there is
+  truly nothing.
+
+**Measured** (`tools/launch/hosted.mjs` and `startup.mjs`):
+- The page served as the Worker serves it, with the recorded traffic, in headless Chrome with software WebGL.
+- Desktop: 1400×900. Phone: 390×844 at 2x on a slow connection (1.6 Mbit/s down, 150 ms round trip).
+- Times are in seconds from navigation. The same harness and cases were used before (`1c30380`) and after.
+- Warm: the model has followed the airport for 10 minutes. Cold: the first request wakes it.
+
+| Case (warm unless cold) | First /api/live | Map usable (intro gone) | First aircraft drawn | First moving |
+|---|---|---|---|---|
+| Desktop, warm | 7.8 → **0.0** | 21.5 → **16.4** | 8.1 → 9.2 (waits for the map) | 50.3 → 50.7 (the traffic's own) |
+| Phone, slow, warm | 62.7 → **0.3** | 70.4 → **66.8** | 63.2 → 61.6 | 63.2 → 61.6 |
+| Desktop, cold (two runs each) | 8.0 → **0.0** | 13.7–13.9 → 13.7 | 46.9–47.0 → **43.9** | 61.1 → **58.4–58.6** |
+| Phone, slow, cold | 62.5 → **0.3** | 70.6 → **65.1** | 106.4 → **76.5** | 120.8 → **90.5** |
+| First 3 requests fail (503) | 15.5 → 21.9 | 13.7 → 13.4 | 15.6 → 22.1 | 51.1 → 54.3 |
+| First 2 requests throttled (429) | 13.2 → 13.9 | 13.7 → 13.8 | 13.4 → 14.1 | 50.8 → 51.0 |
+| Feeds down | 8.3 → 0.0 | 14.2 → 13.4 | none (correct) | none |
+
+What the page said while waiting, before → after:
+- **Cold:** "No aircraft on the map yet." → "Gathering positions: the map catches up in about 46 s.", then the existing "Catching up…" count.
+- **503 and 429:** a full-screen "Waiting for the server… (The model is not answering.)" over the map, with 3 retries
+  2.5 s apart → the panel's "Can't reach the airport model yet. Trying again in 5 s." / "Too many requests from this
+  network just now. Trying again in 5 s.", with the map usable.
+- **On the phone, panel folded:** nothing → the waiting line.
+
+Where these numbers come from:
+- **The two first-minute gains:**
+  - `/api/live` is asked before the page's 0.5 to 14 MB arrive, so a cold model starts listening up to a minute
+    sooner.
+  - The closer tiles are deferred: 3.4 MB on the desktop (z3 and z4) and 2.3 MB on the phone.
+- **The rest of the phone's wait is ground pictures:** 8.8 MB before the map is usable. These are `sentinel.png`
+  (3.7 MB) and `plots.json` and `trees.json` (5.4 MB as JSON). The stand-in server does not compress, and Cloudflare
+  compresses JSON, so the phone's absolute times here are pessimistic; before and after were run alike. Deferring the
+  ground pictures would change how the 3D layer builds its houses and trees, so it is left for a separate change.
+- **The 503 case is about 6 s slower to recover than before.** Before, it asked every 2.5 s, without limit, for as
+  long as the object failed. Now it waits 2 s, then the Worker's `Retry-After: 5`, then 8 s.
+- **One noisy first run.** A first cold desktop run showed 77 s to the first aircraft. Software WebGL stalled a frame
+  for over 3 s, and the drawn delay was taken afresh. Two reruns of each revision gave 47.0 and 43.9 s, as above.
+- **Pictures:**
+  - warm desktop, before and after: identical;
+  - cold phone: an empty bar before, "Catching up…" after;
+  - feeds down: the trouble line.
+
+  They are in `local/launch/` (not committed), with each run's JSON and the test logs; §9 has the commands to take
+  them again.
+
+**What was not changed, and why.** Nothing is invented to fill the wait: no aircraft, no movement, no replay
+presented as live. The playback delay, the separation rules and the lines already drawn are all unchanged. The motion
+replays are byte for byte the same before and after (`node tools/replay.mjs`, default and
+`--hosted --page-every 15000 --kept 30000`).
+
+A cold model has no history to restore safely:
+- It keeps parked aircraft for up to 16 h, and tracks for 6 h only as a memory of who was where.
+- While nobody watched, nothing was asked of the feeds, so there are no positions for that time.
+- Drawing a line across the gap would be invented movement.
+- Keeping the feeds asked while nobody watches would spend the adsb.lol allowance and add Durable Object requests all
+  day.
+
+So after a rest the wait stays about one delay (1.5 to 2 minutes). What changed is that the wait starts sooner, and
+the page says honestly what it is waiting for. A rest of under 10 minutes keeps the same watch, as before.
+
+## 5. Visitors at once, simulated (`tools/launch/visitors.mjs`)
+
+What runs:
+- Each visitor is the page's own loops (`net.js`), arriving together or spread over 5 minutes and staying 10.
+- They ask the Worker's own code (`api.mjs`) on a simulated clock.
+- The Durable Object is a stand-in that answers in 20 ms; the limiter is a stand-in counting per whole minute.
+- The figures in the table are counts from that simulation. The Worker times are real ms with no network.
+
+Not measured here:
+- Cloudflare's own limiter, which is approximate and per location;
+- network time;
+- production.
+
+| visitors | arrival | addresses | Worker requests | live | board | 429 | other failures | reached the object | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | staggered | own addresses | 41 | 40 | 0 | 0 | 0 | 40 | 21.5 | 22 |
+| 1 | staggered | one address | 41 | 40 | 0 | 0 | 0 | 40 | 21.6 | 21.8 |
+| 1 | staggered | one address, Flights open | 43 | 40 | 2 | 0 | 0 | 42 | 21.5 | 21.7 |
+| 1 | staggered | own addresses + a hammering client | 3641 | 3640 | 0 | 1800 | 0 | 55 | 0 | 0.1 |
+| 1 | together | own addresses | 41 | 40 | 0 | 0 | 0 | 40 | 21.5 | 21.7 |
+| 1 | together | one address | 41 | 40 | 0 | 0 | 0 | 40 | 21.4 | 21.7 |
+| 1 | together | one address, Flights open | 43 | 40 | 2 | 0 | 0 | 42 | 21.5 | 21.7 |
+| 1 | together | own addresses + a hammering client | 2446 | 2445 | 0 | 1200 | 0 | 41 | 0 | 0.1 |
+| 10 | staggered | own addresses | 410 | 400 | 0 | 0 | 0 | 58 | 0 | 21.5 |
+| 10 | staggered | one address | 410 | 400 | 0 | 0 | 0 | 58 | 0 | 21.4 |
+| 10 | staggered | one address, Flights open | 430 | 400 | 20 | 0 | 0 | 78 | 0 | 21.5 |
+| 10 | staggered | own addresses + a hammering client | 4010 | 4000 | 0 | 1800 | 0 | 59 | 0 | 0.1 |
+| 10 | together | own addresses | 410 | 400 | 0 | 0 | 0 | 40 | 0 | 21.3 |
+| 10 | together | one address | 410 | 400 | 0 | 0 | 0 | 40 | 0 | 21.3 |
+| 10 | together | one address, Flights open | 430 | 400 | 20 | 0 | 0 | 42 | 0 | 21.3 |
+| 10 | together | own addresses + a hammering client | 2815 | 2805 | 0 | 1200 | 0 | 41 | 0 | 0.1 |
+| 50 | staggered | own addresses | 2050 | 2000 | 0 | 0 | 0 | 59 | 0 | 0.1 |
+| 50 | staggered | one address | 1421 | 1371 | 0 | 193 | 0 | 51 | 0 | 0.1 |
+| 50 | staggered | one address, Flights open | 1522 | 1372 | 100 | 194 | 0 | 101 | 0 | 21.1 |
+| 50 | staggered | own addresses + a hammering client | 5650 | 5600 | 0 | 1800 | 0 | 65 | 0 | 0 |
+| 50 | together | own addresses | 2050 | 2000 | 0 | 0 | 0 | 40 | 0 | 0.1 |
+| 50 | together | one address | 1191 | 1141 | 0 | 250 | 0 | 25 | 0 | 0.1 |
+| 50 | together | one address, Flights open | 1298 | 1148 | 100 | 250 | 0 | 27 | 0 | 0.1 |
+| 50 | together | own addresses + a hammering client | 4455 | 4405 | 0 | 1200 | 0 | 41 | 0 | 0 |
+| 100 | staggered | own addresses | 4100 | 4000 | 0 | 0 | 0 | 59 | 0 | 0.1 |
+| 100 | staggered | one address | 2215 | 2115 | 0 | 569 | 0 | 46 | 0 | 0.1 |
+| 100 | staggered | one address, Flights open | 2392 | 2092 | 200 | 579 | 0 | 95 | 0 | 0.1 |
+| 100 | staggered | own addresses + a hammering client | 7700 | 7600 | 0 | 1800 | 0 | 65 | 0 | 0 |
+| 100 | together | own addresses | 4100 | 4000 | 0 | 0 | 0 | 40 | 0 | 0 |
+| 100 | together | one address | 1861 | 1761 | 0 | 700 | 0 | 17 | 0 | 0 |
+| 100 | together | one address, Flights open | 2084 | 1784 | 200 | 700 | 0 | 19 | 0 | 0 |
+| 100 | together | own addresses + a hammering client | 6505 | 6405 | 0 | 1200 | 0 | 41 | 0 | 0 |
+
+Reading it:
+- **Own addresses:** no visitor is ever turned away. The object is asked 40 to 60 times in 10 minutes whether 1 or
+  100 watch.
+- **One address:** up to 25 to 30 pages fit (`test/api.mjs` checks 25). 50 and 100 pages behind one address are
+  partly turned away, and wait a minute each time.
+- **A hammering client** (4 requests a second): half its requests are turned away, the visitors around it none. Every
+  one of its requests is still a Worker request (§2).
+- **A failing object:** a page asks about 13 times in 10 minutes instead of 40.
+
+## 6. Usage warnings for the owner (`tools/usage/`)
+
+### 6.1 The allowances (checked 12 Dec 2026 in Cloudflare's documentation)
+
+| | Free plan, per day | Resets |
+|---|---|---|
+| Worker requests | 100,000, whole account | 00:00 UTC (05:30 IST) |
+| Durable Object requests (alarms included) | 100,000 | 00:00 UTC |
+| Durable Object duration | 13,000 GB-s | 00:00 UTC |
+| Durable Object rows read / written | 5 million / 100,000 | 00:00 UTC |
+| Stored data | 5 GB, whole account | |
+| Static files | free, unlimited | |
+| CPU per request | 10 ms | |
+
+Workers Paid:
+- $5 a month, with 10 million Worker requests a month, then $0.30 a million;
+- Durable Objects: 1 million requests and 400,000 GB-s a month, then $0.15 a million requests and $12.50 a million
+  GB-s.
+
+Sources:
+[Workers limits](https://developers.cloudflare.com/workers/platform/limits/),
+[pricing](https://developers.cloudflare.com/workers/platform/pricing/),
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).
+
+**No native warning exists for this.** Cloudflare's notifications have no Workers usage alert for the Free plan. The
+only usage alert is "Usage Based Billing", which needs a paid account
+([list](https://developers.cloudflare.com/notifications/notification-available/)). Hence the small tool.
+
+### 6.2 The tool
+
+```sh
+node tools/usage/report.mjs --dry-run            # the query, nothing sent
+node tools/usage/report.mjs --fixture tools/usage/fixture.json --now 2026-12-12T12:20:00Z   # offline
+CF_ACCOUNT_ID=… CF_API_TOKEN=… node tools/usage/report.mjs          # today's report
+CF_ACCOUNT_ID=… CF_API_TOKEN=… node tools/usage/report.mjs --alert  # and the warnings, once each per day
+```
+
+It sends one read-only query to Cloudflare's
+[GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/):
+`workersInvocationsAdaptive` by script and hour, and `durableObjectsInvocationsAdaptiveGroups` by hour, for today in
+UTC.
+
+It reports, for each:
+- the requests used, those left and the per cent;
+- the time to the reset in IST;
+- the last full hour's count;
+- a projection to the reset, and when the allowance would run out at that rate.
+
+Tiny BLR's own Worker requests are shown apart from the account's total. Figures are marked as what they are:
+- **Measured:** the hourly counts.
+- **Sampled:** the "Adaptive" datasets are sampled by Cloudflare when large, and Cloudflare says they are not its
+  billing count.
+- **Projected:** made only after 02:00 UTC and 2,000 requests. Before that, too few early figures would give
+  alarming forecasts.
+- **Unknown:** missing figures, and figures more than 3 hours old. Never read as zero.
+
+The tool is separate from `/api/health`. `/api/health` counts start again whenever the object restarts, and miss
+every request the Worker answered from its own memory, which is most of them.
+
+**Warnings at 70, 85 and 95%** of each daily allowance, each with what to do (`usage.mjs` `TIERS`):
+- One warning per metric per step per UTC day. A jump past several steps sends only the highest; the lower ones are
+  not sent after it.
+- A failed delivery is not marked sent, so it is tried again at the next run.
+- The state lives in `local/usage-alerts.json` (never committed). Delete it and the day's warnings may come again;
+  nothing worse.
+- Tested just below, at and above each step, with no figures, stale figures, a new UTC day, a failed delivery and a
+  skipped step (`test/usage.mjs`).
+
+**To switch it on (not done):**
+1. **Token.** In the Cloudflare dashboard, create an API token with only *Account → Account Analytics → Read*, for
+   this one account.
+   - Put it and the account ID in `local/usage.env`: `CF_ACCOUNT_ID=…` and `CF_API_TOKEN=…`. That file is never
+     committed.
+   - The token goes nowhere else: not the Worker, not the page.
+2. **Check the query.** Run the report once by hand and look at the figures beside the dashboard's Workers
+   analytics. The field names `datetimeHour` and `date_geq` are from the documentation's examples. If Cloudflare
+   rejects them, the report prints its error and shows the figures as UNKNOWN.
+3. **A schedule.** For example `crontab -e`, then
+   `*/30 * * * * cd ~/Projects/tiny-blr && set -a && . local/usage.env && node tools/usage/report.mjs --alert >> local/usage.log 2>&1`.
+   - This runs only while the Mac is awake. A sleeping Mac skips runs and catches up at the next one; with
+     de-duplication, a late warning is sent once.
+   - For warnings while the Mac sleeps, the same command needs an always-on machine, or a scheduled GitHub Action
+     with the token as a repository secret. That is a decision for the owner.
+4. **Delivery.** Without `USAGE_WEBHOOK` the warnings are printed (into the log above). To be told, set
+   `USAGE_WEBHOOK` in `local/usage.env` to a webhook of your choosing, for example a Slack incoming webhook or
+   ntfy.sh. It is POSTed `{ "text": … }`. It needs the recipient set up first. No message has been sent.
+
+The alerts are not active until steps 1 to 4 are done, and a test warning has been seen to arrive.
+
+### 6.3 Capacity
+
+Worker requests per ten-minute visit, after these changes:
+- `/api/airport`: 1, the first visit of the hour; the browser keeps it an hour.
+- `/api/live`: 41, one at once and then every 15 s for 600 s.
+- Flights open throughout: `/api/board` 3 (on opening, then every 5 minutes, since the hosted board is empty).
+- Before these changes: `/api/board` 31 (on opening, then every 20 s), plus a `/favicon.ico` miss on each load.
+- Retries add little: a failing object gets about 13 requests in 10 minutes instead of 40.
+
+So a visit is **42** requests normally and **45** with Flights open throughout. Before, it was 43 and 74.
+
+Reserve: 20,000 of the 100,000 are kept for anything else on the account and for repeat visitors, leaving 80,000 for
+Tiny BLR.
+
+| Visits a day | Normal (×42) | Flights open (×45) | Before, Flights open (×74) | Within 80,000? |
+|---|---|---|---|---|
+| 100 | 4,200 (4%) | 4,500 (5%) | 7,400 | yes |
+| 500 | 21,000 (21%) | 22,500 (23%) | 37,000 | yes |
+| 1,000 | 42,000 (42%) | 45,000 (45%) | 74,000 | yes |
+| 2,000 | 84,000 (84%) | 90,000 (90%) | 148,000 | **no**, the 70% and 85% warnings fire |
+| 5,000 | 210,000 (210%) | 225,000 | 370,000 | **no**: `/api/*` stops for the rest of the UTC day |
+
+The ceiling is about **1,900 ten-minute visits a day** (80,000 ÷ 42), or 2,380 with no reserve.
+
+Durable Object requests do not grow with visits:
+- **Alarms:** about 10,100 a day if watched round the clock (HOSTING.md §6.6, `wrangler dev`).
+- **Fetches:** at most one per Worker instance per kept answer (13 to 30 s). In the simulation, 40 to 60 per 10
+  minutes for 100 viewers in one instance.
+- **Watched all day from 4 or 5 Cloudflare locations:** about 10,000 + 5 × 4,000 ≈ 30,000 a day, well inside
+  100,000. This is an estimate; the report measures it.
+
+**The next limit to watch: rows written.** Every `setAlarm` is a row written, and so is each key of each save. Watched
+round the clock, the object makes about:
+- 10,100 alarms;
+- a save every 15 s, of 5 keys: 5,760 saves, about 29,000 rows;
+- up to 1,000 writes of adsb.lol's count.
+
+That is roughly 40,000 of the free 100,000 rows written a day, whatever the number of visitors. It is an estimate from
+the code, not a measurement. The report does not query it yet. The dashboard's Durable Objects page shows it; look
+once after a full day.
+
+**A burst against a day.** 100 people arriving in 5 minutes make about 4,200 Worker requests over the next 15
+minutes, about 400 a minute at the peak. That is 4% of the day, with no per-minute limit to meet. What uses up the day
+is sustained watching:
+- one tab left open all day is 5,760 requests;
+- 17 such tabs use the whole free day;
+- 1,000 ten-minute visits equal about 7 tabs open all day.
+
+### 6.4 Free or Paid
+
+**Stay on Free** while the report stays under 70% on most days. That is up to about 1,000 to 1,500 visits a day, as
+when sharing with friends and aviation groups.
+
+**Move to Workers Paid ($5 a month)** if any of these hold:
+- the 85% warning fires on two days in a week;
+- a post is expected to bring more than about 2,000 visits in a day (a large subreddit, a news mention);
+- a blank `/api/*` until 05:30 IST would not be acceptable.
+
+At 5,000 visits a day Paid would cost:
+- **Worker requests:** 6.3 million a month, inside the 10 million included;
+- **Durable Objects:** about 1 million requests a month, near the 1 million included (at most $0.15 over);
+- **in all:** about **$5 to $6 a month**.
+
+Paid also lifts the 10 ms CPU limit per request. No subscription was changed.
+
+## 7. When it goes wrong
+
+| What you see | What it means | What to do |
+|---|---|---|
+| 70% warning | A busy day | Look again in an hour. Hold back on sharing further today. |
+| 85% warning | It may run out before 05:30 IST | Stop sharing today. If this repeats, plan for Paid (§6.4). |
+| 95% warning, or the page says "used today's free allowance" | `/api/*` has stopped or will soon; the map still loads | Wait for 05:30 IST, or move to Paid, which takes effect at once. Nothing in the object is lost. |
+| "Positions are paused until 05:30" | adsb.lol's 1,000 a day are used (its own allowance, separate from Cloudflare's) | Nothing; it resumes at 00:00 UTC. If it happens daily, ask adsb.lol for more (HOSTING.md §7.10). |
+| "Positions are not coming in just now" | The feeds fail (the model says so) | `wrangler tail` for the alarm lines; `/api/health` `feeds`. |
+| "Can't reach the airport model" / "Lost touch" | The Worker or object failing | `wrangler tail`; `/api/health`; the dashboard's error counts. Roll back if it began with a deploy (§8). |
+| A blank airport and no message | The page itself failed | The browser console; `npm test` and `node tools/launch/startup.mjs` locally on the deployed revision. |
+| `/api/health` `worker.limited` climbing while totals look normal | Ordinary visitors are being turned away | Raise `limit` in `wrangler.toml` and redeploy. |
+| `/api/health` `worker.limiter` is `missing` | Deployed without the binding | Check `[[ratelimits]]` in `wrangler.toml` and redeploy. |
+
+## 8. Review, deploy, roll back
+
+**Files to review:**
+- `worker/api.mjs` (new): the limit, shared answers, timeouts, 429 and 503.
+- `worker/index.mjs`: uses it; the map made into text once.
+- `worker/wrangler.toml`: `[[ratelimits]]`.
+- `public/shared/net.js` (new): the loops, backoff, timeouts.
+- `public/app.js`: the loops wired in; the board's failures; the status and stale states; the intro's tiles.
+- `public/index.html`: the first `/api/live` asked early; the empty icon; the live region; the folded-panel CSS.
+- `public/shared/cards.js`: `linkLine`, the gathering state.
+- `tools/usage/` (new): the report, its sums and a fixture.
+- `tools/launch/` (new): the hosted stand-in, the first-minute measurer and the visitor simulation.
+- `test/api.mjs`, `test/net.mjs`, `test/usage.mjs` (new, in `npm test`); `test/support/` (Node hooks for the
+  Worker's code).
+- `public/shared/net.js` starts a request that is already due at once, not through a 0 ms timer: the overlaps harness
+  (`test/vehicle-overlaps.mjs`) runs page timers only as it steps, and failed with the timer.
+- `docs/LAUNCH.md` (this file), `docs/CARDS.md` (the status lines), `docs/HOSTING.md` §6.1 (points here).
+
+**Not touched:**
+- the model (`src/`) and the object (`worker/field.mjs`);
+- routing and motion;
+- tiles and the map version (3).
+
+`worker/field.mjs` is also being changed in another session, for recording. Nothing here depends on that work, and
+nothing here enables recording.
+
+**Deploy (needs the owner's yes):**
+1. `git diff 1c30380 -- worker public` and read it.
+2. `npm test`, which must print `ok` for every file, including `api: ok`, `net: ok` and `usage: ok`.
+3. Build: `node tools/deploy/map.mjs && node tools/deploy/assets.mjs`.
+4. Check the build: `cd worker && npx wrangler deploy --dry-run --outdir /tmp/tiny-dry`. It must list
+   `env.PER_ADDRESS (120 requests/60s)`.
+5. Deploy: `cd worker && npx wrangler deploy`. No migration is added, so the object and its stored data stay as they
+   are.
+6. Check:
+   - `curl -s https://tiny-blr.n0tacp.workers.dev/api/health` shows `"worker":{"limiter":"on",…}`;
+   - the page loads;
+   - aircraft move within about two minutes;
+   - the browser's network panel shows no `/favicon.ico` request from the page.
+
+   **Not checked yet:** the documentation does not say whether the Rate Limiting binding works on the Free plan. If
+   the deploy refuses it, remove `[[ratelimits]]`. The Worker then runs unlimited and says `"limiter":"missing"`.
+7. Watch `wrangler tail` for a few minutes.
+
+**Roll back (keeps the object's data):** `cd worker && npx wrangler rollback` to the version before, `b398f0b2…`
+(1c30380). Or check out `1c30380`, rebuild, and deploy. Both change only code:
+- the Durable Object's class, name and migrations (`v1`) are unchanged, so its storage (state, routes, identities,
+  adsb.lol's count) stays;
+- never delete the Worker or the Durable Object namespace to roll back: that deletes the stored data.
+
+## 9. Checking it again
+
+```sh
+npm test                                   # all of it; the new files print api: ok, net: ok, usage: ok
+node tools/replay.mjs                      # motion: the same output as at 1c30380
+node tools/launch/visitors.mjs             # the §5 table
+node tools/usage/report.mjs --fixture tools/usage/fixture.json --now 2026-12-12T12:20:00Z
+
+# The first minute, as in §4 (ROOT= another checkout to compare; MODE=warm|cold|quiet|down; FAIL=n; LIMIT=n):
+MODE=cold node tools/launch/hosted.mjs 8930 &
+node tools/launch/startup.mjs --port 8930 --mobile --slow --for 240 --shot /tmp/cold.png
+# The page's loops in a browser: hidden tab, panel toggles, a first failure.
+FAIL=1 node tools/launch/hosted.mjs 8932 &
+node tools/launch/loops.mjs --port 8932
+# The real limiter, locally (only /api/health is asked, so no feed is woken):
+cd worker && npx wrangler dev --port 8941 --local
+for i in $(seq 125); do curl -s -o /dev/null -w '%{http_code}\n' localhost:8941/api/health; done | sort | uniq -c
+```
+
+Last run, 12 Dec 2026, on `launch-prep`:
+- **`npm test`:** all 16 files pass (4 min 48 s; 4 min 45 s at `1c30380`).
+- **Replays:** default and hosted, identical to `1c30380`.
+- **`loops.mjs`:** all checks ok.
+- **`wrangler dev`:** 120 × 200 then 429, with `Retry-After: 60` and `no-store`; POST 405, unknown 404, HEAD 200.
+- **`wrangler deploy --dry-run`:** 822 KiB, `env.PER_ADDRESS (120 requests/60s)`.

@@ -3,7 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="icon" href="data:,">
 <title>Tiny BLR</title>
+<script>
+// What is live, asked for before anything else loads (public/app.js takes it as its first answer): on a model just
+// woken, the first aircraft appear a delay after it first asks the feeds, so the sooner it is asked the better. Not
+// when baking the tiles (?bake=1), which must not wake the feeds.
+if (!/[?&]bake=1(&|$)/.test(location.search)) window.firstLive = fetch('/api/live', { cache: 'no-store' }).catch((e) => e)
+</script>
 <style>
 	:root {
 		--paper: rgb(255 255 255 / 0.9); --ink: #1d2733; --soft: #66727f; --line: rgb(20 30 45 / 0.1);
@@ -31,6 +38,7 @@
 	.lead { margin: 6px 0 8px; }
 	.line { margin: 0 0 3px; }
 	.soft { color: var(--soft); }
+	.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.trouble { margin: 6px 0 0; padding: 4px 8px; border-radius: 8px; background: rgb(214 69 69 / 0.12); color: var(--bad); font-weight: 550; }
 	.buttons { display: flex; gap: 6px; margin: 10px 0 4px; }
 	button { font: inherit; color: var(--ink); background: var(--chip); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
@@ -105,7 +113,7 @@
 		#hud-bar { cursor: pointer; }
 		#hud-bar .chev { display: block; color: var(--soft); font-size: 16px; line-height: 1; transition: transform 0.2s; }
 		#hud.open #hud-bar .chev { transform: rotate(180deg); }
-		#hud:not(.open) #hud-body > :not(.trouble) { display: none; }
+		#hud:not(.open) #hud-body > :not(.trouble):not(.wait):not(.sr) { display: none; }
 		#card { top: auto; left: 0; right: 0; bottom: 22px; width: auto; max-height: 33vh; border-radius: 14px 14px 0 0; padding-top: 14px; }
 		#card.up { max-height: 75vh; }
 		#card::before { border-radius: 14px 0 0 0; }
@@ -129,6 +137,7 @@
 		<p id="live-line" class="line"></p>
 		<p id="wx" class="line soft" hidden></p>
 		<p id="trouble" class="trouble" hidden></p>
+		<p id="say" class="sr" aria-live="polite"></p>
 		<div class="buttons">
 			<button id="b-labels" title="Show every aircraft’s name (L)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="4" width="16" height="9" rx="4.5"/><path d="M10 13v3.5"/></svg>Labels</button>
 			<button id="b-flip" title="Look from the other side (R)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 9.5A6 6 0 1 0 14.2 14"/><path d="M16.5 4.5v5h-5"/></svg>Turn</button>

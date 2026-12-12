@@ -256,7 +256,8 @@ vehicle is in the recordings: positions.ndjson has no business jet, igo384l.ndjs
 |---|---|
 | Panel: "Kempegowda International, Bengaluru" | The welcome sentence ("Bengaluru airport") |
 | "Drawn about 2 minutes behind (92 s), between places aircraft were heard" | Welcome's delay phrase; the seconds and "only between places an aircraft was heard" in About the data |
-| "Gathering what was heard… appear in about 40 s" / "No aircraft heard yet" | Live line: "Catching up: aircraft appear in about 40 s." / "No aircraft on the map yet."; also a sentence in About the data |
+| "Gathering what was heard… appear in about 40 s" / "No aircraft heard yet" | Live line: "Gathering positions: the map catches up in about 95 s." (the model has only just started following), "Catching up: aircraft appear in about 40 s." / "No aircraft on the map just now."; also a sentence in About the data. Both counts come from the answer's own times (docs/LAUNCH.md §4) |
+| "Waiting for the server…", over the whole map | The trouble line, the map still usable: "Can’t reach the airport model yet", "Lost touch with the model", "Positions last came 3 minutes ago", "Too many requests from this network just now", each with "Trying again in N s." (docs/LAUNCH.md §3) |
 | Weather row (`27° clear, wind 090° 8 kt`) | Weather line in words; the raw METAR in About the data and on hover |
 | Runways row | Live line; with when each was last seen used, About the data |
 | On the map: "24 moving; parked aircraft not yet heard" | Live line, the parked half left out at 0; About the data says a parked aircraft shows only once heard |

@@ -298,10 +298,13 @@ export const welcome = (delayS) => `A small live model of Bengaluru airport. The
 /**
  * The panel's live line: the runways in use and how many aircraft move and stand. `runways` is the server's
  * { dir, arr, dep } with each in use only when fresh; `parked` 0 leaves the parked half out (none heard yet is not
- * none there). `waitS`: the hosted page is still gathering, aircraft appear in this many seconds.
+ * none there). `waitS`: the hosted page is still gathering, aircraft appear in this many seconds. `gatherS`: the model
+ * has only just started following the airport, and nothing is drawn yet: the time drawn reaches that start in this
+ * many seconds (both from the answer's own times, never guessed). `none`: nothing at all to draw.
  */
-export function liveLine({ arr, dep, dir, moving, parked, waitS, none }) {
-	if (none) return 'No aircraft on the map yet.'
+export function liveLine({ arr, dep, dir, moving, parked, waitS, gatherS, none }) {
+	if (gatherS) return `Gathering positions: the map catches up in about ${gatherS} s.`
+	if (none) return 'No aircraft on the map just now.'
 	if (waitS) return `Catching up: aircraft appear in about ${waitS} s.`
 	const runways = arr && dep ? (arr === dep ? `Landing and taking off on ${arr}` : `Landing on ${arr}, taking off from ${dep}`) : arr ? `Landing on ${arr}` : dep ? `Taking off from ${dep}` : dir ? `Likely landing and taking off towards the ${dir === '27' ? 'west' : 'east'}` : undefined
 	const count = `${moving} aircraft moving${parked ? `, ${parked} parked` : ''}`
@@ -319,6 +322,22 @@ export function weatherLine(m) {
 	const strength = kt < 2 ? undefined : kt < 10 ? 'light wind' : kt < 20 ? 'fresh wind' : 'strong wind'
 	const wind = !strength ? 'no wind' : m.wind.dir === undefined ? `${strength}, changing direction` : `${strength} from the ${COMPASS[Math.round(m.wind.dir / 45) % 8]}`
 	return `${[m.temp !== undefined && `${m.temp}°`, sky, wind].filter(Boolean).join(', ')}.`
+}
+
+/**
+ * The panel's line when the page itself cannot reach the model (docs/LAUNCH.md §4), else undefined: `failures` in a row
+ * of its last asks, the last one's HTTP `status` (429: turned away for asking too often) and `error` (net.js getJson),
+ * `retryS` until it asks again, `ageS` since the last good answer (undefined: none yet).
+ */
+export function linkLine({ failures, status, error, retryS, ageS }) {
+	if (!failures) return undefined
+	const again = retryS > 0 ? `Trying again in ${retryS} s.` : 'Trying again now.'
+	// A 429 that is not the Worker's own JSON is Cloudflare's: the free plan's day is used up (docs/LAUNCH.md §6).
+	if (status === 429 && error === 'not JSON') return `The site has used today’s free allowance; positions come back by 05:30 IST. ${again}`
+	if (status === 429) return `Too many requests from this network just now. ${again}`
+	if (ageS === undefined) return `Can’t reach the airport model yet. ${again}`
+	if (ageS >= 60) return `Positions last came ${ageS < 120 ? 'a minute' : `${Math.floor(ageS / 60)} minutes`} ago. ${again}`
+	return `Lost touch with the model. ${again}`
 }
 
 /**

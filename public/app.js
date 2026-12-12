@@ -13,7 +13,8 @@ import { weatherFrom, drawWeather, weatherStep } from './weather.js'
 import { createTiles } from './tiles.js'
 import { loadField } from './infield.js'
 import { MAP_VERSION } from './shared/layout.js'
-import { flightCard, welcome, liveLine, weatherLine, troubleLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
+import { flightCard, welcome, liveLine, weatherLine, troubleLine, linkLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
+import { getJson, createPoller } from './shared/net.js'
 import { ATC_TOWER, FIRE_STATION } from './shared/landmarks.js'
 
 /**
@@ -234,12 +235,12 @@ if (!bake)
 /** The intro shows at least this long (ms), and at most this long while pictures still load (ms). */
 const INTRO_MIN_MS = 2200
 const INTRO_MAX_MS = 9000
-/** How many zoom levels above the first view's tiles are loaded during the intro (each twice as sharp). */
+/** How many zoom levels above the first view's tiles are loaded from the start (each twice as sharp). */
 const PRELOAD_LEVELS = 2
 
 /**
- * Keeps the intro (an aircraft over the clouds) up while the first view's tiles at its scale and a couple of
- * zoom levels closer are fetched and decoded, and the 3D layer builds the aircraft in view; then lets it fade out.
+ * Keeps the intro (an aircraft over the clouds) up while the first view's tiles at its scale are fetched and decoded
+ * (a couple of zoom levels closer follow, after it), and the 3D layer builds the aircraft in view; then lets it fade.
  */
 async function introUntilReady() {
 	const intro = $('intro')
@@ -253,7 +254,8 @@ async function introUntilReady() {
 		const m = tiles.manifest
 		if (!m) return
 		step('Painting the ground…')
-		const want = new Set()
+		/** Per zoom level n, the tiles to load: the intro waits for the first view's own (n = 0) only. */
+		const levels = []
 		const b = view.bounds(80)
 		const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
 		for (let n = 0; n <= PRELOAD_LEVELS; n++) {
@@ -270,10 +272,13 @@ async function introUntilReady() {
 			for (let i = Math.floor(Math.min(...vx) / mx); i <= Math.floor(Math.max(...vx) / mx); i++)
 				for (let j = Math.floor(Math.min(...vy) / my); j <= Math.floor(Math.max(...vy) / my); j++) {
 					const key = `${z}/${i}_${j}`
-					if (tiles.sets.some((t) => t.have.has(key))) want.add(key)
+					if (tiles.sets.some((t) => t.have.has(key))) (levels[n] ??= []).push(key)
 				}
 		}
-		await Promise.all([...want].map((key) => tiles.layer?.load(key)))
+		await Promise.all((levels[0] ?? []).map((key) => tiles.layer?.load(key)))
+		// The closer levels load after the intro: on a slow phone they were about 2.3 of its 14 MB before the map could
+		// be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
+		for (const key of new Set(levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
 	})()
 	const modelsReady = (async () => {
 		for (let k = 0; k < 90; k++) {
@@ -418,50 +423,66 @@ function zoomAt(sx, sy, factor) {
 
 // What the server says
 
+/** Whether an answer to /api/live is one: anything else (an error page, a cut-off body) counts as a failure. */
+const validLive = (d) => Array.isArray(d?.aircraft) && Number.isFinite(d?.now) && typeof d?.feeds === 'object'
+
+/**
+ * Asks for what is live and takes it in. The first time, the ask index.html made before anything else loaded
+ * (window.firstLive) is used: on a model just woken, aircraft appear a delay after it first asks the feeds, so the
+ * sooner the better. Resolves to how it went, for the poller (livePoll, below).
+ */
 async function poll() {
-	try {
-		// The server leaves out the lines this page already has: it is told which, by each line's mark.
-		const have = [...movers.values()].filter((e) => e.ac.pv && e.ac.path).map((e) => `${e.ac.id}:${e.ac.pv}`).join(',')
-		const res = await fetch(`/api/live${have ? `?have=${encodeURIComponent(have)}` : ''}`, { cache: 'no-store' })
-		const d = await res.json()
-		if (!res.ok) throw new Error(d.error ?? res.status)
-		offsets.push(d.now - Date.now())
-		if (offsets.length > 7) offsets.shift()
-		offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
-		data = d
-		if (d.hosted) creditHosted(d)
-		// Open-Meteo is credited from the first time its estimate reaches the page.
-		if (d.nowcast && !$('credit-meteo')) $('credit-more').append(document.createElement('br'), 'Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
-		const seen = new Set()
-		for (const ac of d.aircraft) {
-			seen.add(ac.id)
-			const had = movers.get(ac.id)
-			if (!ac.path && had) ac.path = had.ac.path
-			if (had) had.ac = ac
-			else movers.set(ac.id, { ac, mover: makeMover() })
-			// Kept for its card once it stands parked and is no longer sent as a mover (docs/CARDS.md §4.4).
-			if (ac.route || ac.aircraft) known.set(ac.id, { route: ac.route, aircraft: ac.aircraft })
-		}
-		for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
-		$('msg').style.display = 'none'
-		pollFailed = false
-	} catch (e) {
-		console.error(e)
-		pollFailed = true
-		if (!data) show(`Waiting for the server… (${e.message})`)
+	// The server leaves out the lines this page already has: it is told which, by each line's mark.
+	const have = [...movers.values()].filter((e) => e.ac.pv && e.ac.path).map((e) => `${e.ac.id}:${e.ac.pv}`).join(',')
+	const first = window.firstLive
+	window.firstLive = undefined
+	const r = await getJson(`/api/live${have ? `?have=${encodeURIComponent(have)}` : ''}`, { valid: validLive, first })
+	if (!r.ok) {
+		console.warn('/api/live:', r.error)
+		return r
 	}
-	// Not while the tab is hidden; back in view, at once (and only one round of polls ever runs).
-	clearTimeout(pollTimer)
-	if (!document.hidden) pollTimer = setTimeout(poll, data?.hosted ? HOSTED_POLL_MS : POLL_MS)
+	const d = r.body
+	okAt = Date.now()
+	offsets.push(d.now - Date.now())
+	if (offsets.length > 7) offsets.shift()
+	offset = offsets.slice().sort((a, b) => a - b)[offsets.length >> 1]
+	data = d
+	if (d.hosted) creditHosted(d)
+	// Open-Meteo is credited from the first time its estimate reaches the page.
+	if (d.nowcast && !$('credit-meteo')) $('credit-more').append(document.createElement('br'), 'Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
+	const seen = new Set()
+	for (const ac of d.aircraft) {
+		seen.add(ac.id)
+		const had = movers.get(ac.id)
+		if (!ac.path && had) ac.path = had.ac.path
+		if (had) had.ac = ac
+		else movers.set(ac.id, { ac, mover: makeMover() })
+		// Kept for its card once it stands parked and is no longer sent as a mover (docs/CARDS.md §4.4).
+		if (ac.route || ac.aircraft) known.set(ac.id, { route: ac.route, aircraft: ac.aircraft })
+	}
+	for (const id of movers.keys()) if (!seen.has(id)) movers.delete(id)
+	return r
 }
-let pollTimer = 0
-let pollFailed = false
+/** When the last good answer came (page ms, 0 before any). */
+let okAt = 0
+/**
+ * The one loop asking for what is live (public/shared/net.js): every POLL_MS, or HOSTED_POLL_MS for the hosted page;
+ * after a failure a wait that grows (from 2 s to a minute, never sooner than the server's Retry-After), so that a first
+ * failure never falls into fast asking; never while the tab is hidden.
+ */
+const livePoll = createPoller({ run: poll, every: () => (data?.hosted ? HOSTED_POLL_MS : POLL_MS), hidden: () => document.hidden || bake })
 /** id -> { route, aircraft }: what a moving aircraft's card said of it, for when it stands parked. */
 const known = new Map()
+// Hidden: nothing is asked. Back in view: each loop asks once it is due, as it would have (never at once just for
+// coming back, so that flicking between tabs asks no more often).
 document.addEventListener('visibilitychange', () => {
-	if (document.hidden) return
-	clearTimeout(pollTimer)
-	poll()
+	if (document.hidden) {
+		livePoll.stop()
+		boards.stop()
+		return
+	}
+	livePoll.kick()
+	boards.kick()
 	wake()
 })
 const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`
@@ -487,15 +508,28 @@ function creditHosted(d) {
 const show = (text) => Object.assign($('msg'), { textContent: text }).style.setProperty('display', 'flex')
 
 let board
-async function pollBoard() {
-	if ($('d-flights').open) {
-		try {
-			board = await (await fetch('/api/board', { cache: 'no-store' })).json()
-			renderBoard()
-		} catch {}
-	}
-	setTimeout(pollBoard, 20_000)
-}
+/** Whether the last ask for the board failed (it is then not shown as empty: the last good one, or the live list). */
+let boardFailed = false
+/**
+ * How often the board is asked for while Flights is open, in ms: every 20 s; every 5 minutes for the hosted page while
+ * the airport's feed has nothing (it is off there, so the panel lists the aircraft followed, from what is live).
+ */
+const BOARD_MS = 20_000
+const BOARD_EMPTY_MS = 5 * 60_000
+const boardEmpty = () => board && !board.arrivals.length && !board.departures.length
+/** The board's loop: only while Flights is open and the tab in view; opening it again asks only once it is due. */
+const boards = createPoller({
+	run: async () => {
+		const r = await getJson('/api/board', { valid: (b) => Array.isArray(b?.arrivals) && Array.isArray(b?.departures) })
+		boardFailed = !r.ok
+		if (r.ok) board = r.body
+		renderBoard()
+		return r
+	},
+	every: () => (data?.hosted && boardEmpty() ? BOARD_EMPTY_MS : BOARD_MS),
+	hidden: () => document.hidden || bake,
+	active: () => $('d-flights').open,
+})
 
 // Drawing
 
@@ -938,6 +972,20 @@ const setHtml = (id, html) => {
 	htmlOf.set(id, html)
 	$(id).innerHTML = html
 }
+/**
+ * What the page is doing, said to a screen reader (the #say region, polite) once each time it changes, not at every
+ * tick of a count. `key`: the state; `text`: what to say on entering it. Coming back after trouble says so.
+ */
+let said
+function say(key, text) {
+	if (key === said) return
+	const back = said?.startsWith('link') && !key.startsWith('link')
+	said = key
+	$('say').textContent = back ? `Back in touch with the model. ${text}` : text
+}
+/** Out of touch this long past the time drawn (s), the aircraft last heard are taken off the map. */
+const STALE_S = 300
+
 /** The time being drawn (ms): behind real time by the delay, as the aircraft are. */
 const drawnNow = () => serverNow() - (shownDelay ?? delay()) * 1000
 
@@ -951,7 +999,19 @@ function renderHud() {
 	$('clock').textContent = clock.format(drawn) + ' IST'
 	setText('welcome', welcome(behind))
 	document.body.classList.toggle('night', night > 0.5)
-	if (!data) return
+	// The page's own touch with the model: how long since its last good answer, and when it asks again.
+	const ageS = okAt ? Math.round((Date.now() - okAt) / 1000) : undefined
+	const link = linkLine({ failures: livePoll.failures, status: livePoll.last?.status, error: livePoll.last?.error, retryS: Math.ceil((livePoll.dueAt - Date.now()) / 1000), ageS })
+	const linkKey = link && `link:${livePoll.last?.status === 429 ? 'limited' : data ? 'lost' : 'none'}`
+	if (!data) {
+		setText('live-line', link ? undefined : 'Asking for the latest positions…')
+		$('live-line').classList.add('wait')
+		setText('trouble', link)
+		return say(linkKey ?? 'asking', link ?? 'Asking for the latest positions.')
+	}
+	// Long out of touch, what was last heard is no longer worth showing: the aircraft go (their lines end where they were
+	// last heard, so nothing is moved on from it meanwhile), and come back with the next good answer.
+	if (ageS > behind + STALE_S && movers.size) movers.clear()
 	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
 	// empty until the drawn time reaches the first (ms).
 	const starts = [...movers.values()].map((e) => e.ac.path?.[0]?.[0]).filter((t) => t !== undefined)
@@ -960,10 +1020,17 @@ function renderHud() {
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
 	const moving = items.filter((it) => !it.parked && it.phase !== 'parked').length
 	const waitS = behind > 15 && first > drawn ? Math.ceil((first - drawn) / 1000) : undefined
-	setText('live-line', liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving, parked: items.length - moving, waitS, none: !items.length && !waitS }))
+	// Nothing to draw yet, and the model started following the airport (`watching`, ms) later than the time drawn: it
+	// has heard nothing from that far back, so the first aircraft come when the time drawn reaches its start.
+	const gatherS = behind > 15 && !starts.length && !items.length && data.watching > drawn ? Math.ceil((data.watching - drawn) / 1000) : undefined
+	const none = !items.length && !waitS && !gatherS
+	setText('live-line', liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving, parked: items.length - moving, waitS, gatherS, none }))
+	$('live-line').classList.toggle('wait', !!(waitS || gatherS))
 	setText('wx', weatherLine(data.metar))
 	$('wx').title = data.metar?.raw ?? ''
-	setText('trouble', troubleLine(data.feeds) ?? (pollFailed ? 'Lost touch with the model; trying again.' : undefined))
+	const feedTrouble = troubleLine(data.feeds)
+	setText('trouble', link ?? feedTrouble)
+	say(linkKey ?? (feedTrouble ? 'feeds' : gatherS ? 'gathering' : waitS ? 'catching' : none ? 'none' : 'live'), link ?? feedTrouble ?? (gatherS ? `Gathering positions: the map catches up in about ${gatherS} seconds.` : waitS ? `Catching up: aircraft appear in about ${waitS} seconds.` : none ? 'No aircraft on the map just now.' : 'Aircraft are on the map.'))
 	const used = Object.keys(POSITION_NAMES).filter((k) => data.feeds[k] && !data.feeds[k].off)
 	setText('credit-short', (used.length ? used : ['adsbLol']).map((k) => POSITION_NAMES[k]).join(', '))
 	if ($('d-data').open) setHtml('about', aboutData(behind, drawn, first))
@@ -1097,7 +1164,7 @@ function liveBoard() {
 }
 
 function renderBoard() {
-	if (!board) return
+	if (!board) return boardFailed ? liveBoard() : undefined
 	if (!board.arrivals.length && !board.departures.length) return liveBoard()
 	const list = boardKind === 'arr' ? board.arrivals : board.departures
 	$('rows').innerHTML = list.map((f) => {
@@ -1119,7 +1186,9 @@ for (const kind of ['arr', 'dep']) $(`t-${kind}`).onclick = () => {
 	renderBoard()
 }
 $('d-flights').ontoggle = () => {
-	if ($('d-flights').open) fetch('/api/board').then((r) => r.json()).then((b) => ((board = b), renderBoard())).catch(() => {})
+	if (!$('d-flights').open) return boards.stop()
+	renderBoard()
+	boards.kick()
 }
 $('d-data').ontoggle = () => renderHud()
 // On a phone the panel is a title bar that opens.
@@ -1329,6 +1398,8 @@ const sky = () => {
 }
 
 try {
+	// What is live is asked for at once, alongside the map: it needs nothing of it (and is not asked when baking).
+	livePoll.kick()
 	const res = await fetch(`/api/airport?v=${MAP_VERSION}`)
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
@@ -1367,8 +1438,6 @@ try {
 		throw 'baking'
 	}
 	introUntilReady()
-	poll()
-	pollBoard()
 	setInterval(() => {
 		sky()
 		renderHud()
