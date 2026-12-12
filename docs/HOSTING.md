@@ -160,6 +160,41 @@ not set it up without the owner.
    per address if the free plan allows one.
 7. **A look on a phone**, and the first load's weight on a slow connection.
 
+
+### 6.1 The request limit, prepared and not applied (12 Dec 2026)
+
+A workers.dev address has no Cloudflare zone, so a dashboard rate-limiting rule (WAF) cannot apply to it; that needs a
+custom domain. On workers.dev the limit is the Workers Rate Limiting binding
+(https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/), checked in `worker/index.mjs`. Only
+`/api/*` runs the Worker (`run_worker_first`); the page and tiles are served as static files and are not limited.
+
+The page asks `/api/live` every 15 s (4 a minute); a reload asks `/api/airport`, `/api/live` and `/api/board` once.
+Limit: 60 API requests a minute per address, per Cloudflare location (approximate; Cloudflare's own advice is that
+addresses are shared, so the limit is set well above one viewer's need: a school or office behind one address can
+have about a dozen open pages before any is turned away).
+
+`worker/wrangler.toml`:
+
+```toml
+[[ratelimits]]
+name = "PER_ADDRESS"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+```
+
+`worker/index.mjs`, at the start of the `/api/` branch, before the object is asked:
+
+```js
+// One address may ask the API 60 times a minute (docs/HOSTING.md §6.1); a page asks 4.
+const who = req.headers.get('cf-connecting-ip') ?? ''
+if (env.PER_ADDRESS && !(await env.PER_ADDRESS.limit({ key: who })).success) return new Response(JSON.stringify({ error: 'Too many requests; try again in a minute.' }), { status: 429, headers: { ...json, 'Retry-After': '60' } })
+```
+
+The page already treats an error answer as "trying again" and keeps drawing what it has.
+
 ## 7. Results
 
 ### 7.1 The trial, 4 Dec 2026
