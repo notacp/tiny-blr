@@ -23,7 +23,9 @@ Code and tools
 
 - three.js r187 (public/vendor/three.min.js): MIT licence, copyright the three.js authors. The licence text is in
   public/vendor/three.LICENSE.txt.
-- The Blender skills in .claude/skills (scenario-blender-*): MIT licence, as each SKILL.md states.
+- The Blender skills in .claude/skills (scenario-blender-*): copied from Scenario Inc.'s repository
+  https://github.com/scenario-labs/skills (pinned in skills-lock.json), under the MIT licence, copyright (c) 2026
+  Scenario Inc.; the licence text is in .claude/skills/LICENSE.
 
 Map and ground data
 

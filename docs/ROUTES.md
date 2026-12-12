@@ -136,8 +136,8 @@ Over `data/positions.ndjson` (512 arriving or departing callsigns, 344 shown a r
 VRS (AKJ1362, IGO742H, IGO7254, AKJ314Q, AXB932) and 2 from adsbdb (AXB2174, BDA434). The first, wider rule turned
 away 22. On the 66-minute fixture: none.
 
-**The card and the panel** (`public/app.js`; pictures `docs/reference/routes-cards.png`,
-`routes-cards-watching.png`):
+**The card and the panel** (`public/app.js`; picture `docs/reference/routes-cards-watching.png`; the
+other picture of 4 Dec showed routes from adsbdb and was removed):
 - "IndiGo · destination not known" / "origin not known" where there is no route.
 - A step with no time shows none, not a dash. "Off stand: not heard", "Landed: not heard", and also "Airborne: not
   heard" for one first heard already flying; the note ends "First heard 09:57 on taxiway A".
