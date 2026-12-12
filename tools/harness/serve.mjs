@@ -8,6 +8,9 @@
 // A page run on a clock of its own (tools/harness/overlaps.mjs) says in each ask what time it is (header x-now, Unix
 // ms): the recording is then taken in up to that moment, and the picture is of that moment, so the page can be
 // stepped through the whole recording.
+// HOSTED=1: the model as the Worker runs it (World.hosted: drawn further behind, only between heard places), each
+// answer marked as the Worker marks it (hosted, kept 30 s) so that the page draws it as the hosted page does.
+// THIN_GROUND=s, THIN_AIR=s: an aircraft's report kept only s seconds or more after the last kept (probe.mjs thin).
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -27,10 +30,20 @@ if (process.env.XPLANE !== '0') {
 	const { readXplane, applyXplane } = await import(path.join(root, 'src/xplane.mjs'))
 	applyXplane(airport, readXplane())
 }
-const polls = readFileSync(process.env.RECORDING ?? path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+const { thin } = await import(path.join(root, 'tools/harness/probe.mjs'))
+const THIN = { ground: +(process.env.THIN_GROUND ?? 0) * 1000, air: +(process.env.THIN_AIR ?? 0) * 1000 }
+const polls = thin(readFileSync(process.env.RECORDING ?? path.join(fixtures, 'positions.ndjson'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)), THIN)
 const routes = process.env.ROUTES === '' ? {} : JSON.parse(readFileSync(process.env.ROUTES ?? path.join(fixtures, 'routes.json'), 'utf8'))
 const world = new World(airport, {}, VOBL_STAND_RULES)
 for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
+/** As worker/field.mjs: what the Worker adds to each answer (KEPT_MS), which public/app.js draws further behind by. */
+const HOSTED = process.env.HOSTED === '1' ? { hosted: true, kept: 30_000 } : {}
+if (HOSTED.hosted) {
+	world.hosted = true
+	// The gap to expect between ground reports: the thinning asked for, else adsb.lol's pace while busy (field.mjs).
+	world.expectedGapMs = THIN.ground || 30_000
+	world.lateMs = 30_000 + 15_000
+}
 // Who each aircraft is (model, year built), from the server's own VRS lookups in data/aircraft.json when they are
 // there (IDENTITY= another file, IDENTITY=0 none), as server.mjs does: the cards then name the aircraft.
 const idFile = process.env.IDENTITY ?? path.join(root, 'data/aircraft.json')
@@ -60,9 +73,9 @@ http
 		const told = +(req.headers['x-now'] ?? 0)
 		if (url.pathname === '/api/live' && told) {
 			for (; next < polls.length && polls[next].now <= told; next++) world.ingest(polls[next].reports, polls[next].now)
-			return send(200, { feeds: {}, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told })
+			return send(200, { feeds: {}, ...HOSTED, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told })
 		}
-		if (url.pathname === '/api/live') return send(200, { feeds: {}, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
+		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...HOSTED, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)
 		if (!file.startsWith(path.join(root, 'public'))) return send(404, 'no')

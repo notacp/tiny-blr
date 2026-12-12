@@ -40,6 +40,8 @@ const PACE_MS = { flyItaly: 20_000 }
 const WATCH_GAP_MS = 10 * 60_000
 /** Each alarm's CPU is noted (under wrangler dev, where the clock moves while code runs) this many at most. */
 const NOTED = 20_000
+/** Polls kept by record(), the newest: at one about every 13 s, about 7 hours. */
+const REC_POLLS = 2000
 
 const rules = new Map(Object.entries(authored.stands).filter(([, r]) => Array.isArray(r?.blocks)))
 const known = (v) => (v && !v.none ? v : null)
@@ -160,9 +162,10 @@ export class Field extends DurableObject {
 		if (now >= this.nextPoll && this.watched(now)) {
 			told.kind = 'poll'
 			this.count.polls++
-			const reports = await this.positions(now)
+			const got = await this.positions(now)
 			const t = Date.now()
-			w.ingest(reports, Date.now())
+			w.ingest(got.reports, t)
+			if (this.env.RECORD) this.record(t, got)
 			this.pace(now)
 			this.note('take', Date.now() - t)
 		} else if (w.waiting()) {
@@ -236,7 +239,21 @@ export class Field extends DurableObject {
 			lol.n++
 			await this.ctx.storage.put('lol', lol)
 		}
-		return got.reports
+		return got
+	}
+
+	/**
+	 * What a poll received, kept to be replayed (tools/replay.mjs --polls), only when RECORD is set: under wrangler dev,
+	 * in worker/.dev.vars, never deployed. One line per poll as npm start writes data/positions.ndjson ({ now, reports },
+	 * every source's reports as it sent them, before any merging, each marked with its source in `src`), plus the
+	 * sources asked. Kept in the object's own SQLite (table rec, the last REC_POLLS); tools/data/hosted-rec.mjs writes
+	 * them out.
+	 */
+	record(now, got) {
+		const sql = this.ctx.storage.sql
+		sql.exec('CREATE TABLE IF NOT EXISTS rec (id INTEGER PRIMARY KEY, line TEXT)')
+		sql.exec('INSERT INTO rec (line) VALUES (?)', JSON.stringify({ now, asked: got.asked, reports: got.reports }))
+		sql.exec('DELETE FROM rec WHERE id <= (SELECT MAX(id) FROM rec) - ?', REC_POLLS)
 	}
 
 	/**
