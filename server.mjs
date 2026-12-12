@@ -55,7 +55,7 @@ const standFixes = (await readJson('stand-fixes.json')) ?? {}
 if (airport) log(`map: ${calibrateStands(airport, standFixes)} stands moved to where aircraft stop`)
 // Which stands have visual docking guidance (from the eAIP), for the page's marshallers.
 if (airport) airport.dockingGuidance = VOBL_DOCKING
-const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}, VOBL_STAND_RULES) : undefined
+const world = airport ? new World(airport, (await readJson('learned.json')) ?? {}, VOBL_STAND_RULES, await readJson('learned-routes.json')) : undefined
 if (world) world.standFixes = standFixes
 world?.restore(await readJson('state.json'), Date.now())
 const status = {}

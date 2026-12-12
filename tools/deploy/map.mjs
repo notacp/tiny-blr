@@ -2,7 +2,7 @@
 // OpenStreetMap map (data/airport.json) with the X-Plane layout over it, the stands moved to where aircraft stop
 // (data/stand-fixes.json), and the stands with docking guidance. Written to worker/build/airport.json (not committed).
 // usage: node tools/deploy/map.mjs
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -14,6 +14,8 @@ let fixes = {}
 try { fixes = JSON.parse(readFileSync(path.join(root, 'data/stand-fixes.json'), 'utf8')) } catch {}
 const moved = calibrateStands(airport, fixes)
 airport.dockingGuidance = VOBL_DOCKING
+const seed = path.join(root, 'data/learned-routes.json')
+if (existsSync(seed)) airport.taxiHistory = JSON.parse(readFileSync(seed, 'utf8'))
 mkdirSync(path.join(root, 'worker/build'), { recursive: true })
 const out = JSON.stringify(airport)
 writeFileSync(path.join(root, 'worker/build/airport.json'), out)

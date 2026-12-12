@@ -247,5 +247,52 @@ export function makeGraph(g) {
 		return cost
 	}
 
-	return { nodes, adj, kindOf, onRunway, nearest, route, spread, stats, points: (path) => path.map((i) => nodes[i]) }
+	// A taxi join has a cost for changing direction. Arriving at the same junction from another
+	// direction can make a better onward route, so the search state is a directed edge.
+	// Straight-line distance remains a lower bound. Only the search cost includes the turn penalty.
+	function taxi(from, to, { allow, usage, runwayCost = 1.5, turnCost = 50 } = {}) {
+		if (from < 0 || to < 0) return undefined
+		stats.searches++
+		const end = nodes[to]
+		const open = new Heap()
+		const best = new Map()
+		open.push(0, { i: from, cost: 0, len: 0 })
+		while (open.size) {
+			const [, state] = open.pop()
+			const { i, prev, cost } = state
+			if (prev && best.get(state.key) < cost) continue
+			if (i === to) {
+				const path = []
+				for (let q = state; q; q = q.prev) path.push(q.i)
+				return { path: path.reverse(), len: state.len }
+			}
+			const b = nodes[i]
+			for (const e of adj[i]) {
+				const j = e.to
+				if (j === prev?.i || (allow && !allow(i, j, e.kind))) continue
+				if (e.kind === STAND) {
+					// A stand may have a second edge for its lead-in (X-Plane).
+					const leaving = kindOf[from] === STAND && (i === from || (prev?.i === from && kindOf[i] === STAND))
+					const entering = kindOf[to] === STAND && (j === to || (kindOf[j] === STAND && adj[j].some((a) => a.to === to)))
+					if (!leaving && !entering) continue
+				}
+				const c = nodes[j]
+				let turn = 0
+				if (prev && state.step && e.len) {
+					const a = nodes[prev.i]
+					const cos = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (state.step * e.len)
+					if (cos < 0.999999) turn = Math.acos(Math.max(-1, cos)) / (Math.PI / 2)
+				}
+				const key = i * nodes.length + j
+				const penalty = e.kind === TAXI ? (usage?.penalty(i, j) ?? 0) : 0
+				const next = cost + e.len * (e.kind === RUNWAY ? runwayCost : 1 + penalty) + turn * turnCost
+				if (next >= (best.get(key) ?? Infinity)) continue
+				best.set(key, next)
+				const lower = Math.hypot(c[0] - end[0], c[1] - end[1])
+				open.push(next + lower, { i: j, key, prev: state, cost: next, len: state.len + e.len, step: e.len })
+			}
+		}
+	}
+
+	return { taxi, nodes, adj, kindOf, onRunway, nearest, route, spread, stats, points: (path) => path.map((i) => nodes[i]) }
 }

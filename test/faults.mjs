@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES, DELAY_MS } from '../src/world.mjs'
 import { at } from '../public/shared/line.js'
 import { angDiff } from '../public/shared/geo.js'
+import { LIMITS } from '../public/shared/laws.js'
 
 const read = (f) => readFileSync(new URL(f, import.meta.url), 'utf8')
 const fixtures = '../tools/fixtures/'
@@ -30,7 +31,7 @@ for (let i = 0; i < polls.length; i++) {
 		if (!s) drawn.set(ac.id, (s = []))
 		for (let t = now - DELAY_MS; t < until; t += 250) {
 			const q = at(ac.path, t / 1000, 1)
-			const sample = { t: t / 1000 - T0, p: q.p, v: q.v, dir: q.dir }
+			const sample = { t: t / 1000 - T0, p: q.p, v: q.v, dir: q.dir, climb: q.vel[2] }
 			if (q.p[2] < 0.5) s.push(sample)
 			else if (q.p[2] > 30) {
 				if (!flown.has(ac.id)) flown.set(ac.id, [])
@@ -40,6 +41,14 @@ for (let i = 0; i < polls.length; i++) {
 	}
 }
 const deg = (d) => (Math.atan2(d[0], d[1]) * 180) / Math.PI
+
+// Following the full runway roll left too little time on two joins to
+// the first climb report. Check the interpolated speed between reports.
+for (const id of ['VTYAI', 'VTEXV']) {
+	const rising = flown.get(id).filter((q) => q.t < 480 && q.p[2] < 300)
+	assert.ok(rising.length > 10, `${id} climbs after its roll`)
+	for (const q of rising) assert.ok(q.climb <= LIMITS.climb, `${id} climbs at ${q.climb} m/s at ${q.t} s`)
+}
 
 // 1. Pivots and the 900 °/s yaw: VT-ILY, VT-IFZ, VT-EXV, VT-YBD and VT-BXG were first heard on the ground and drawn
 // standing there, facing nowhere (0°), then swung round in a frame when their line moved off. A line laid on first

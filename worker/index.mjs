@@ -3,6 +3,9 @@
 import airport from './build/airport.json'
 export { Field } from './field.mjs'
 
+const publicAirport = { ...airport }
+delete publicAirport.taxiHistory
+
 const json = { 'Content-Type': 'application/json' }
 /**
  * The /api/live answer is the same for every viewer until the object's next poll, at most 30 s (it says until when, in
@@ -20,7 +23,7 @@ export default {
 	async fetch(req, env) {
 		const url = new URL(req.url)
 		if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('', { status: 405 })
-		if (url.pathname === '/api/airport') return Response.json(airport, { headers: { 'Cache-Control': 'public, max-age=3600' } })
+		if (url.pathname === '/api/airport') return Response.json(publicAirport, { headers: { 'Cache-Control': 'public, max-age=3600' } })
 		const route = { '/api/live': '/live', '/api/board': '/board', '/api/health': '/health' }[url.pathname]
 		if (route) {
 			try {
