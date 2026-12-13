@@ -7,6 +7,7 @@
 // Used by the page (app.js) and by tools/replay.mjs, which measures the result.
 import { at } from './shared/line.js'
 import { footprint, overlap } from './shared/footprint.js'
+import { LIMITS } from './shared/laws.js'
 
 /** When ahead along its line (seconds of its line) an aircraft looks for another in its way, now or then. */
 const LOOK = [1.5, 3, 4.5, 6, 8, 10]
@@ -62,6 +63,10 @@ export function separate(entries, t, dt, phaseOf) {
 		// its lag.
 		const running = now.p[2] >= 1 || now.v >= RUN_MS
 		let want = e.lag > 0 && !running ? 1 + CATCH_UP * clamp((RUN_MS - now.v) / (RUN_MS / 2), 0, 1) : 1
+		// Nor faster than law 3 allows for what it is doing, with 3 % to spare (VT-IMR, its line taxiing in at 53 km/h,
+		// was drawn catching up at 62 km/h; 13 Dec recording).
+		const fastest = now.v > 0.1 ? Math.max(1, (0.97 * (phase === 'pushback' ? LIMITS.pushback : LIMITS.taxi)) / now.v) : Infinity
+		want = Math.min(want, fastest)
 		e.blockedBy = undefined
 		// Held as long as it may be, or backed off as far as it may go, it goes on regardless until it has caught up.
 		if (e.lag >= LAG_MAX_S || (e.backed ?? 0) > BACK_MAX_M) e.gaveUp = true
@@ -126,7 +131,7 @@ export function separate(entries, t, dt, phaseOf) {
 		}
 		// The speed it is played at changes no faster than an aircraft can brake or gather way.
 		const v = Math.max(now.v, 2)
-		e.rate = clamp(e.rate + clamp(want - e.rate, (-BRAKE * dt) / v, (GATHER * dt) / v), Math.min(0, want), 1 + CATCH_UP)
+		e.rate = Math.min(clamp(e.rate + clamp(want - e.rate, (-BRAKE * dt) / v, (GATHER * dt) / v), Math.min(0, want), 1 + CATCH_UP), fastest)
 		if (e.rate < 0) e.backed = (e.backed ?? 0) - e.rate * v * dt
 		e.lag = clamp(e.lag + (1 - e.rate) * dt, 0, LAG_MAX_S)
 		if (e.lag === 0 || running) e.rate = Math.min(e.rate, 1)

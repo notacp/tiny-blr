@@ -365,6 +365,28 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.ok(list[0].pose.p[0] > 400 && list[1].pose.p[0] < -300, `both went on their way (${list.map((e) => e.pose.p[0].toFixed(0)).join(', ')})`)
 }
 
+// Catching up after a wait, it is never drawn faster than law 3 allows for taxiing (VT-IMR, its line at 53 km/h, was
+// drawn catching up at 62 km/h on the 13 Dec hosted recording).
+{
+	const { separate } = await import('../public/separation.js')
+	const { makeMover } = await import('../public/motion.js')
+	const { LIMITS } = await import('../public/shared/laws.js')
+	const ac = { id: 'C', type: 'A20N', cat: 'A3', phases: [[0, 'taxi-in']], path: [[0, 0, 0, 0, 14.7, 0, 0], [200, 2940, 0, 0, 14.7, 0, 0]] }
+	const e = { id: 'C', ac, mover: makeMover(), lag: 30, rate: 1 }
+	const dt = 1 / 30
+	let fastest = 0
+	let was
+	for (let t = 0; t < 120; t += dt) {
+		separate([e], t, dt, () => 'taxi-in')
+		const m = e.mover.step(e.ac, e.tau, dt, { wheelbase: 12.6, rate: e.rate })
+		if (was && t > 1) fastest = Math.max(fastest, Math.hypot(m.pos[0] - was[0], m.pos[1] - was[1]) / dt)
+		was = m.pos
+		e.pose = { p: m.pos, hdg: m.hdg }
+	}
+	assert.ok(fastest <= LIMITS.taxi, `drawn catching up at ${(fastest * 3.6).toFixed(1)} km/h`)
+	assert.ok(e.lag < 30, `it still makes up time (${e.lag.toFixed(1)} s behind)`)
+}
+
 // A line the page already has is not sent again; one it has not, or has an older one of, is.
 {
 	const snap = () => ({ aircraft: [{ id: 'A', path: [[0, 1, 2]] }, { id: 'B', path: [[0, 5, 6]] }] })
