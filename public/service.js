@@ -122,3 +122,19 @@ export function serviceWays(service, avoid = []) {
 		return out
 	}
 }
+
+/** Shorten the inbound road in the stand frame (forward, right) where it crosses
+ * the vehicle lane in front of the nose. Driving past then doubling back brings
+ * the vehicle head-on into following traffic. The outbound road is independent. */
+export function turnAtLane(pts, lane) {
+	const end = pts.at(-1)
+	const prev = pts.at(-2)
+	// Only cut back a run ending opposite the nose. An offset junction
+	// may be routing around a bridge, so retain the mapped turn there.
+	if (!prev || Math.abs(end[1]) >= AVOID_M || end[0] <= 0 || prev[0] <= 0 || Math.abs(end[1]) >= lane) return
+	const side = end[1] < 0 ? -1 : 1
+	if (prev[1] * side <= lane) return
+	const part = (side * lane - end[1]) / (prev[1] - end[1])
+	end[0] += part * (prev[0] - end[0])
+	end[1] = side * lane
+}

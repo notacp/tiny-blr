@@ -60,6 +60,34 @@ function apronEntry(airport, xp, taxi) {
 	edges.push([from, stand.node, 2, -1])
 }
 
+// The OSM service road bends under the left wing at the X-Plane position
+// of stand 87. Use the corresponding Gr11 bend between 86 and 87. Move
+// the shared junction on both roads, leaving all other roads alone.
+function serviceBend(airport, xp) {
+	const road = xp.roads?.filter((r) => r.name === 'Gr11')
+	if (!road?.length || !airport.stands.some((s) => s.ref === '87' && dist(s.pos, [533, 591]) < 3)) return
+	const nodes = road.flatMap((r) => [r.a, r.b])
+	const moves = new Map()
+	for (const [key, target] of [
+		['510.7,538.1', [502, 533]],
+		['514.2,551.5', [499, 554]],
+		['515.1,599.2', [500, 594]],
+		['511.3,606.7', [505, 604]],
+	]) {
+		const point = nodes.find((p) => dist(p, target) < 2)
+		if (!point) return
+		moves.set(key, point)
+	}
+	// If the source map changes, never move just part of the bend.
+	const roads = airport.roads?.filter((r) => r.cls === 'service') ?? []
+	const bend = [...moves.keys()]
+	if (!roads.some(({ line }) => line.some((p, i) => p.join(',') === bend[0] && bend.every((key, j) => line[i + j]?.join(',') === key)))) return
+	for (const r of roads) for (const [i, p] of r.line.entries()) {
+		const next = moves.get(p.join(','))
+		if (next) r.line[i] = [...next]
+	}
+}
+
 /** The layout as kept in data/, or undefined where it has not been fetched. */
 export function readXplane(file = path.join(DATA, 'xplane-vobl.json')) {
 	try {
@@ -157,6 +185,7 @@ export function applyXplane(airport, xp) {
 	})
 	done.unnamed = airport.stands.filter((s) => s.ref.startsWith('#')).map((s) => s.ref)
 	apronEntry(airport, xp, taxi)
+	serviceBend(airport, xp)
 	// At the west end of 09L the centreline bends before the edge of the
 	// concrete does. Keep the actual A11 flare separate from apron parking
 	// and from the runway. Select it by the shared taxi node, not an export id.

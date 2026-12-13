@@ -25,7 +25,7 @@ import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare, giveWay } from './traffic.js'
 import { overlap } from './shared/footprint.js'
-import { serviceWays } from './service.js'
+import { serviceWays, turnAtLane } from './service.js'
 import { pace, reached, along, facing } from './pace.js'
 
 const TILT = Math.SQRT1_2
@@ -108,6 +108,9 @@ const SERVICE_MS = 8
 const SERVICE_WAY_S = 90
 /** They keep this far beyond the wing tip until abeam their spot (m), and pass this far ahead of the nose wheel when they must go round (m). */
 const SERVICE_CLEAR_M = 8
+// Minimum offset outside the wing and room to turn a baggage train beside a bridge foot (m).
+const WING_MARGIN_M = 1.5
+const BRIDGE_TURN_M = 12
 const SERVICE_ROUND_M = 22
 /** A vehicle points at its way this far ahead (m), and over its last metres (m) straightens up to how it stands at work. */
 const SERVICE_AHEAD_M = 4
@@ -1535,6 +1538,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				// where it stood: they are drawn in the frame of its stand (`stood`), not its own.
 				// Stairs and a bus only for a jet no bridge can reach (any bridge, taken or not: which bridge takes which aircraft
 				// changes as aircraft come and go), decided while it stands there: a turnaround does not change its mind.
+				// A corrected stand starts a new turnaround. Timers and queues from the
+				// former stand would put a moving convoy halfway down an unrelated road.
+				const previous = stoodAt.get(it.id)
+				if (it.serviced && previous && Math.hypot(it.x - previous.x, it.y - previous.y) > 20) {
+					parkedSince.set(it.id, tick)
+					leaving.delete(it.id)
+					for (let c = 0; c < CREWS; c++) holds.delete(`${it.id} ${c}`)
+				}
 				if (it.serviced) stoodAt.set(it.id, { x: it.x, y: it.y, hdg: it.hdg, since: serviceStart(it.id, it.parkedAgo), remote: !kind.s.prop && !bridged.has(it.id) })
 				const stood = stoodAt.get(it.id)
 				const since = stood?.since
@@ -1568,10 +1579,20 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						// comes from the other side), along to abeam the spot, then in. The wing's ground is as
 						// public/shared/footprint.js has it: 0.3 L behind the nose wheel, 0.1 L either side of that.
 						const sh = kind.s
-						const lane = sh.S / 2 + SERVICE_CLEAR_M
 						const side = spot[1] < 0 ? -1 : 1
+						// At tightly spaced gates the neighbouring bridge wheels can occupy the
+						// outside of the approach. Keep the route between the wing tip and the bridge.
+						let lane = sh.S / 2 + SERVICE_CLEAR_M
+						for (const foot of bridgeFeet) {
+							const dx = foot.o[0] - stood.x, dy = foot.o[1] - stood.y
+							const forward = dx * f[0] + dy * f[1]
+							const across = side * (dx * f[1] - dy * f[0])
+							if (forward < -sh.L || forward > SERVICE_ROUND_M || across < sh.S / 2) continue
+							lane = Math.max(sh.S / 2 + WING_MARGIN_M, Math.min(lane, across - BRIDGE_TURN_M))
+						}
 						const end = pts.at(-1)
 						const from = end[1] < 0 ? -1 : 1
+						turnAtLane(pts, lane)
 						const box = kind.crewBox[c]
 						const wing = [-0.3 * sh.L - Math.max(1.5, 0.1 * sh.L), -0.3 * sh.L + Math.max(1.5, 0.1 * sh.L)]
 						// (How far it reaches from its middle, any way round: the ground power unit's cable reaches 3.5 m.)
@@ -1725,7 +1746,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					m.makeTranslation(x, 0, z).multiply(m2.makeRotationY(yaw))
 					show(m, due - drive.total)
 					const rect = crewRect(kind.crewBox[c], stood, x, z, yaw)
-					rects.push({ c, due, rect })
+					rects.push({ c, standing: due >= drive.total && off <= 0 && back === undefined, rect })
 					// (And where it is going: 6 m on along its way, for those it meets to tell who goes first.)
 					const path = off > 0 ? [drive.leave, reached(drive.leave, off) + 6] : [drive, back !== undefined ? reached(drive, drive.total - back) - 6 : reached(drive, Math.max(0, due)) + 6]
 					const g = facing(path[0], path[1], SERVICE_AHEAD_M)
@@ -1746,7 +1767,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						holds.set(v.id, { ...(v.hold ?? { lag: 0, rate: 1 }), out: held.lag, outRate: held.rate })
 					}
 					if (v.off > 0 || v.back !== undefined || v.due >= v.drive.total) continue
-					const ahead = [...rects.filter((o) => o.c !== v.c && o.due > v.due).map((o) => o.rect), ...others]
+					// A delay changes progress along the route, never queue priority. If the
+					// lead truck stops, a later truck must still wait behind it.
+					const ahead = [...rects.filter((o) => o.c !== v.c && (o.standing || SERVICE_DUE_S[o.c] < SERVICE_DUE_S[v.c])).map((o) => o.rect), ...others]
 					holds.set(v.id, { ...v.hold, ...waitFor(v.drive, reached(v.drive, Math.max(0, v.due)), stood, kind.crewBox[v.c], it.id, v.hold, dtB, ahead, v.id) })
 				}
 				// Gone from its stand with nothing of its turnaround left there: it is forgotten.
