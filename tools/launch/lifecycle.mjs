@@ -171,6 +171,9 @@ export async function lifecycle({ polls, visits, start, end, evictMs = 140_000, 
 	}
 	try {
 		for (; clock <= end; clock += stepMs) await step()
+	} catch (e) {
+		restore()
+		throw e
 	} finally {
 		if (!handoff) restore()
 	}

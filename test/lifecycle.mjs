@@ -31,7 +31,16 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	for (const [c, d] of v.seen) for (const ac of d.aircraft) assert.ok(!ac.path || ac.path[0][0] * 1000 >= again - 70_000, `${ac.id} drawn from ${Math.round((again - ac.path[0][0] * 1000) / 1000)} s before the return, at ${new Date(c).toISOString()}`)
 	const fresh = await lifecycle({ polls, visits: [{ at: again, for: 110_000 }], start: again, end: again + 110_000, env: off })
 	assert.ok(r.visits[1].delayEnd <= fresh.visits[0].delayEnd + 5, `delay after the rest ${r.visits[1].delayEnd} s, first start ${fresh.visits[0].delayEnd} s`)
+	// Never below the hosted least (45 s): stepped up from 12 s, it was 20 to 30 s after such a rest.
+	for (const [c, d] of v.seen) assert.ok(d.delay >= 45, `delay ${d.delay} s at ${new Date(c).toISOString()}`)
 	assert.equal(r.visits[1].staleHeld, 0, 'no aircraft held from before the rest')
+	// One not heard in the first poll after the rest, only in a later one (a ground dropout, adsb.lol not yet due): its
+	// remembered line is not carried across either (VTIRO, before: held 26.8 km out, 250 s old, then 22 km in 27 s).
+	const late = polls.map((p) => (p.now >= again - 60_000 && p.now < again + 20_000 ? { ...p, reports: p.reports.filter((x) => x.hex !== '801753') } : p))
+	const w = answers({ at: again, for: 110_000 })
+	await lifecycle({ polls: late, visits: [short, w], start: short.at, end: w.at + w.for, evictMs: 70_000, env: off })
+	assert.ok(w.seen.some(([, d]) => d.aircraft.some((ac) => ac.hex === '801753')), 'VTIRO heard again later')
+	for (const [c, d] of w.seen) for (const ac of d.aircraft) assert.ok(!ac.path || ac.path[0][0] * 1000 >= again - 70_000, `heard later: ${ac.id} drawn from ${Math.round((again - ac.path[0][0] * 1000) / 1000)} s before the return, at ${new Date(c).toISOString()}`)
 	// Kept in memory through the same rest (never put away): the answer made as it wakes, before its poll, holds no line
 	// from before the rest (before, all ten were in it, ended 4 to 6 minutes before). Those not heard again stand where
 	// they were last heard until the model lets them go (World.prune, not changed here): within a minute.
@@ -123,13 +132,16 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	assert.ok(failed && r.counts.restarts === 1)
 	assert.ok(r.counts.feedAsks <= clean.counts.feedAsks + 1, `asks ${r.counts.feedAsks}, ${clean.counts.feedAsks} when nothing failed`)
 	assert.ok(r.visits[0].at[180]?.live > 0, 'aircraft after the restart')
-	const firstStart = await lifecycle({ polls, visits: [{ at: back, for: 2 * MIN }], start: back, end: back + 2 * MIN, env: on })
-	for (const state of [{ at: back - 20_000, tracks: [['80abcd', { at: back, keep: { line: 'no' } }]], delay: { ms: 'x', gaps: [null, 'y'] } }, { at: back - 24 * 3600_000, parked: [], tracks: [], delay: { ms: 90_000, gaps: [] } }]) {
+	// (801753, VTIRO, is in the fixture: its broken line is met when it is heard.)
+	for (const state of [{ at: back - 20_000, tracks: [['801753', { at: back - 20_000, keep: { line: 'no', skips: 3 } }]], delay: { ms: 'x', gaps: [null, 'y'] } }, { at: back - 24 * 3600_000, parked: [], tracks: [], delay: { ms: 90_000, gaps: [] } }]) {
 		const s = storage()
 		s.kept.set('state', state)
-		const b = await lifecycle({ polls, visits: [{ at: back, for: 2 * MIN }], start: back, end: back + 2 * MIN, env: on, store: s })
-		assert.equal(b.visits[0].firstLive, firstStart.visits[0].firstLive, `from ${JSON.stringify(state).slice(0, 60)}…: as a first start`)
-		assert.ok(Number.isFinite(b.visits[0].delayEnd))
+		const v = answers({ at: back, for: 2 * MIN })
+		const b = await lifecycle({ polls, visits: [v], start: back, end: back + 2 * MIN, env: on, store: s })
+		const label = `from ${JSON.stringify(state).slice(0, 60)}…`
+		assert.ok(b.visits[0].firstLive !== undefined && b.visits[0].staleHeld === 0, `${label}: live aircraft, none old`)
+		assert.ok(v.seen.some(([, d]) => d.aircraft.some((ac) => ac.hex === '801753')), `${label}: VTIRO drawn`)
+		for (const [, d] of v.seen.slice(1)) assert.ok(d.delay >= 45, `${label}: delay ${d.delay} s`)
 	}
 }
 

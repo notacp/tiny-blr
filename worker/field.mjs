@@ -87,6 +87,8 @@ export class Field extends DurableObject {
 		this.cpu = { take: [], pieces: [], lookup: [] }
 		/** Alarms and page fetches since it woke, and route searches made in alarms, for the request count. */
 		this.count = { since: Date.now(), alarms: 0, fetches: 0, polls: 0, extra: 0, searches: 0 }
+		/** Whether it has rested (or been started afresh) and taken in no poll since: fetch() then leaves out old lines. */
+		this.stale = false
 		this.ready = ctx.blockConcurrencyWhile(() => this.load())
 	}
 
@@ -109,6 +111,7 @@ export class Field extends DurableObject {
 		this.watching = watch?.since ?? 0
 		this.lastAsked = watch?.asked ?? 0
 		if (state) w.restore(state, Date.now())
+		this.stale = !!state
 	}
 
 	mark(name, ok, detail) {
@@ -157,10 +160,10 @@ export class Field extends DurableObject {
 			// further behind by; public/app.js.)
 			if (woken || !this.live || now - this.live.at > LIVE_MS) {
 				const snap = slim(this.world.snapshot(now))
-				// Woken after a rest, nothing has been taken in since it began: a line ending before the time the page draws
-				// would only hold an aircraft where it was before the rest, old, not live (docs/LAUNCH.md §10). Left out until
-				// the wake's poll is taken in, an alarm later.
-				if (woken && now - (this.world.tookIn ?? now) > 60_000) {
+				// After a rest, until a poll is taken in: a line ending before the time the page draws would only hold an
+				// aircraft where it was before the rest, old, not live (docs/LAUNCH.md §10). Left out of every answer until
+				// then, not only the first: the wake's poll can wait seconds on the feed.
+				if (this.stale && now - (this.world.tookIn ?? now) > 60_000) {
 					const drawn = (now - this.world.delayMs - this.world.lateMs) / 1000
 					snap.aircraft = snap.aircraft.filter((a) => a.path?.at(-1)?.[0] >= drawn)
 				}
@@ -201,6 +204,7 @@ export class Field extends DurableObject {
 			const got = await this.positions(now)
 			const t = Date.now()
 			w.ingest(got.reports, t)
+			this.stale = false
 			this.pace(now)
 			if (this.env.RECORD === '1') this.record(t, got)
 			this.note('take', Date.now() - t)
@@ -237,6 +241,7 @@ export class Field extends DurableObject {
 		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it. All is
 		// written first: the object may be put away while it rests.
 		const resting = !this.watched(Date.now()) && !w.waiting()
+		if (resting) this.stale = true
 		if (resting || now - this.savedAt > SAVE_MS) {
 			this.savedAt = now
 			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, asked: this.lastAsked } })
