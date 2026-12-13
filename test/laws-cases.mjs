@@ -9,6 +9,10 @@
 // - 801970 (13 Dec hosted recording): left on a stand under its registration (VT-NOV) and heard again with no
 //   registration, it was drawn twice, parked as VT-NOV and moving as 801970, for 20 minutes. One transponder address
 //   is one aircraft (law 5).
+// - VT-NHM and VT-IBB (13 Dec hosted recording): VT-NHM, heard rolling and then no more, stood where last heard on the
+//   lane by stands 89 and 90, its fade set for when VT-IBB's line would first reach it. VT-IBB was then laid afresh to
+//   come back (§3) where it was heard, standing 43 m away facing it, 124 s sooner; the fade, not yet drawn, was kept,
+//   and the two were drawn overlapping for 32.5 s. A fade not yet begun is set again when the other comes sooner.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES } from '../src/world.mjs'
@@ -90,5 +94,28 @@ const f = field(airport)
 	const snap = world.snapshot(now + 6000)
 	const drawn = [...snap.aircraft.map((a) => a.hex), ...snap.parked.map((q) => q.hex)].filter((h) => h === '801970')
 	assert.equal(drawn.length, 1, `801970 drawn ${drawn.length} times: ${JSON.stringify([...snap.aircraft.map((a) => a.id), ...snap.parked.map((q) => q.reg ?? q.hex)])}`)
+}
+// 4. VT-NHM and VT-IBB: built as the model held them (hosted, page 150 s behind), without the recording.
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	world.hosted = true
+	world.delayMs = 150_000
+	const now = Date.UTC(2026, 11, 13, 9, 30)
+	const lane = [677.5, 684.1]
+	assert.ok(world.standNear(lane, 20) === undefined || world.standNear(lane, 20) === null || !world.standNear(lane, 20), 'the lane is clear of stands')
+	const plan = { pts: [], info: {}, phases: [] }
+	const fix = (x, y, t, gs, dir) => ({ x, y, t, gs, dir, ground: true, z: 0 })
+	// VT-NHM: heard rolling south at 5.8 m/s 248 s ago, at rest where heard from 130 s ago (its line's end).
+	const nhm = { hex: 'aaaaa1', reg: 'VTNHM', type: 'A21N', cat: 'A3', role: 'arr', plan, heard: now - 248_000, fixes: [fix(...lane, now - 248_000, 5.8, 182.8)], line: [[now - 160_000, lane[0], lane[1] - 60, 0, 0, 5.8, 0], [now - 130_000, ...lane, 0, 0, 0, 0]] }
+	// Its fade set for when VT-IBB's first line reached it, 110 s from now on the page: not yet begun.
+	nhm.skips = [[now + 10_000, null, nhm.heard]]
+	// VT-IBB: faded out far away, and coming back where it was heard 112 s ago, facing south at VT-NHM, 43 m short.
+	const ibb = { hex: 'aaaaa2', reg: 'VTIBB', type: 'A21N', cat: 'A3', role: 'arr', plan, heard: now - 112_000, fixes: [fix(677.5, 640.8, now - 112_000, 7.6, 180)], facing: [-1, 0], skips: [[now - 144_000, now - 112_000]], line: [[now - 145_000, 1971.4, 381.1, 0, 0, 0, 0], [now - 112_000, 677.5, 640.8, 0, 0, 0, 0, 180]] }
+	world.tracks.set(nhm.hex, nhm)
+	world.tracks.set(ibb.hex, ibb)
+	world.prune(now)
+	// VT-NHM is faded out before VT-IBB comes back: from the page's frozen past (150 s behind, 3.5 s frozen) at the soonest.
+	assert.ok(nhm.skips.at(-1)[0] <= ibb.line.at(-1)[0] - 4000, `VT-NHM fades at ${(nhm.skips.at(-1)[0] - now) / 1000} s, VT-IBB is back at ${(ibb.line.at(-1)[0] - now) / 1000} s`)
+	assert.ok(nhm.skips.at(-1)[0] >= now - 150_000 + 3500, 'never in what the page has drawn')
 }
 console.log('laws cases: ok')

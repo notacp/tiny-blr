@@ -2361,11 +2361,13 @@ export class World {
 			// (Only a line that comes near at all is followed second by second: most never do.)
 			if (!o.line.some((q, i) => q[0] >= from - 60_000 && dist([q[1], q[2]], p) < 600 + (i ? dist([q[1], q[2]], [o.line[i - 1][1], o.line[i - 1][2]]) : 0))) continue
 			const o1 = o.line.at(-1)[0]
-			for (let t = Math.max(from, o.line[0][0]); t <= o1; t += 1000) {
+			// Every second, and then where its line ends, held there as its last point faces (a line laid to come back where
+			// it was heard ends there: VT-IBB, standing 43 m from where VT-NHM was last heard, facing it).
+			for (let t = Math.max(from, o.line[0][0]); t <= o1 + 1; t = t <= o1 ? Math.min(t + 1000, o1 + 1) : Infinity) {
 				const q = at(o.line, t)
 				if (q.p[2] >= 1 || dist(q.p, p) > CLEAR_M + 80) continue
 				const h = q.h ?? (q.dir ? bearing([0, 0], q.dir) : o.facing ? bearing([0, 0], o.facing) : undefined)
-				if (dist(q.p, p) < CLEAR_M || (h !== undefined && overlap(mine, footprint(q.p, h, o.type, o.cat)))) return t
+				if (dist(q.p, p) < CLEAR_M || (h !== undefined && overlap(mine, footprint(q.p, h, o.type, o.cat)))) return Math.min(t, o1)
 			}
 		}
 	}
@@ -2493,9 +2495,15 @@ export class World {
 			// Hosted, in the air at the end of its coast and not heard since: it fades out there (COAST_FLOOR_M).
 			if (this.hosted && !tr.synthetic && !last.ground && tr.line?.length && tr.line.at(-1)[3] > 1 && !(open && (open[1] === null || open[1] >= lineEnd))) this.skipped(tr, Math.max(now - this.delayMs + FREEZE_MS, lineEnd), null, now, last.t)
 			// Hosted, heard rolling on the ground, heard no more, and in the way of one heard since: it fades out (STALE_MS).
-			if (this.hosted && !tr.synthetic && last.ground && last.gs > ROLLING_MS && tr.line?.length && !(open && (open[1] === null || open[1] >= lineEnd)) && now - tr.heard > STALE_MS && !this.standNear([tr.line.at(-1)[1], tr.line.at(-1)[2]], STAND_CLEAR_OF_M)) {
+			// A fade so set that the page has not yet begun is set again, sooner, when the other's line now comes sooner:
+			// VT-IBB, first laid to reach VT-NHM late, was laid afresh to come back (§3) where it was heard, 124 s sooner,
+			// and the two were drawn overlapping until the fade set for the first line (13 Dec recording).
+			const unbegun = open && open[1] === null && open[0] > now - this.delayMs + FREEZE_MS
+			if (this.hosted && !tr.synthetic && last.ground && last.gs > ROLLING_MS && tr.line?.length && (unbegun || !(open && (open[1] === null || open[1] >= lineEnd))) && now - tr.heard > STALE_MS && !this.standNear([tr.line.at(-1)[1], tr.line.at(-1)[2]], STAND_CLEAR_OF_M)) {
 				const when = this.inTheWay(tr, now)
-				if (when !== undefined) this.skipped(tr, Math.max(now - this.delayMs + FREEZE_MS, lineEnd, when - FADE_AHEAD_MS), null, now, last.t)
+				const S = when === undefined ? undefined : Math.max(now - this.delayMs + FREEZE_MS, lineEnd, when - FADE_AHEAD_MS)
+				if (S !== undefined && !unbegun) this.skipped(tr, S, null, now, last.t)
+				else if (S !== undefined && S < open[0]) open[0] = S
 			}
 			let drop = false
 			if (tr.synthetic) {
