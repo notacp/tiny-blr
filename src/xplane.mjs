@@ -4,6 +4,7 @@
 // docs/DATA.md §3.1. The taxi graph stays OpenStreetMap's; only the stands' own links into it are touched.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { inside } from '../public/shared/laws.js'
 import { DATA } from './config.mjs'
 import { dist, bearing, unit, angDiff } from '../public/shared/geo.js'
 
@@ -25,6 +26,39 @@ function toSegment(p, a, b) {
 }
 /** Stand numbers as both sources write them: the eAIP's 02 is the map's 2. */
 const plain = (ref) => String(ref).replace(/^0+(?=\d)/, '')
+
+// An arrival recorded westbound on L1 stops at stand 26. The nearest-lane
+// rule links that stand only to L3, forcing a trip to the far end of the
+// apron and back. Infer a second stand approach on the same paved apron.
+// This is a modelled lead-in, not a surveyed taxiway between parallel lanes.
+function apronEntry(airport, xp, taxi) {
+	const stand = airport.stands.find((s) => s.ref === '26')
+	if (stand?.node === undefined || stand.kind !== 'gate') return
+	const { nodes, edges } = airport.graph
+	const heading = xp.stands.find((s) => s.ref === stand.ref)?.hdg ?? stand.hdg
+	const lane = xp.taxi.edges.filter((e) => e.name === 'L1' && e.kind !== 'runway')
+	if (!lane.length) return
+	let from
+	let best = 10
+	for (const i of taxi) {
+		const p = nodes[i]
+		const d = dist(p, stand.pos)
+		if (d > 145 || d < 100 || !lane.some((e) => toSegment(p, e.a, e.b) < 4)) continue
+		const angle = Math.abs(angDiff(bearing(p, stand.pos), heading))
+		if (angle < best) [from, best] = [i, angle]
+	}
+	if (from === undefined || edges.some(([a, b]) => a === from && b === stand.node)) return
+	// Reject the link if either map lacks continuous apron under the main gear.
+	const a = nodes[from], b = stand.pos
+	const dir = unit(bearing(a, b))
+	for (let i = 0; i <= 32; i++) for (const offset of [-5, 0, 5]) {
+		const p = [a[0] + (b[0] - a[0]) * i / 32 + offset * dir[1], a[1] + (b[1] - a[1]) * i / 32 - offset * dir[0]]
+		if (!airport.aprons?.some((s) => !s.disused && inside(p, s.poly))) return
+		if (!xp.pavements?.some((s) => s.name?.startsWith('Apron ') && inside(p, s.poly))) return
+		if (airport.buildings?.some((s) => inside(p, s.poly))) return
+	}
+	edges.push([from, stand.node, 2, -1])
+}
 
 /** The layout as kept in data/, or undefined where it has not been fetched. */
 export function readXplane(file = path.join(DATA, 'xplane-vobl.json')) {
@@ -122,6 +156,15 @@ export function applyXplane(airport, xp) {
 		done.taxiways.push(name)
 	})
 	done.unnamed = airport.stands.filter((s) => s.ref.startsWith('#')).map((s) => s.ref)
+	apronEntry(airport, xp, taxi)
+	// At the west end of 09L the centreline bends before the edge of the
+	// concrete does. Keep the actual A11 flare separate from apron parking
+	// and from the runway. Select it by the shared taxi node, not an export id.
+	const a11 = xp.taxi.edges.filter((e) => e.name === 'A11')
+	const junctions = a11.flatMap((e) => [e.a, e.b]).filter((p) =>
+		a11.filter((e) => dist(e.a, p) < 0.1 || dist(e.b, p) < 0.1).length > 1)
+	const surfaces = xp.pavements?.filter(({ name, poly }) => name?.startsWith('Taxiway ') && junctions.some((p) => inside(p, poly)))
+	if (surfaces?.length) airport.taxiPavements = surfaces.map(({ poly }) => ({ poly }))
 	// The service roads and where ground vehicles wait, for the page's turnaround vehicles.
 	airport.service = { roads: xp.roads, parking: xp.vehicleParking, destinations: xp.vehicleDestinations, driveOnLeft: xp.driveOnLeft }
 	airport.xplane = { source: xp.source, sceneryId: xp.sceneryId, author: xp.author }

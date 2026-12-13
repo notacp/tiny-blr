@@ -110,6 +110,7 @@ export function field(airport) {
 	const rw = airport.runways?.[0]?.width ?? 45
 	for (const s of airport.stopways ?? []) lines(pave, s.line, rw / 2 + slack)
 	for (const t of airport.taxiways ?? []) lines(pave, t.line, (t.width ?? 23) / 2 + slack)
+	for (const a of airport.taxiPavements ?? []) put(pave, boxOf(a.poly), { poly: a.poly })
 	for (const a of airport.aprons ?? []) put(pave, boxOf(a.poly, slack), { poly: a.poly })
 	for (const s of airport.stands ?? []) put(pave, boxOf([s.pos], LIMITS.standM), { a: s.pos, b: s.pos, half: LIMITS.standM })
 	for (const b of airport.buildings ?? []) put(build, boxOf(b.poly), { poly: b.poly, box: boxOf(b.poly), name: b.name ?? b.kind })

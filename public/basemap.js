@@ -107,13 +107,14 @@ export function prepare(airport) {
 	const withBox = (list, key) => list.forEach((f) => (f.box = box(f[key] ?? f)))
 	withBox(airport.cover, 'poly')
 	withBox(airport.aprons, 'poly')
+	withBox(airport.taxiPavements ?? [], 'poly')
 	withBox(airport.buildings, 'poly')
 	withBox(airport.taxiways, 'line')
 	withBox(airport.roads, 'line')
 	withBox(airport.parking ?? [], 'poly')
 	for (const b of airport.buildings) b.mid = [(b.box[0] + b.box[2]) / 2, (b.box[1] + b.box[3]) / 2]
 	const lead = new Map()
-	for (const [a, b, kind] of airport.graph.edges) if (kind === 2) lead.set(b, a)
+	for (const [a, b, kind] of airport.graph.edges) if (kind === 2 && !lead.has(b)) lead.set(b, a)
 	// A stand's link comes from `from`; where that is a lead-in point behind the stand (src/xplane.mjs), from `far`,
 	// the taxiway node, through it.
 	for (const s of airport.stands) if (s.node !== undefined) {
@@ -432,6 +433,8 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 	for (const lot of airport.parking ?? []) {
 		if (lot.use === 'ground-service' && hits(lot.box, seen)) drawYard(ctx, lot, ground('concrete', '#ada99e'), ground('asphalt', '#848382'), s)
 	}
+	// Extra paved width at turns, behind the shoulder and centreline paint.
+	fillAll(airport.taxiPavements ?? [], ground('asphalt', C.taxiway))
 	// Shoulders, then the taxiways; close up, an ink line outside the shoulders first.
 	for (const [extra, colour] of s >= INK_FROM ? [[9 + 2 * INK_M, INK], [9, C.shoulder], [0, C.taxiway]] : s > 0.2 ? [[9, C.shoulder], [0, C.taxiway]] : [[0, C.taxiway]]) {
 		ctx.strokeStyle = colour === INK ? INK : ground('asphalt', colour)

@@ -14,7 +14,7 @@ const AVOID_M = 4.5
 /**
  * For `service` ({ roads: [{ a: [x, y], b: [x, y] }], parking: [{ pos }], driveOnLeft }), returns
  * way(pos, c): the road (map metres, a list of points) that vehicle number `c` takes to an aircraft whose nose wheel
- * is at `pos`, ending at the road's nearest point to it (with `away`, the way it drives off again, from that point);
+ * is at `pos`, ending at the road access nearest to it (with `away`, the way it drives off again, from that point);
  * undefined where no road serves that place. `avoid`: places
  * ([x, y]) a vehicle cannot drive through, such as the posts the jet bridges stand on.
  */
@@ -57,11 +57,30 @@ export function serviceWays(service, avoid = []) {
 			// From the road nearest the aircraft outwards to every node (roads run both ways unless one-way; the few
 			// one-way ones are followed backwards here, which is close enough for a van).
 			const end = nearest(pos, NEAR_ROAD_M)
+			// A long frontage road can pass several stands between junctions. Turn off
+			// opposite the nose instead of cutting diagonally through the next stand.
+			let access
+			let best = end < 0 ? NEAR_ROAD_M : Math.hypot(pos[0] - nodes[end].p[0], pos[1] - nodes[end].p[1])
+			for (const { a, b, oneway } of service.roads) {
+				if (oneway) continue
+				const dx = b[0] - a[0], dy = b[1] - a[1]
+				const len = Math.hypot(dx, dy)
+				if (!len) continue
+				const along = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / len
+				const d = Math.abs((pos[0] - a[0]) * dy - (pos[1] - a[1]) * dx) / len
+				if (along < 25 || len - along < 25 || d >= best) continue
+				best = d
+				const p = [a[0] + along * dx / len, a[1] + along * dy / len]
+				access = { p, ends: [[index.get(a.join(',')), along], [index.get(b.join(',')), len - along]] }
+			}
 			const cost = nodes.map(() => Infinity)
 			const next = nodes.map(() => -1)
-			if (end >= 0) {
-				cost[end] = 0
-				const open = [end]
+			if (access || end >= 0) {
+				const open = []
+				for (const [i, d] of access?.ends ?? [[end, 0]]) {
+					cost[i] = d
+					open.push(i)
+				}
 				while (open.length) {
 					open.sort((a, b) => cost[b] - cost[a])
 					const u = open.pop()
@@ -73,13 +92,14 @@ export function serviceWays(service, avoid = []) {
 				}
 			}
 			// The waiting places it can be reached from, nearest by road first.
-			kept.set(key, { next, from: parks.filter((s) => Number.isFinite(cost[s.at])).sort((a, b) => cost[a.at] - cost[b.at]).slice(0, 6) })
+			kept.set(key, { next, entry: access?.p, from: parks.filter((s) => Number.isFinite(cost[s.at])).sort((a, b) => cost[a.at] - cost[b.at]).slice(0, 6) })
 		}
-		const { next, from } = kept.get(key)
+		const { next, from, entry } = kept.get(key)
 		if (!from.length) return undefined
 		const start = from[c % from.length]
 		const way = [start.pos]
 		for (let u = start.at; u !== -1; u = next[u]) way.push(nodes[u].p)
+		if (entry) way.push(entry)
 		// (Driven away, the same road the other way, on the other side of it.)
 		if (away) way.reverse()
 		// Each point moved to the vehicle's side of the road, by the direction it arrives from.
