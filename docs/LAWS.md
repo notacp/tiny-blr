@@ -426,3 +426,137 @@ and (296, 501) remains without a verified connection between the lanes.
 
 The browser checks use local replay servers. They do not measure capacity on Cloudflare. Existing
 baked tiles were used for the visual check and still need refreshing for the changed pavement and road.
+
+### 8.7 Follow-up fixes (13 Dec 2026, branch `claude/airfield-followup`)
+
+Same inputs as §8.6: the full checkout with `authored/vobl-stands.json`, the local X-Plane layout and aircraft
+identities, the shipped tile sets, Playwright Chromium, a frame every 0.5 s. The baseline is release `5e2429f`, run
+from a separate checkout so that no edit could reach it mid-run.
+
+**The 65-minute hosted recording** (`--pause 60`, hosted mode), release → branch:
+
+| measure | hosted |
+|---|---|
+| aircraft-seconds drawn | 76811 → 76811 |
+| aircraft drawn | 58 → 58 |
+| aircraft-seconds faded (§3) | 2128.3 → 1898.2 |
+| hidden by the page checks | 0.0 → 0.0 |
+| 1, off pavement | 0 → 0 |
+| 2, in a building | 0 → 0 |
+| 3, over the speed for its phase | 17.0 (6) → 3.5 (1) |
+| 4, phase and place disagreeing | 1.0 (2) → 1.0 (2) |
+| 5, one address drawn twice | 0 → 0 |
+| 5, runway pairs at speed | 9.5 (2) → 0 |
+| 6, rolling backwards | 18.0 (3) → 0 |
+| 6, pivots on the spot | 0.5 (1) → 0 |
+| 6, aircraft overlapping (pair-s) | 36.5 (4) → 1.5 (1) |
+| 7, vehicle contacts (pair-s) | 96.5 (13) → 12.5 (11) |
+| 7, vehicles in a building (vehicle-s) | 22435.5 (81) → 116.5 (16) |
+| 8, in the air beyond an airliner | 2.0 (1) → 2.0 (1) |
+| 9, breach where not heard | 18.0 (7) → 4.5 (2) |
+
+What changed, and why:
+
+- **VT-NOV's baggage train at 80A against VT-IBB at 77A** (86 of the 96.5 contact pair-seconds). Its depot, an
+  X-Plane parking spot between 77A and 78A, was joined to the service road at the nearest road node, which lay west
+  of it: the train crossed in front of VT-IBB's nose to that junction, turned back, and stood there against VT-IBB and
+  its ground power unit. Each waiting place now joins its road square off (`public/service.js`), and a stand on the
+  same stretch reaches it directly. Join legs within 12 m of a stand's nose wheel: 26 to 15. A turnaround vehicle on
+  its way in now also waits for a marshaller still standing ahead of a nose (VT-IZD's GPU, come from a nearer depot,
+  drove through the marshaller at 72A).
+- **Road vehicles in buildings** (22,435.5 vehicle-seconds; bus 738 alone 2,479.5). Three kinds of crossing:
+  - *Canopies* (`building=roof`, drawn as a slab 3.8 m up): vehicles under them were counted as inside. The building
+    check now takes the vehicle's height (`laws.js CANOPY_M`); every road vehicle is under 3.4 m.
+  - *Walls beside a road*: bus 738's lane passes a 1,200 m² building 3 m from the road's middle, and a bus's side sweeps
+    it. Where a kind would touch a wall its lane's middle stays clear of, the next smaller kind drives the lane (bus to
+    car; apron bus and fuel truck to an operations car). Moving the lane towards the road's middle was tried: the two
+    ways then touch, and the phase solver switched whole lanes off.
+  - *Roads mapped into or through a building* (the ISTL building on the primary road south of Terminal 1, the
+    DoubleTree, a service road ending inside building 39): the map does not say whether these are covered drives or map
+    errors; the vehicle is hidden there with its timing kept, as through the terminals. No lane is newly switched off;
+    two more carry traffic. Offline, over every lane at full traffic: 23,630 vehicle-seconds an hour in buildings to 0,
+    and 0.25 % less vehicle time drawn.
+  - What remains (116.5 s) is turnaround vehicles on X-Plane service roads that run inside the OpenStreetMap outlines of
+    Terminal 1 (stand 16, VT-NHR, along y ≈ 338 m) and Terminal 2: a map question.
+- **VT-IBB and VT-NHM overlapping** (32.5 s). VT-NHM stood where last heard on the lane by stands 89 and 90, its fade
+  set for when VT-IBB's first line would reach it; VT-IBB was then laid afresh to come back where it was heard, 124 s
+  sooner. A fade not yet begun is now set again when the other comes sooner, and `inTheWay` looks where the other
+  line ends, facing as its last point says (`line.js at()` gives no heading at the very end of a long jump).
+- **VT-TYC rolling backwards** (17 s). Its line ended at 6.6 m/s; joined again after it ended, the curve ran 43 m on
+  and came back. A join after a line's end now puts the rest the page drew into the line first.
+- **VT-IMR and VT-TYC on 09L** (law 5, 9.5 s). Repeated standing reports were merged into the first, so the model
+  forgot VT-TYC was still at the holding point 64 s before it was heard entering; it was drawn creeping off early and
+  lined up for 78 s while VT-IMR landed over it. A fix now keeps `until`; a standing aircraft is held where it was heard
+  standing until then, and lines up no sooner than it must to go when the truth goes. Lining up, it now tries the
+  next runway entrances within 150 m when the nearest cannot be driven into, instead of fading out: in the release
+  VT-IBN and VT-BWI were faded out for 145 s and 143 s so, and holding VT-BWQ until it was last heard did the same to
+  it (142 s) until this was added.
+- **VT-IMR at 62 km/h** (11.5 s). Its line was at 53 km/h; the page plays a held aircraft's line up to 35 % faster
+  to catch up. The catch-up now stays under the phase's law 3 limit, with 3 % to spare.
+- **VT-NHR facing north on 09L** (pivot, 0.5 s): a page opened before its line began had no heading to go by. The
+  mover now looks along the line for the way it first goes.
+- **One-frame jumps to a stand** (VT-IIZ 1.8 km, VT-NOV, VT-BXL, VT-IBB): an aircraft no longer followed is left
+  parked on its planned stand; the page drew it there at once. It now fades in there (`public/app.js`).
+
+Faded time, by aircraft (release → branch): VT-IBN 145.2 → 0, VT-BWI 186.8 → 43.8, VT-NHM 13.4 → 50.2 (the earlier
+fade above), VT-TYC 225.0 → 240.9, and 0.8 s each for the five parked fade-ins.
+
+**All four fixtures, six modes** (summed over recordings, release → branch):
+
+| measure | npm start | npm start, ground every 30 s | npm start, ground every 90 s | hosted | hosted, ground every 30 s | hosted, ground every 90 s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 15766 → 15766 | 16170 → 16170 | 16142 → 16142 | 21580 → 21580 | 20195 → 20195 | 18907 → 18907 |
+| aircraft drawn | 48 → 48 | 48 → 48 | 48 → 48 | 46 → 46 | 46 → 46 | 46 → 46 |
+| aircraft-seconds faded (§3) | 38.1 → 38.0 | 27.9 → 25.4 | 18.5 → 20.8 | 897.5 → 852.6 | 886.1 → 828.2 | 704.8 → 643.9 |
+| hidden by the page checks | 0.5 → 2.0 | 1.0 → 2.5 | 1.0 → 1.0 | 0.0 → 0.0 | 0.0 → 0.0 | 0.0 → 0.0 |
+| 1, off pavement | 1.0 (2) → 2.5 (3) | 1.0 (1) → 2.5 (2) | 1.0 (1) → 1.0 (1) | 0 → 0 | 0 → 0 | 0 → 0 |
+| 2, in a building | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 3, over the speed for its phase | 3.5 (4) → 2.0 (2) | 1.5 (2) → 0.5 (1) | 2.0 (3) → 0.5 (1) | 4.5 (2) → 4.0 (1) | 0.5 (1) → 0 | 1.0 (2) → 0.5 (1) |
+| 4, phase and place disagreeing | 1.0 (1) → 2.0 (2) | 0.5 (1) → 2.0 (2) | 0.5 (1) → 0.5 (1) | 0.5 (1) → 0.5 (1) | 0 → 0 | 0.5 (1) → 0.5 (1) |
+| 5, one address drawn twice | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 5, runway pairs at speed | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 6, rolling backwards | 0 → 0 | 0 → 0.5 (1) | 0 → 0 | 0 → 0 | 0.5 (1) → 0 | 0.5 (1) → 0 |
+| 6, pivots on the spot | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 6, aircraft overlapping (pair-s) | 0 → 0 | 17.5 (1) → 17.5 (1) | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 7, vehicle contacts (pair-s) | 14.5 (9) → 11.5 (10) | 7.0 (5) → 15.0 (8) | 30.5 (16) → 28.5 (19) | 7.5 (6) → 3.5 (4) | 5.0 (5) → 6.5 (6) | 5.0 (5) → 5.5 (5) |
+| 7, vehicles in a building (vehicle-s) | 9574.5 (226) → 50.0 (10) | 9543.5 (222) → 19.5 (6) | 9576.5 (227) → 55.0 (11) | 16721.5 (217) → 14.0 (3) | 16748.0 (219) → 41.0 (5) | 16732.0 (219) → 23.5 (5) |
+| 8, in the air beyond an airliner | 43.0 (3) → 43.0 (3) | 43.0 (3) → 43.0 (3) | 43.0 (3) → 43.0 (3) | 0 → 0 | 0 → 0 | 0 → 0 |
+| 9, breach where not heard | 47.5 (8) → 47.5 (6) | 45.0 (5) → 45.5 (5) | 45.5 (6) → 44.0 (4) | 5.0 (3) → 4.5 (2) | 0.5 (1) → 0 | 1.5 (3) → 1.0 (2) |
+
+Worse than the release, all small: in `npm start` modes (local only), off pavement 1.0 → 2.5 s and phase and place
+1.0 → 2.0 s (VT-IFZ, VT-YBD at 09L's west end on take-off), one 0.5 s rolling-backwards jump (VT-YAI, ground every 30 s)
+and vehicle contacts 7.0 → 15.0 pair-s (ground every 30 s); in hosted ground-every-30 s and 90 s, vehicle contacts
+5.0 → 6.5 and 5.0 → 5.5 pair-s. The longest new contact is VT-IZD's bus and baggage train (6 s), crews of one
+aircraft queued differently since depots changed and vehicles wait for marshallers. Not chased further.
+
+`npm test` passes (all 18 scripts). On the standard positions replay the vehicle test measured 10.25 s of vehicle
+contact (limit 16; release 10.25) and 1.75 s of bridge contact (limit 2.5; release 1.75). `node test/turnaround.mjs`
+passes: pushed, nothing blocked, no late dispatch, 17 vehicles seen. `XPLANE=1 node tools/replay.mjs --hosted
+--page-every 15000 --kept 30000`: frames backwards 64 → 61, seconds over 25 kt 91 → 86, seconds faded 384 → 339,
+pivots 0 → 0. Regressions are pinned in `test/laws-cases.mjs` cases 4 to 7, `test/sim.mjs`, `test/airfield.mjs` and
+`test/terminal-roads.mjs`; each fails on the released code.
+
+**Left:**
+- From review (Fable 5.2, read-only): the hold until last heard standing covers the connector join and goFrom
+  but not the "truth comes by" branch; just-in-time line-up applies only to a standing aircraft; the parked fade-in
+  treats a symptom (the cause is `prune` settling an arrival on its planned stand wherever its line ended); the
+  entrance search walks runway nodes, not entrances. Its structural advice: one timeline of dwells and passes from the
+  reports, honoured by every join; `splice` split into route, time, check-against-laws; one occupancy table for
+  runways, holding points and stand lanes.
+- Law 7, turnaround vehicles inside the terminal outlines (116.5 s, above) and meeting airside tractors on the same
+  service roads (about 8 pair-seconds).
+- Laws 3 and 4 at a rapid exit off 09L near (264, −924) (VT-IOH 3.5 s at 75 km/h, VT-IOH and VT-IRO 0.5 s "landing" just off
+  the runway): an aircraft leaving by a rapid exit is faster than law 3's 60 km/h taxi limit. Whether the limit or the
+  phase should change there is the owner's call.
+- Law 8, VT-YAB turning 40 °/s at 6 km (2 s); law 6, VT-BXB and VT-IMR touching for 1.5 s near (1901, −7).
+- The gap between (397, 452) and (296, 501): three parallel apron taxilanes joined only at their west end, 988 m
+  round against 110 m across. No connector is mapped, so none was added; the aircraft fades (§3).
+- `npm start` mode only, not what visitors see: on the sparse fixture VT-IFZ, parked by guess at 80A, jumps 1 km to
+  where it is first heard, and its take-off is laid late and caught up within two seconds.
+
+**Ground pictures.** Baked today, 50 level-0 tiles differ from the shipped set. Two, `15_-7` and `16_-7`, are the A11
+flare (`taxiPavements`, `a0fb4b0`); the stand 87 service bend lies under the apron paint and changes no pixel; the
+other 48 are public car parks whose parked cars are drawn by newer car models than the shipped bake's, a change of look
+the owner should decide on (the styled set takes its cars from the paintings, which only the image model can redo).
+The A11 tiles and their parents were rebuilt in both sets, outside the repository; every other tile is byte-identical
+and `tools/bake/seamcheck.py` exits 0 with the shipped figures.
