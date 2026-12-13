@@ -330,3 +330,56 @@ drawn (58).
 - Law 6: VT-BWW and VT-IIH overlapping 17.5 s (igo384l, `npm start` ground every 30 s), as before; VT-ICT one
   0.5 s frame; VT-TYC rolling back at 8 km/h (17 s, the real recording).
 - `test/laws.mjs` therefore still fails, and is not in `npm test`.
+
+### 8.5 Each recording (main → branch)
+
+**positions**
+
+| law | npm | npm, g30s | npm, g90s | hosted | hosted, g30s | hosted, g90s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 13484 → 13484 | 13888 → 13888 | 13860 → 13860 | 18257 → 18440 | 16927 → 17109 | 16088 → 16456 |
+| aircraft drawn | 36 → 36 | 36 → 36 | 36 → 36 | 34 → 34 | 34 → 34 | 34 → 34 |
+| aircraft-seconds faded (§3) | 0 → 32.1 | 0 → 26 | 0 → 16.4 | 0 → 819 | 0 → 838 | 0 → 735 |
+| aircraft-seconds hidden by page checks | 0 → 0.5 | 0 → 1 | 0 → 71.8 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 1, off pavement | 2 → 1 | 2 → 1 | 0 → 73 | 0 → 0 | 0 → 0 | 205 → 0 |
+| 3, over the speed for its phase | 27 → 3 | 23 → 1 | 0.5 → 1.5 | 41 → 4.5 | 22.5 → 0.5 | 6 → 1 |
+| 4, phase and place disagreeing | 6 → 1 | 5 → 0.5 | 3.5 → 0.5 | 0.5 → 0.5 | 17 → 0 | 1 → 0.5 |
+| 6, rolling backwards | 0 → 0 | 1.5 → 0 | 0 → 0 | 0 → 0 | 4 → 0.5 | 0 → 0.5 |
+| 6, aircraft overlapping | 0 → 0 | 0 → 0 | 0 → 0 | 7.5 → 0 | 7 → 0 | 6 → 0 |
+| 7, vehicle under or through an aircraft or vehicle | 13.5 → 24 | 135 → 140 | 16 → 379 | 4.5 → 4.5 | 4.5 → 6.5 | 8 → 7 |
+| 7, vehicle in a building | 16821 → 16824 | 16792 → 16795 | 16821 → 16803 | 32735 → 32717 | 32735 → 32734 | 32735 → 32716 |
+| 8, in the air beyond an airliner | 50 → 43 | 50 → 43 | 50 → 43 | 0 → 0 | 0 → 0 | 3.5 → 0 |
+| 9, a breach where it was not heard | 78.5 → 47 | 73.5 → 44.5 | 51 → 117 | 32.5 → 5 | 37.5 → 0.5 | 216 → 1.5 |
+
+**igo384l**
+
+| law | npm | npm, g30s | npm, g90s | hosted | hosted, g30s | hosted, g90s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 1704 → 1704 | 1704 → 1704 | 1704 → 1704 | 2635 → 2635 | 2580 → 2580 | 1919 → 1919 |
+| aircraft drawn | 10 → 10 | 10 → 10 | 10 → 10 | 10 → 10 | 10 → 10 | 10 → 10 |
+| aircraft-seconds faded (§3) | 0 → 4 | 0 → 1.9 | 0 → 0 | 0 → 195 | 0 → 164 | 0 → 85.5 |
+| 4, phase and place disagreeing | 3 → 0 | 3 → 0 | 3 → 0 | 0.5 → 0 | 0 → 0 | 90 → 0 |
+| 6, aircraft overlapping | 0 → 0 | 17.5 → 17.5 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 7, vehicle under or through an aircraft or vehicle | 0 → 0 | 1 → 1 | 1 → 1 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 7, vehicle in a building | 3815 → 3815 | 3802 → 3802 | 3802 → 3802 | 6825 → 6825 | 6825 → 6825 | 6825 → 6825 |
+| 9, a breach where it was not heard | 0.5 → 0 | 0.5 → 0 | 0.5 → 0 | 0.5 → 0 | 0 → 0 | 86.5 → 0 |
+
+**vtifr**
+
+| law | npm | npm, g30s | npm, g90s | hosted | hosted, g30s | hosted, g90s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 125 → 125 | 125 → 125 | 125 → 125 | 60 → 60 | 60 → 60 | 60 → 60 |
+| aircraft drawn | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 |
+| 7, vehicle in a building | 5362 → 5362 | 5362 → 5362 | 5362 → 5362 | 8355 → 8355 | 8355 → 8355 | 8355 → 8355 |
+
+**vtyav**
+
+| law | npm | npm, g30s | npm, g90s | hosted | hosted, g30s | hosted, g90s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 454 → 454 | 454 → 454 | 454 → 454 | 446 → 446 | 446 → 446 | 473 → 473 |
+| aircraft drawn | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 |
+| 3, over the speed for its phase | 1 → 0.5 | 1 → 0.5 | 0 → 0.5 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 6, rolling backwards | 2 → 0 | 2 → 0 | 1.5 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 7, vehicle under or through an aircraft or vehicle | 2 → 2 | 2 → 2 | 3 → 10.5 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 7, vehicle in a building | 7914 → 7911 | 7914 → 7911 | 7984 → 8048 | 10914 → 10914 | 10914 → 10914 | 10914 → 10914 |
+| 9, a breach where it was not heard | 1 → 0.5 | 1 → 0.5 | 0 → 0.5 | 0 → 0 | 0 → 0 | 0 → 0 |
