@@ -47,13 +47,14 @@ export function createApi({ airport, now = Date.now, answerMs = ANSWER_MS } = {}
 	const counts = { limited: 0, unlimited: 0, limiterErrors: 0, askedObject: 0, timeouts: 0 }
 	let warned = false
 
-	/** Asks the object, giving up after ANSWER_MS. */
+	/** Asks the object, giving up after ANSWER_MS: the ask itself is cancelled then, so that it does not run on. */
 	const ask = async (env, route) => {
 		counts.askedObject++
+		const abort = new AbortController()
 		let timer
-		const late = new Promise((_, reject) => (timer = setTimeout(() => (counts.timeouts++, reject(new Error('timeout'))), answerMs)))
+		const late = new Promise((_, reject) => (timer = setTimeout(() => (counts.timeouts++, abort.abort(), reject(new Error('timeout'))), answerMs)))
 		try {
-			const r = await Promise.race([env.FIELD.get(env.FIELD.idFromName('VOBL')).fetch(`https://field/${route}`), late])
+			const r = await Promise.race([env.FIELD.get(env.FIELD.idFromName('VOBL')).fetch(`https://field/${route}`, { signal: abort.signal }), late])
 			return { status: r.status, body: await Promise.race([r.text(), late]), until: Number(r.headers.get('X-Until')) || 0 }
 		} finally {
 			clearTimeout(timer)

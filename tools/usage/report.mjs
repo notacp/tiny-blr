@@ -7,6 +7,8 @@
 //        node tools/usage/report.mjs --fixture f.json   the report from a saved answer instead of asking
 //        node tools/usage/report.mjs --alert            also warns, once per step and UTC day (state in local/)
 //        --now ISO-time                                 as if it were then (with --fixture)
+//        --site URL                                     with --alert, also check the site's /api/health (one request
+//                                                       a run; default https://tiny-blr.notacp.workers.dev; none: off)
 // CF_API_TOKEN: an API token with only Account > Account Analytics > Read, for this account. Keep it in your own
 // environment (e.g. local/usage.env, never committed), never on the page or in the Worker.
 // USAGE_WEBHOOK (optional, off unless set): a URL each warning is POSTed to as JSON { text }; without it, warnings
@@ -14,7 +16,8 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { assess, format, alertsDue } from './usage.mjs'
+import { assess, format, alertsDue, SITE_DOWN } from './usage.mjs'
+import { checkHealth } from '../deploy/checks.mjs'
 
 const HOUR = 3_600_000
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -82,6 +85,19 @@ async function main() {
 	}
 	const s = summarise(answer, now, process.env.TINY_SCRIPT ?? 'tiny-blr')
 	const assessed = ['workerRequests', 'objectRequests'].map((k) => assess(k, s[k], now))
+	// The site itself, with --alert: is the API there, the limit on and adsb.lol's key in use? (Not with --fixture.)
+	const site = opt('site') ?? 'https://tiny-blr.notacp.workers.dev'
+	let siteFailed
+	if (args.includes('--alert') && !opt('fixture') && site !== 'none') {
+		let h
+		try {
+			const r = await fetch(`${site}/api/health`, { signal: AbortSignal.timeout(20_000), headers: { 'User-Agent': 'tiny-blr-usage' } })
+			h = r.ok ? await r.json() : undefined
+		} catch {}
+		// (Feeds that have not been asked since the model woke are not a fault here: only the site's own parts.)
+		siteFailed = checkHealth(h).filter((c) => !c.ok && !/answering/.test(c.what)).map((c) => c.what)
+		console.log(siteFailed.length ? `Site: FAILING: ${siteFailed.join('; ')}` : 'Site: /api/health ok (limit on, adsb.lol key in use)')
+	}
 	console.log(format(assessed, { now, site: s.site }))
 	if (s.errors?.length) console.log(`Cloudflare said: ${s.errors.join('; ')}`)
 	if (s.errors?.length || assessed.some((a) => a.unknown)) process.exitCode = 1
@@ -90,10 +106,11 @@ async function main() {
 	try {
 		state = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
 	} catch {}
-	const { due, next } = alertsDue(state, assessed, now)
+	const { due, next } = alertsDue(state, assessed, now, siteFailed)
 	const delivered = []
 	for (const d of due) {
-		const text = d.key === 'unread' ? `Tiny BLR: ${d.tier.act}` : `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used (${d.tier.level}). ${d.tier.act}`
+		const old = d.a?.stale ? ` (figures ${Math.round((now - d.a.newest) / 3_600_000)} h old: at least this much)` : ''
+		const text = d.key === 'unread' || d.key === 'site' ? `Tiny BLR: ${d.tier.act}${d.why ? ` (${d.why})` : ''}` : `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used${old} (${d.tier.level}). ${d.tier.act}`
 		if (!process.env.USAGE_WEBHOOK) {
 			console.log(`WARNING: ${text}`)
 			delivered.push(d.key)

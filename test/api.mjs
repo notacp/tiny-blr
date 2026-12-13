@@ -18,9 +18,10 @@ function object() {
 	o.FIELD = {
 		idFromName: (n) => n,
 		get: () => ({
-			fetch: async (url) => {
+			fetch: async (url, init) => {
 				const route = new URL(url).pathname
 				o.asked.push(route)
+				o.signals = [...(o.signals ?? []), init?.signal]
 				if (o.mode === 'hang') return new Promise(() => {})
 				if (o.mode === 'throw') throw new Error('object gone /secret/path')
 				if (o.mode === '500') return new Response('stack at /secret/path', { status: 500 })
@@ -135,6 +136,8 @@ for (const mode of ['hang', 'throw', '500']) {
 	o.mode = 'ok'
 	const again = await ask(api, env, '/api/live')
 	assert.equal(again.status, 200, `${mode}: the next asker gets a fresh answer`)
+	if (mode === 'hang') assert.equal(o.signals[0]?.aborted, true, 'the timed-out ask is cancelled, not left running')
+	assert.equal(o.signals[1]?.aborted, false, 'an ask that was answered is not cancelled')
 	assert.equal(o.asked.length, 2)
 }
 

@@ -231,6 +231,34 @@ Where these numbers come from:
   They are in `local/launch/` (not committed), with each run's JSON and the test logs; §9 has the commands to take
   them again.
 
+**The ground pictures on a slow phone (investigated 13 Dec, not changed).** On the wire, from Cloudflare (which
+compresses JSON):
+
+| File | Size sent | What it is for |
+|---|---|---|
+| `ground/sentinel.png` | 3.67 MB | The Sentinel-2 colours under the painted map: seen beyond the baked tiles' edge (the left strip and bottom band of the opening view on a desktop) and everywhere in the turned view (Turn) |
+| `ground/plots.json` | 1.41 MB (4.8 raw) | The farm plots on the painted map, close in, and 25,526 village houses in 3D |
+| `ground/trees.json` | 0.16 MB (0.57 raw) | Mapped trees in 3D |
+
+They are fetched one after another, after the map and before the 3D layer is built. At 1.6 Mbit/s, about 26 s.
+Without them, the ground beyond the tiles is flat map colour and the turned view has no houses
+(`local/launch/ground-*.png`). The page also loads `plots.json` and `trees.json` only if `sentinel.png` decodes, so a
+failed picture loses the houses too.
+
+Options, none taken yet:
+
+| Option | Saving on a slow phone | Effect on the picture | Touches |
+|---|---|---|---|
+| A. Ask for all three at once, alongside the map | about 1 s (round trips) | none | `app.js` start only |
+| B. `sentinel.png` as lossless WebP | 2.0 MB, about 10 s (3.50 to 1.49 MB, same pixels, checked with `cwebp -lossless`) | none (every pixel the same) | the ground pipeline (`tools/ground/sentinel.py`) and `app.js`; scenery |
+| C. Paint the opening view first, `sentinel.png` filled in when it comes | the rest of it, about 7 s after B | flat colour beyond the tiles' edge for those seconds; the turned view plainer until then | `app.js`, `basemap.js` repaint |
+| D. Build houses and trees after the first view | 1.6 MB, about 8 s | they appear a few seconds late | `models.js`, `props.js`; scenery |
+| Lossy WebP or a smaller picture | up to 3 MB | softer ground (quality 92 was 2.27 MB, larger than lossless) | scenery |
+
+Recommendation: A and B together, which lose nothing, and save about 11 s on a slow phone. Also load `plots.json` and
+`trees.json` whether or not the picture decodes. B and D are in the scenery work Codex is doing, so agree them there
+first. C and D trade some seconds of a plainer picture for speed; only if slow phones turn out to matter.
+
 **What was not changed, and why.** Nothing is invented to fill the wait: no aircraft, no movement, no replay
 presented as live. The playback delay, the separation rules and the lines already drawn are all unchanged. The motion
 replays are byte for byte the same before and after (`node tools/replay.mjs`, default and
@@ -357,7 +385,9 @@ Tiny BLR's own Worker requests are shown apart from the account's total. Figures
   billing count.
 - **Projected:** made only after 02:00 UTC and 2,000 requests. Before that, too few early figures would give
   alarming forecasts.
-- **Unknown:** missing figures, and figures more than 3 hours old. Never read as zero.
+- **Unknown:** missing figures. Never read as zero; one "cannot be read" warning a day.
+- **Stale:** the newest figures more than 3 hours old (a quiet site, or analytics late). Marked as stale, and still
+  warned on: within a UTC day the count only grows, so a stale figure is a floor (changed 13 Dec, after review).
 
 The tool is separate from `/api/health`. `/api/health` counts start again whenever the object restarts, and miss
 every request the Worker answered from its own memory, which is most of them.
@@ -369,6 +399,10 @@ every request the Worker answered from its own memory, which is most of them.
 - If the figures cannot be read at all (a token expired, revoked or rotated, a wrong account), one warning says so,
   once a day, and the run exits 1, so a broken watch is not mistaken for a quiet one.
 - `--fixture` never marks warnings as sent.
+- **The site itself** (since 13 Dec, with `--alert`): one `GET /api/health` a run. If it does not answer, the request
+  limit is not on, or adsb.lol's key is not in use, one "site failing its health check" warning a day, saying what
+  failed. Off with `--site none`. It adds about 48 Worker requests a day. It would have caught the outage of 13 Dec
+  (§8.2) within 30 minutes.
 - The state lives in `local/usage-alerts.json` (never committed). Delete it and the day's warnings may come again;
   nothing worse.
 - Tested just below, at and above each step, with no figures, stale figures, a new UTC day, a failed delivery and a
@@ -384,7 +418,9 @@ every request the Worker answered from its own memory, which is most of them.
 2. **Check the query.** Done: the first real run was accepted (`datetimeHour` and `date_geq`). Its figures were
    140 Worker and 471 Durable Object requests on 12 Dec at 20:00 IST.
 3. **A schedule: a macOS LaunchAgent**, `~/Library/LaunchAgents/com.tinyblr.usage.plist` (not in the repository).
-   - It runs every 30 minutes (`StartInterval` 1800) and once at login (`RunAtLoad`).
+   - It runs at :00 and :30 each hour (`StartCalendarInterval`) and once at login (`RunAtLoad`). It first used
+     `StartInterval` 1800, which counts only time awake and does not catch up after sleep: it ran 3 times in the 18
+     hours from 12 Dec 20:00 IST, the Mac asleep for most of them. Changed on 13 Dec.
    - Each run is `cd ~/Projects/tiny-blr`, then `set -a; . local/usage.env`, then
      `node tools/usage/report.mjs --alert`.
    - Node is named by its full path, `~/.local/share/fnm/node-versions/v25.9.0/installation/bin/node`, since a
@@ -392,8 +428,8 @@ every request the Worker answered from its own memory, which is most of them.
      change the path in the plist.
    - Output and errors are appended to `local/usage.log`: about 1 KB a run, about 60 KB a day. Each run starts with a
      `--- YYYY-MM-DD HH:MM UTC` line.
-   - It runs only while the Mac is awake. Unlike cron, a run missed while the Mac sleeps happens once on waking. With
-     de-duplication, a late warning is sent once.
+   - It runs only while the Mac is awake. A run missed while the Mac sleeps happens once on waking (launchd's rule
+     for calendar times). With de-duplication, a late warning is sent once.
    - For warnings while the Mac sleeps, the same command needs an always-on machine, or a scheduled GitHub Action
      with the token as a repository secret. That is a decision for the owner.
    - Commands:
@@ -436,22 +472,31 @@ Tiny BLR.
 
 The ceiling is about **1,900 ten-minute visits a day** (80,000 ÷ 42), or 2,380 with no reserve.
 
-Durable Object requests do not grow with visits:
-- **Alarms:** about 10,100 a day if watched round the clock (HOSTING.md §6.6, `wrangler dev`).
-- **Fetches:** at most one per Worker instance per kept answer (13 to 30 s). In the simulation, 40 to 60 per 10
-  minutes for 100 viewers in one instance.
-- **Watched all day from 4 or 5 Cloudflare locations:** about 10,000 + 5 × 4,000 ≈ 30,000 a day, well inside
-  100,000. This is an estimate; the report measures it.
+**The Durable Object grows with hours watched, not with visitors.** Measured on Cloudflare (GraphQL, 12 Dec, four
+watched spells of 12 to 15 minutes, one viewer each; 13 Dec 08:00 UTC hour the same):
 
-**The next limit to watch: rows written.** Every `setAlarm` is a row written, and so is each key of each save. Watched
-round the clock, the object makes about:
-- 10,100 alarms;
-- a save every 15 s, of 5 keys: 5,760 saves, about 29,000 rows;
-- up to 1,000 writes of adsb.lol's count.
+| Per watched minute (measured) | Over a day watched round the clock (projected) | Free daily allowance | Share |
+|---|---|---|---|
+| about 14 object requests (alarms and fetches) | about 20,000 | 100,000 | 20% |
+| 16 to 20 rows written | 23,000 to 29,000 | 100,000 | 23 to 29% |
+| 35 to 42 s active, at 128 MB | 6,000 to 7,500 GB-s | 13,000 GB-s | 46 to 58% |
 
-That is roughly 40,000 of the free 100,000 rows written a day, whatever the number of visitors. It is an estimate from
-the code, not a measurement. The report does not query it yet. The dashboard's Durable Objects page shows it; look
-once after a full day.
+So the free plan's tightest daily limit, if the site is watched round the clock, is the object's duration, at about
+half. More viewers add only the Worker's fetches of the shared answer: at most one per Worker instance every 13 to
+30 s, about 40 to 60 per 10 minutes even for 100 viewers in one instance (§5). These are one viewer's spells scaled
+up; several Cloudflare locations at once would add some fetches, not alarms. The estimate before measuring (rows
+about 40,000, from the code) was too high.
+
+**Measured since the deploy of 12 Dec (14:27 UTC) to 13 Dec 09:00 UTC:** 29 Worker requests, 171 object requests,
+0 errors. That is the owner's and these checks' own use: no outside visitors yet, so nothing here is a measurement of
+visitors. Run the report (§6.2) for the current figures.
+
+**Concurrent visitors.** There is no per-minute cap on the Free plan besides the limit per address (§2), so how many
+can watch at once is set by the day's 100,000 Worker requests (estimates, from the page's 4 requests a minute):
+- **all day:** 80,000 ÷ (4 × 1,440) ≈ 14 viewers at once, round the clock (17 with no reserve);
+- **for one evening hour:** about 330 at once would use 80,000 in that hour;
+- **a 5-minute burst of 100:** about 4% of the day;
+- **behind one address:** about 30 pages at once before the limit turns the next away.
 
 **A burst against a day.** 100 people arriving in 5 minutes make about 4,200 Worker requests over the next 15
 minutes, about 400 a minute at the peak. That is 4% of the day, with no per-minute limit to meet. What uses up the day
@@ -490,10 +535,14 @@ Paid also lifts the 10 ms CPU limit per request. No subscription was changed.
 | A blank airport and no message | The page itself failed | The browser console; `npm test` and `node tools/launch/startup.mjs` locally on the deployed revision. |
 | `/api/health` `worker.limited` climbing while totals look normal | Ordinary visitors are being turned away | Raise `limit` in `wrangler.toml` and redeploy. |
 | `/api/health` `worker.limiter` is `missing` | Deployed without the binding | Check `[[ratelimits]]` in `wrangler.toml` and redeploy. |
+| "Site failing its health check" warning, or `/api/live` answers 404 while the page loads | A version without the Durable Object or the keys is deployed (as on 13 Dec, §8.2) | `node tools/deploy/verify.mjs`; roll back (§8.4); find which tool deployed it. |
+| `verify.mjs`: "adsb.lol key in use (500 …)" | The keys are missing from the deployed version | Put them back (§8.3), or roll back. |
 
 ## 8. Review, deploy, roll back
 
-**Files to review:**
+### 8.0 Files to review
+
+**First branch, `launch-prep` (merged 12 Dec, PR #1):**
 - `worker/api.mjs` (new): the limit, shared answers, timeouts, 429 and 503.
 - `worker/index.mjs`: uses it; the map made into text once.
 - `worker/wrangler.toml`: `[[ratelimits]]`.
@@ -517,26 +566,79 @@ Paid also lifts the 10 ms CPU limit per request. No subscription was changed.
 `worker/field.mjs` is also being changed in another session, for recording. Nothing here depends on that work, and
 nothing here enables recording.
 
-**Deploy (needs the owner's yes):**
-1. `git diff 1c30380 -- worker public` and read it.
-2. `npm test`, which must print `ok` for every file, including `api: ok`, `net: ok` and `usage: ok`.
-3. Build: `node tools/deploy/map.mjs && node tools/deploy/assets.mjs`.
-4. Check the build: `cd worker && npx wrangler deploy --dry-run --outdir /tmp/tiny-dry`. It must list
-   `env.PER_ADDRESS (120 requests/60s)`.
-5. Deploy: `cd worker && npx wrangler deploy`. No migration is added, so the object and its stored data stay as they
-   are.
-6. Check:
-   - `curl -s https://tiny-blr.n0tacp.workers.dev/api/health` shows `"worker":{"limiter":"on",…}`;
-   - the page loads;
-   - aircraft move within about two minutes;
-   - the browser's network panel shows no `/favicon.ico` request from the page.
+**Second branch, `deploy-checks` (13 Dec, for review):**
+- `worker/wrangler.toml`: `[secrets] required` (§8.2).
+- `tools/deploy/deploy.mjs`, `verify.mjs`, `checks.mjs` (new): the guarded deploy and the checks (§8.1, §8.3).
+- `test/deploy.mjs` (new, in `npm test`): the checks on made-up answers.
+- `worker/api.mjs`: a timed-out ask of the object is now cancelled (`AbortController`), not left running.
+- `tools/usage/`: stale but high figures still warn; the site's health check (§6.2).
+- `docs/LAUNCH.md`: this file. The old `n0tacp` address is replaced; the site is at
+  `https://tiny-blr.notacp.workers.dev`.
 
-   **Not checked yet:** the documentation does not say whether the Rate Limiting binding works on the Free plan. If
-   the deploy refuses it, remove `[[ratelimits]]`. The Worker then runs unlimited and says `"limiter":"missing"`.
-7. Watch `wrangler tail` for a few minutes.
+### 8.1 Deploy (needs the owner's yes)
 
-**Roll back (keeps the object's data):** `cd worker && npx wrangler rollback` to the version before, `b398f0b2…`
-(1c30380). Or check out `1c30380`, rebuild, and deploy. Both change only code:
+Always through `tools/deploy/deploy.mjs`, from a checkout of `main` with nothing uncommitted under `worker/`,
+`public/`, `src/` or `authored/` (it refuses otherwise):
+1. `npm test`, which must print `ok` for every file.
+2. `node tools/deploy/deploy.mjs`: builds the map and the static files, then a dry run. It must list
+   `env.PER_ADDRESS (120 requests/60s)`, `env.ADSB_LOL_KEY ("(hidden)")` and `env.FLYITALYADSB_KEY ("(hidden)")`.
+3. `node tools/deploy/deploy.mjs --yes`: the same, deployed, then the checks of §8.3. No migration is added, so the
+   object and its stored data stay as they are.
+
+The keys come from the environment or from `.env` at the root. They are written only to a private temporary file for
+Wrangler (`--secrets-file`), deleted at once, and never printed.
+
+### 8.2 Why the keys went missing on 12 Dec, and the outage of 13 Dec
+
+**What happened.**
+1. At 14:17 UTC on 12 Dec, ten minutes before the deploy, a version `1a10a29f` was uploaded to the same Worker name
+   (`tiny-blr`) by another tool: compatibility date `2026-12-08` (ours is `2026-11-01`), with a preview, no bindings
+   and no secrets. It was not deployed.
+2. A new version takes its secrets from the Worker's **latest** version, not from the one serving visitors. So the
+   deploy at 14:27 (`a512d2ff`) went live without `ADSB_LOL_KEY` and `FLYITALYADSB_KEY`: adsb.lol fell to the
+   keyless 500 a day and FlyItalyADSB went off. They were put back by hand (`e37144a2`, `f6a5541b`).
+3. At 08:44 UTC on 13 Dec, a version `e2eb7719` with the same signature (`2026-12-08`, preview, no bindings, no
+   secrets) was **deployed** to 100%. `/api/live` and `/api/health` answered 404: the page loaded with no aircraft.
+   A Codex session had started about 15 minutes before. Rolled back to `f6a5541b` at 08:52 with the owner's yes;
+   all checks passed after.
+
+**The fix, so that it cannot happen silently:**
+- `worker/wrangler.toml` names the keys in `[secrets] required`. A deploy whose version would lack them now fails
+  (Wrangler, API error 10057), instead of going live without them.
+- `tools/deploy/deploy.mjs` uploads the keys with each version (`--secrets-file`). A stray upload in between makes no
+  difference.
+- `tools/deploy/verify.mjs` checks the deployed version's bindings by name (§8.3) after every deploy.
+- The usage agent checks `/api/health` every 30 minutes and warns if the site fails (§6.2).
+
+**What the fix cannot do.** Anything with access to the account can still deploy over this Worker, as on 13 Dec. Other
+tools and agents must deploy to a Worker name of their own (for example `tiny-blr-preview`), never `tiny-blr`. Even a
+preview upload to `tiny-blr` changes what the next deploy inherits.
+
+### 8.3 After every deploy: the checks
+
+`node tools/deploy/verify.mjs` (run by `deploy.mjs --yes`; any time on its own). Read only, except that it asks
+`/api/live`, which wakes the model as a visitor would. Exit 1 if anything fails. It checks:
+- **Bindings, by name, never values** (`wrangler deployments status`, `wrangler versions view`): `ADSB_LOL_KEY` and
+  `FLYITALYADSB_KEY` as secrets, `FIELD` (the Durable Object), `PER_ADDRESS` (the limit), `ASSETS`.
+- **The page and the map:** `/` is the page; `/api/airport?v=3` is the map, kept an hour.
+- **Live flight data:** `/api/live` as the page expects, hosted, with aircraft. The newest report is at most 180 s
+  old; it waits up to 3 minutes for a model just woken.
+- **API health:** `/api/health` with the limit on and not failing, adsb.lol at 1,000 a day (500 means no key), and
+  adsb.lol and FlyItalyADSB answering.
+
+**If the check fails:**
+1. Roll back to the last good version (below), and run `verify.mjs` again.
+2. If only the keys are missing: from `worker/`,
+   `grep -E '^ADSB_LOL_KEY=' ../.env | cut -d= -f2- | tr -d "\"'\r\n" | npx wrangler secret put ADSB_LOL_KEY`, and
+   the same for `FLYITALYADSB_KEY`.
+3. If a version you did not make is deployed: `npx wrangler versions list` shows who and when; roll back, then find
+   the tool that made it.
+
+### 8.4 Roll back (keeps the object's data)
+
+`cd worker && npx wrangler rollback <version>`. The last good version is `f6a5541b` (`1c86403` with both keys, live
+since 13 Dec 08:52 UTC); `npx wrangler deployments list` shows the others. Or check out a good commit and deploy it
+through §8.1. Both change only code:
 - the Durable Object's class, name and migrations (`v1`) are unchanged, so its storage (state, routes, identities,
   adsb.lol's count) stays;
 - never delete the Worker or the Durable Object namespace to roll back: that deletes the stored data.
@@ -544,7 +646,9 @@ nothing here enables recording.
 ## 9. Checking it again
 
 ```sh
-npm test                                   # all of it; the new files print api: ok, net: ok, usage: ok
+npm test                                   # all of it; the new files print api: ok, net: ok, usage: ok, deploy: ok
+node tools/deploy/verify.mjs               # the live site, now (§8.3)
+node tools/deploy/deploy.mjs               # build and dry run, nothing deployed (§8.1)
 node tools/replay.mjs                      # motion: the same output as at 1c30380
 node tools/launch/visitors.mjs             # the §5 table
 node tools/usage/report.mjs --fixture tools/usage/fixture.json --now 2026-12-12T12:20:00Z

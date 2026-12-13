@@ -31,6 +31,13 @@ namespace_id = "1001"
 tag = "v1"
 new_sqlite_classes = ["Field"]
 
+# The feed keys this Worker needs, as secrets (their values are never in this file). Named here so that a deploy that
+# would go live without them fails instead (Wrangler checks, error 10057): a new version takes its secrets from the
+# Worker's latest version, which on 12 Dec 2026 was a stray upload with none (docs/LAUNCH.md §8). Deploy with
+# tools/deploy/deploy.mjs, which uploads them with each version.
+[secrets]
+required = ["ADSB_LOL_KEY", "FLYITALYADSB_KEY"]
+
 # The owner's contact for the User-Agent (src/config.mjs): set here or in the dashboard, not committed with a value.
 # FEEDS: which position sources are asked (src/config.mjs FLOOR_MS names them): adsb.fi does not answer Cloudflare.
 # Their keys are secrets: npx wrangler secret put ADSB_LOL_KEY, and FLYITALYADSB_KEY. A source with no key that needs
