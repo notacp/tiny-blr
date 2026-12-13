@@ -1128,10 +1128,26 @@ export function splitBridge(line) {
 	return { fixed: line.slice(0, k + 1), pivot: line[k], end: line.at(-1) }
 }
 
+/** A bridge's head house where it leaves the terminal: from this far back towards the wall (m) to this far short of the
+ * line's start (m, clear of a rotunda standing there), and this much wider than the walkway (m). */
+export const BRIDGE_HEAD = { back: 7, short: 1.5, wider: 1.6 }
 /** The fixed walkways of the jet bridges (each line up to its rotunda), in map metres, on legs. */
-export function buildWalkways(lines) {
+export function buildWalkways(lines, all = []) {
 	const { floor, width: w, height: hgt } = BRIDGE
 	const parts = []
+	// Where each bridge leaves the terminal (`all`, every bridge's whole line), a glazed head house from the ground up
+	// (the stair and lift), wider than the walkway. The mapped lines start 3 to 6 m off the facade, so it reaches back
+	// into the wall: the bridge is joined to the building instead of stopping short of it.
+	for (const [p, q] of all) {
+		const l = Math.hypot(q[0] - p[0], q[1] - p[1])
+		if (l < 0.5) continue
+		const d = [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
+		const s = [p[0] - d[0] * BRIDGE_HEAD.back, p[1] - d[1] * BRIDGE_HEAD.back]
+		const e = [p[0] - d[0] * BRIDGE_HEAD.short, p[1] - d[1] * BRIDGE_HEAD.short]
+		const top = floor + hgt + 0.8
+		parts.push([beam([s[0], s[1], top / 2], [e[0], e[1], top / 2], w + BRIDGE_HEAD.wider, top), '#6f8aa5'])
+		parts.push([beam([s[0], s[1], top + 0.15], [e[0], e[1], top + 0.15], w + BRIDGE_HEAD.wider + 0.3, 0.3), '#d9dee4'])
+	}
 	for (const line of lines) {
 		for (let i = 1; i < line.length; i++) {
 			const [a, b] = [line[i - 1], line[i]]
@@ -1276,6 +1292,7 @@ export function buildBuildings(buildings) {
 			}
 			return undefined
 		}
+		if (b.name === T1) return terminal1Roof(parts, ring, b, box, along, rnd)
 		const units = Math.min(40, Math.round(a / 500) + 1)
 		for (let k = 0; k < units; k++) {
 			const p = place()
@@ -1365,7 +1382,8 @@ function facades(parts, ring, b, key, wall, lit = [], lights = Math.random) {
 		if (glazed && b.h >= 6) {
 			const z0 = 1.0
 			const z1 = b.h - 1.2
-			parts.push([beam([...at(0), (z0 + z1) / 2], [...at(len), (z0 + z1) / 2], 0.05, z1 - z0), FACADE.glass])
+			if (b.name === T1) glazing(parts, at, len, z0, z1)
+			else parts.push([beam([...at(0), (z0 + z1) / 2], [...at(len), (z0 + z1) / 2], 0.05, z1 - z0), FACADE.glass])
 			glow(lit, at, len, z0, z1, lights, at(0))
 			parts.push([beam([...at(0, PROUD_M * 2), (z0 + z1) / 2], [...at(len, PROUD_M * 2), (z0 + z1) / 2], 0.12, 0.14), FACADE.frame])
 			for (let t = MULLION_M / 2; t < len; t += MULLION_M) parts.push([beam([...at(t, PROUD_M * 2), z0], [...at(t, PROUD_M * 2), z1], 0.12, 0.12), FACADE.frame])
@@ -1408,6 +1426,81 @@ const GLAZING_DARK = 0.12
 const GLAZING_UPPER = 0.62
 const GLAZING_SPLIT = 0.55
 const GAP_M = 0.3
+
+/** Terminal 1: its name in the map. */
+const T1 = 'Terminal 1'
+/** Its roof plant in screened yards: how many, their size (m: along, across), the screen's height (m). */
+const T1_YARDS = { count: 6, size: [[14, 22], [8, 12]], screen: 1.8, apart: 40 }
+/** Its rooflights: in rows along the grain over the halls, one every `every` m in runs of `run` with `skip` left out,
+ * the rows `apart` m across; each this square (m), kept this far (m) from the edge. */
+const T1_ROOFLIGHTS = { every: 6.5, run: 6, skip: 2, apart: 42, size: 3, edge: 9 }
+/** Its curtain wall's glass, by sections of a few mullions: a few close tints, and dark spandrel bands on some. */
+const T1_GLASS = ['#5b7896', '#51708f', '#66829f', '#57748f']
+const T1_SPANDREL = '#3e4d5e'
+
+/**
+ * Terminal 1's roof: the plant gathered into a few screened yards (a low wall round each, two to four units of
+ * different sizes inside, fans on some) and a grid of square rooflights over the halls, instead of boxes and strips
+ * scattered at random all over it. `box` is its outline's bounds, `along` its grain, `rnd` its own seeded draw.
+ */
+function terminal1Roof(parts, ring, b, box, along, rnd) {
+	const across = [-along[1], along[0]]
+	const clear = (x, y, r) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].every(([u, v]) => inside(ring, x + u, y + v))
+	const yards = []
+	for (let k = 0, tries = 0; k < T1_YARDS.count && tries < 200; tries++) {
+		const x = box[0] + rnd() * (box[2] - box[0]), y = box[1] + rnd() * (box[3] - box[1])
+		const l = T1_YARDS.size[0][0] + rnd() * (T1_YARDS.size[0][1] - T1_YARDS.size[0][0])
+		const w = T1_YARDS.size[1][0] + rnd() * (T1_YARDS.size[1][1] - T1_YARDS.size[1][0])
+		if (!clear(x, y, l / 2 + 3) || yards.some((q) => Math.hypot(q.x - x, q.y - y) < T1_YARDS.apart)) continue
+		yards.push({ x, y, l, w })
+		k++
+		const at = (u, v, z) => [x + along[0] * u + across[0] * v, y + along[1] * u + across[1] * v, z]
+		const z = b.h + T1_YARDS.screen / 2
+		parts.push([beam(at(-l / 2, 0, b.h + 0.05), at(l / 2, 0, b.h + 0.05), w, 0.1), '#a7adb3'])
+		for (const v of [-w / 2, w / 2]) parts.push([beam(at(-l / 2, v, z), at(l / 2, v, z), 0.25, T1_YARDS.screen), '#8f979f'])
+		for (const u of [-l / 2, l / 2]) parts.push([beam(at(u, -w / 2, z), at(u, w / 2, z), 0.25, T1_YARDS.screen), '#8f979f'])
+		// Two to four units inside, each its own size, set along the yard.
+		const n = 2 + Math.floor(rnd() * 3)
+		for (let i = 0; i < n; i++) {
+			const u = -l / 2 + (l * (i + 0.5)) / n
+			const ul = (l / n) * (0.55 + rnd() * 0.3), uw = w * (0.4 + rnd() * 0.35), uh = 1.1 + rnd() * 1.3
+			parts.push([beam(at(u - ul / 2, 0, b.h + uh / 2), at(u + ul / 2, 0, b.h + uh / 2), uw, uh), rnd() < 0.5 ? '#c3c8ce' : '#b2b9c1'])
+			if (rnd() < 0.6)
+				for (const f of [-0.25, 0.25]) {
+					const fan = new THREE.CylinderGeometry(Math.min(0.9, uw / 4), Math.min(0.9, uw / 4), 0.25, 12)
+					const [fx, fy] = at(u + f * ul, 0, 0)
+					fan.applyMatrix4(new THREE.Matrix4().makeTranslation(...B(fx, fy, b.h + uh + 0.12)))
+					parts.push([fan, '#5c636d'])
+				}
+		}
+	}
+	// Rooflights on a grid along the grain, clear of the edge and the yards.
+	const o = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]
+	const reach = Math.hypot(box[2] - box[0], box[3] - box[1]) / 2
+	const { every, run, skip, apart, size, edge } = T1_ROOFLIGHTS
+	for (let u = -reach, k = 0; u <= reach; u += every, k++)
+		for (let v = -reach + apart / 2; v <= reach; v += apart) {
+			if (k % (run + skip) >= run) continue
+			const x = o[0] + along[0] * u + across[0] * v, y = o[1] + along[1] * u + across[1] * v
+			if (!clear(x, y, edge) || yards.some((q) => Math.hypot(q.x - x, q.y - y) < q.l / 2 + 6)) continue
+			parts.push([beam([x - (along[0] * size) / 2, y - (along[1] * size) / 2, b.h + 0.3], [x + (along[0] * size) / 2, y + (along[1] * size) / 2, b.h + 0.3], size, 0.6), '#8199af'])
+			parts.push([beam([x - (along[0] * size) / 2, y - (along[1] * size) / 2, b.h + 0.62], [x + (along[0] * size) / 2, y + (along[1] * size) / 2, b.h + 0.62], 0.25, 0.08), '#dfe4ea'])
+		}
+}
+
+/**
+ * Terminal 1's curtain wall: the glass in sections of three to six mullions, each one of a few close tints (the
+ * concourses read as built in stages), every third or so with a dark spandrel band at the floor line.
+ */
+function glazing(parts, at, len, z0, z1) {
+	const mid = z0 + (z1 - z0) * 0.5
+	for (let t = 0, k = 0; t < len - 0.2; k++) {
+		const w = Math.min(len - t, MULLION_M * (3 + ((k * 7 + Math.floor(len)) % 4)))
+		parts.push([beam([...at(t), (z0 + z1) / 2], [...at(t + w), (z0 + z1) / 2], 0.05, z1 - z0), T1_GLASS[(k * 5 + Math.floor(len)) % T1_GLASS.length]])
+		if ((k + Math.floor(len)) % 3 === 0) parts.push([beam([...at(t, PROUD_M * 1.2), mid], [...at(t + w, PROUD_M * 1.2), mid], 0.05, 0.55), T1_SPANDREL])
+		t += w
+	}
+}
 
 /** Large roofs (m² and up) are metal, in standing seams this far apart (m), a shade darker than the roof. */
 const SEAM_ROOF_M2 = 2500
