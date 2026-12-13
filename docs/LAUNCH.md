@@ -590,29 +590,47 @@ Wrangler (`--secrets-file`), deleted at once, and never printed.
 
 ### 8.2 Why the keys went missing on 12 Dec, and the outage of 13 Dec
 
-**What happened.**
-1. At 14:17 UTC on 12 Dec, ten minutes before the deploy, a version `1a10a29f` was uploaded to the same Worker name
-   (`tiny-blr`) by another tool: compatibility date `2026-12-08` (ours is `2026-11-01`), with a preview, no bindings
-   and no secrets. It was not deployed.
-2. A new version takes its secrets from the Worker's **latest** version, not from the one serving visitors. So the
-   deploy at 14:27 (`a512d2ff`) went live without `ADSB_LOL_KEY` and `FLYITALYADSB_KEY`: adsb.lol fell to the
-   keyless 500 a day and FlyItalyADSB went off. They were put back by hand (`e37144a2`, `f6a5541b`).
-3. At 08:44 UTC on 13 Dec, a version `e2eb7719` with the same signature (`2026-12-08`, preview, no bindings, no
-   secrets) was **deployed** to 100%. `/api/live` and `/api/health` answered 404: the page loaded with no aircraft.
-   A Codex session had started about 15 minutes before. Rolled back to `f6a5541b` at 08:52 with the owner's yes;
-   all checks passed after.
+**What happened.** Cloudflare **Workers Builds** (its Git integration) is connected to this GitHub repository for the
+`tiny-blr` Worker. It was connected on 12 Dec, between the deploy of 12:07 UTC (`1c30380`, no build) and 14:14 UTC
+(the first build); who connected it is in the account's audit log (§8.5). It builds on every push, with no Wrangler
+config: the configuration is in `worker/`, not at the root. So Wrangler makes an assets-only Worker: compatibility
+date `2026-12-08` (its own default), no script, no bindings and no secrets.
+1. **12 Dec, 14:17 UTC.** The PR #1 merge was pushed to `main` (`1c86403`). Build `8f4e2f91` uploaded version
+   `1a10a29f`, not deployed.
+2. **12 Dec, 14:27 UTC.** A new version takes its secrets from the Worker's **latest** version, not from the one
+   serving visitors. So the deploy at 14:27 (`a512d2ff`) went live without `ADSB_LOL_KEY` and `FLYITALYADSB_KEY`:
+   adsb.lol fell to the keyless 500 a day and FlyItalyADSB went off. The keys were put back by hand (`e37144a2`,
+   `f6a5541b`).
+3. **13 Dec, 08:44 UTC.** A documentation commit was pushed to `main` (`510b306`). Build `7673e3b4` made version
+   `e2eb7719` and **deployed** it to 100%. `/api/live` and `/api/health` answered 404, and the page loaded with no
+   aircraft. Rolled back to `f6a5541b` at 08:52 with the owner's yes; all checks passed after.
 
-**The fix, so that it cannot happen silently:**
+Pushes to other branches start builds too, but they failed without making a version (`7e6f560`, `dcdcaf3`, the first
+`deploy-checks` push).
+
+**Proof.**
+- Each build's GitHub check run ("Workers Builds: tiny-blr") names the version it made:
+  `gh api repos/notacp/tiny-blr/commits/<sha>/check-runs`.
+- The local Wrangler logs (`~/Library/Preferences/.wrangler/logs`) show no write to the Worker at either time; the
+  only writes are our deploy, the two keys and the rollback.
+- An early guess, that another agent had uploaded them, was wrong.
+
+**The fix, so that it cannot happen again:**
+- **Disconnect Workers Builds from `tiny-blr`** (*owner*). In the dashboard: Workers & Pages → `tiny-blr` → Settings →
+  Builds → Disconnect. Until then, **a push to `main` deploys a broken Worker**: nothing may be pushed or merged to
+  `main`. It cannot be made to build properly instead: the build needs `data/` and the baked tiles, which are not in
+  the repository.
 - `worker/wrangler.toml` names the keys in `[secrets] required`. A deploy whose version would lack them now fails
   (Wrangler, API error 10057), instead of going live without them.
 - `tools/deploy/deploy.mjs` uploads the keys with each version (`--secrets-file`). A stray upload in between makes no
-  difference.
+  difference. Note that `e2eb7719`, with no keys, is still the latest version: a plain `wrangler deploy` today would
+  lose them again.
 - `tools/deploy/verify.mjs` checks the deployed version's bindings by name (§8.3) after every deploy.
 - The usage agent checks `/api/health` every 30 minutes and warns if the site fails (§6.2).
 
-**What the fix cannot do.** Anything with access to the account can still deploy over this Worker, as on 13 Dec. Other
-tools and agents must deploy to a Worker name of their own (for example `tiny-blr-preview`), never `tiny-blr`. Even a
-preview upload to `tiny-blr` changes what the next deploy inherits.
+**What the fix cannot do.** Anything with access to the account can still deploy over this Worker. Previews and
+other tools must use a Worker name of their own (`tiny-blr-preview`), never `tiny-blr` (CLAUDE.md, AGENTS.md). Even
+a preview upload to `tiny-blr` changes what the next deploy inherits.
 
 ### 8.3 After every deploy: the checks
 
@@ -642,6 +660,18 @@ through §8.1. Both change only code:
 - the Durable Object's class, name and migrations (`v1`) are unchanged, so its storage (state, routes, identities,
   adsb.lol's count) stays;
 - never delete the Worker or the Durable Object namespace to roll back: that deletes the stored data.
+
+### 8.5 The audit log
+
+The account audit log would say who connected Workers Builds, and when. Neither token at hand can read it:
+- the usage token answered "Authentication error" (code 10000) on both `/audit_logs` and `/logs/audit`;
+- Wrangler's login has no audit scope.
+
+To look, either:
+- open the dashboard: Manage Account → Audit Logs, filtered to Workers, on 12 Dec 12:00 to 14:20 UTC; or
+- add *Account → Audit Logs → Read* to a token (*owner*).
+
+The builds themselves are proven by the check runs above.
 
 ## 9. Checking it again
 

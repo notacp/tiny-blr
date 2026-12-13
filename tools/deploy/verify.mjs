@@ -42,6 +42,13 @@ export async function verify({ url = SITE, waitS = 180, useWrangler = true, log 
 			const ids = status.versions.map((v) => v.version_id)
 			log(`deployed: ${status.versions.map((v) => `${v.version_id.slice(0, 8)} ${v.percentage}%`).join(', ')}`)
 			for (const id of ids) add(checkBindings(wrangler('versions', 'view', id).resources?.bindings))
+			// The latest version, if it is not the one deployed: a plain `wrangler deploy` takes its secrets from it, so one
+			// without the keys (as Workers Builds made on 12 and 13 Dec, docs/LAUNCH.md §8.2) is a trap, if not a fault.
+			const latest = wrangler('versions', 'list').at(-1)
+			if (latest && !ids.includes(latest.id)) {
+				const lacking = checkBindings(wrangler('versions', 'view', latest.id).resources?.bindings).filter((c) => !c.ok && /^secret/.test(c.what))
+				if (lacking.length) log(`warn latest version ${latest.id.slice(0, 8)} (not deployed) lacks the keys: deploy only through tools/deploy/deploy.mjs, which uploads them`)
+			}
 		} catch {
 			add([{ ok: false, what: 'Wrangler could read the deployment (logged in to this account?)' }])
 		}
