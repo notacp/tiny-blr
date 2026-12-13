@@ -11,6 +11,7 @@ import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
 import { createTiles } from './tiles.js'
+import { loadGround } from './ground.js'
 import { loadField } from './infield.js'
 import { MAP_VERSION } from './shared/layout.js'
 import { flightCard, welcome, liveLine, weatherLine, troubleLine, linkLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
@@ -1408,29 +1409,19 @@ const sky = () => {
 try {
 	// What is live is asked for at once, alongside the map: it needs nothing of it (and is not asked when baking).
 	livePoll.kick()
-	const res = await fetch(`/api/airport?v=${MAP_VERSION}`)
+	const mapRequest = fetch(`/api/airport?v=${MAP_VERSION}`)
+	const groundRequest = loadGround()
+	const res = await mapRequest
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
 	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
 	if (airport.xplane) $('credit-more').append(document.createElement('br'), 'Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
-	// The ground's true colours from Sentinel-2 (tools/ground/sentinel.py), under the painted map where it reaches.
-	const ground = await fetch('/ground/sentinel.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
-	if (ground) {
-		const img = new Image()
-		img.src = '/ground/sentinel.png'
-		if (await img.decode().then(() => true, () => false)) airport.ground = { ...ground, img }
-		// The farm plots and village houses laid out from it (tools/ground/plots.py).
-		const plots = await fetch('/ground/plots.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
-		if (plots && airport.ground) airport.ground.plots = plots
-		// The trees found in the canopy height map (tools/ground/trees.py), for props.js.
-		const mapped = await fetch('/ground/trees.json').then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined)
-		if (mapped && airport.ground) airport.ground.trees = mapped.trees
-		if (airport.ground && (bake || !tilesOn())) {
-			airport.ground.field = await loadField().catch((err) => {
-				if (bake) throw err
-				console.warn('Using the base infield colours', err)
-			})
-		}
+	airport.ground = await groundRequest
+	if (bake || !tilesOn()) {
+		airport.ground.field = await loadField().catch((err) => {
+			if (bake) throw err
+			console.warn('Using the base infield colours', err)
+		})
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1', outline: +(params.get('outline') ?? 1), probe: params.get('probe') === '1' ? { render: false } : undefined })
 	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).

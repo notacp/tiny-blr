@@ -225,14 +225,14 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
 		ctx.stroke()
 	}
 
-	if (airport.ground) {
+	if (airport.ground?.extent) {
 		// The ground as Sentinel-2 saw it, 10 m a pixel, north up (its rows run north to south, so flip it onto the map).
 		const [x0, y0, x1, y1] = airport.ground.extent
 		ctx.save()
 		ctx.translate(x0, y1)
 		ctx.scale(1, -1)
 		ctx.imageSmoothingQuality = 'high'
-		ctx.drawImage(airport.ground.img, 0, 0, x1 - x0, y1 - y0)
+		if (airport.ground.img) ctx.drawImage(airport.ground.img, 0, 0, x1 - x0, y1 - y0)
 		ctx.restore()
 		// Close enough to tell one plot from the next, the farmland as its plots: each flat in its colour, with a darker
 		// bund (the earth bank between plots) round it.
