@@ -12,7 +12,7 @@ const pub = path.join(root, 'public')
 const dist = path.join(root, 'worker/dist')
 const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]))
 const rel = (f) => path.relative(pub, f).split(path.sep).join('/')
-const levels = /^(0|1|2|3|4|5)\//
+const levels = /^[0-5]\/-?\d+_-?\d+\.webp$/
 const picked = []
 for (const f of walk(pub)) {
 	const r = rel(f)

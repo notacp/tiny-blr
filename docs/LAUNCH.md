@@ -578,7 +578,9 @@ nothing here enables recording.
 ### 8.1 Deploy (needs the owner's yes)
 
 Always through `tools/deploy/deploy.mjs`, from a checkout of `main` with nothing uncommitted under `worker/`,
-`public/`, `src/` or `authored/` (it refuses otherwise):
+`public/`, `src/`, `authored/` or `tools/deploy/`. Production refuses other branches and untracked
+deployment files. Dry runs also work on clean review branches. Both modes require both local tile sets
+and check every file listed in their manifests before reading keys.
 1. `npm test`, which must print `ok` for every file.
 2. `node tools/deploy/deploy.mjs`: builds the map and the static files, then a dry run. It must list
    `env.PER_ADDRESS (120 requests/60s)`, `env.ADSB_LOL_KEY ("(hidden)")` and `env.FLYITALYADSB_KEY ("(hidden)")`.

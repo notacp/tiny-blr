@@ -3,7 +3,11 @@
 // key, with the limit missing or a source down fails; stale or no aircraft fail. And worker/wrangler.toml names the
 // keys as required. Run with `npm test`.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { checkCheckout, checkTiles } from '../tools/deploy/preflight.mjs'
 import { checkBindings, checkHealth, checkLive, REQUIRED_SECRETS, FRESH_S } from '../tools/deploy/checks.mjs'
 
 const failed = (list) => list.filter((c) => !c.ok).map((c) => c.what)
@@ -37,13 +41,44 @@ assert.deepEqual(failed(checkHealth(undefined)), ['/api/health answers JSON'])
 // Live: fresh aircraft pass; none, or none heard lately, fail; an error page fails.
 const now = Date.UTC(2026, 11, 13, 9)
 const live = { hosted: true, kept: 30_000, now, aircraft: [{ heard: now - 7000 }, { heard: now - 60_000 }, {}] }
-assert.deepEqual(failed(checkLive(live)), [])
-assert.match(failed(checkLive({ ...live, aircraft: [{ heard: now - (FRESH_S + 1) * 1000 }] }))[0], /newest report 181 s old/)
-assert.deepEqual(failed(checkLive({ ...live, aircraft: [] })), ['aircraft followed (0)', `newest report none (at most ${FRESH_S})`])
+assert.deepEqual(failed(checkLive(live, now)), [])
+assert.match(failed(checkLive({ ...live, aircraft: [{ heard: now - (FRESH_S + 1) * 1000 }] }, now))[0], /newest report 181 s old/)
+assert.deepEqual(failed(checkLive({ ...live, aircraft: [] }, now)), ['aircraft followed (0)', `newest report none (at most ${FRESH_S})`])
 assert.deepEqual(failed(checkLive({ error: 'Not found.' })), ['/api/live answers as the page expects'])
+
+assert.ok(failed(checkLive(live, now + 600_000)).length)
+assert.ok(failed(checkLive({ ...live, aircraft: [{ heard: now + 60_000 }] }, now)).length)
 
 // wrangler.toml names the keys as required, so that Wrangler refuses a deploy that would lack them.
 const toml = readFileSync(new URL('../worker/wrangler.toml', import.meta.url), 'utf8')
 assert.match(toml, new RegExp(`^\\[secrets\\]\\nrequired = \\[${REQUIRED_SECRETS.map((n) => `"${n}"`).join(', ')}\\]$`, 'm'))
+
+// Local Git only. Do not invoke Wrangler, load credentials or contact a remote.
+const root = mkdtempSync(path.join(tmpdir(), 'tiny-blr-preflight-'))
+try {
+	const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
+	git('init', '-b', 'main')
+	git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '--no-gpg-sign', '-m', 'test')
+	assert.match(checkCheckout(root, ['--yes']), /test$/)
+	assert.throws(() => checkCheckout(root, ['--yes', '--allow-dirty']), /only --yes/)
+	git('switch', '-c', 'review')
+	assert.throws(() => checkCheckout(root, ['--yes']), /requires a checkout of main/)
+	assert.match(checkCheckout(root, []), /test$/)
+	git('switch', 'main')
+	mkdirSync(path.join(root, 'public'))
+	writeFileSync(path.join(root, 'public', 'unexpected.js'), 'test')
+	assert.throws(() => checkCheckout(root, ['--yes']), /uncommitted/)
+	assert.throws(() => checkTiles(root), /manifest/)
+	for (const name of ['tiles', 'tiles-styled']) {
+		const dir = path.join(root, 'public', name)
+		mkdirSync(path.join(dir, '0'), { recursive: true })
+		writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ tiles: [['1_-1']] }))
+		assert.throws(() => checkTiles(root), /1_-1.webp/)
+		writeFileSync(path.join(dir, '0', '1_-1.webp'), 'test')
+	}
+	checkTiles(root)
+} finally {
+	rmSync(root, { recursive: true, force: true })
+}
 
 console.log('deploy: ok')

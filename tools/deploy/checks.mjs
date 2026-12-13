@@ -35,14 +35,15 @@ export function checkHealth(h) {
 }
 
 /** /api/live: an answer as the page expects it, with aircraft, the newest heard at most FRESH_S ago. */
-export function checkLive(d) {
+export function checkLive(d, now = Date.now()) {
 	if (!d || !Array.isArray(d.aircraft) || !Number.isFinite(d.now)) return [check(false, '/api/live answers as the page expects')]
 	const heard = d.aircraft.map((a) => a.heard).filter(Number.isFinite)
-	const age = heard.length ? Math.round((d.now - Math.max(...heard)) / 1000) : undefined
+	const age = heard.length ? Math.ceil((now - Math.max(...heard)) / 1000) : undefined
 	return [
 		check(true, '/api/live answers as the page expects'),
 		check(d.hosted === true && d.kept === 30_000, 'hosted mode (drawn behind, kept 30 s)'),
 		check(d.aircraft.length > 0, `aircraft followed (${d.aircraft.length})`),
-		check(age !== undefined && age <= FRESH_S, `newest report ${age === undefined ? 'none' : `${age} s old`} (at most ${FRESH_S})`),
+		check(d.now <= now + 30_000 && now - d.now <= FRESH_S * 1000, 'server timestamp is current'),
+		check(age !== undefined && age >= -30 && age <= FRESH_S, `newest report ${age === undefined ? 'none' : `${age} s old`} (at most ${FRESH_S})`),
 	]
 }

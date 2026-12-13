@@ -9,15 +9,15 @@
 //
 // usage: node tools/deploy/deploy.mjs           build, then a dry run: what would go up (nothing is changed)
 //        node tools/deploy/deploy.mjs --yes     build, deploy, verify (needs the owner's yes: it changes production)
-//        --allow-dirty                          ship uncommitted changes under worker/, public/, src/, authored/
 // The keys are read from the environment, else from .env at the root (never printed, never committed): a private
 // temporary file holds just the two keys for Wrangler and is deleted at once.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRED_SECRETS } from './checks.mjs'
+import { checkCheckout, checkTiles } from './preflight.mjs'
 import { verify } from './verify.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -27,12 +27,14 @@ const stop = (why) => {
 	console.error(`Not deployed: ${why}`)
 	process.exit(1)
 }
-const git = (...a) => execFileSync('git', a, { cwd: root }).toString().trim()
 
-// 1. Only committed work: another session's edits in this checkout must not ship by accident.
-const dirty = git('status', '--porcelain', '--', 'worker', 'public', 'src', 'authored').split('\n').filter((l) => l && !/^\?\? /.test(l))
-if (dirty.length && !args.includes('--allow-dirty')) stop(`uncommitted changes would ship:\n${dirty.join('\n')}\nCommit them, or move them to a branch, or pass --allow-dirty.`)
-const head = git('log', '-1', '--format=%h %s').slice(0, 90)
+let head
+try {
+	head = checkCheckout(root, args)
+	checkTiles(root)
+} catch (err) {
+	stop(err.message)
+}
 
 // 2. The keys, by name; their values are only ever written to the private file below.
 const fromFile = {}
