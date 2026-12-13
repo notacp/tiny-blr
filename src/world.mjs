@@ -2215,6 +2215,15 @@ export class World {
 			said(F)
 			return
 		} else {
+			// Standing where it was heard standing until after F, it moves off no sooner (VT-TYC, heard at the holding
+			// point 75 s past F, was drawn creeping onto 09L from F and lined up under VT-IMR's landing; 13 Dec recording).
+			const stood = here.v < 0.5 ? tr.fixes.findLast((f) => f.ground && f.gs < 1 && f.t < begins && dist([f.x, f.y], hp) < 30) : undefined
+			const until = Math.min(stood?.until ?? stood?.t ?? 0, begins - 2000)
+			const held = until > F + 2000
+			const rest = () => {
+				const h = tr.line.findLast((q) => q[0] <= F && q[7] !== undefined && dist([q[1], q[2]], hp) < 1)?.[7] ?? here.h ?? (here.dir ? bearing([0, 0], here.dir) : undefined)
+				return [h === undefined ? [until, ...hp, 0] : [until, ...hp, 0, h]]
+			}
 			// Has it run ahead? Then the truth, on its way, comes by where the aircraft is drawn, going the same way.
 			let ahead
 			const from = Math.max(begins, F)
@@ -2258,10 +2267,14 @@ export class World {
 				// ahead and waits; standing, it meets the truth as the truth arrives. (Not a moment sooner: before then the
 				// truth is still behind, as far back as where it was heard, and it would race back to it.)
 				if (len < 3 && here.v > 1.5) return this.wait(tr, kept, here, F, said, 1.2)
-				if (len < 3) J = ahead
+				if (len < 3) {
+					J = ahead
+					if (held) bridge = rest()
+				}
 				else if (overshoots(road.at(-1), meet - F) && here.v * ((meet - F) / 1000) > 3 * len && T(meet).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
 				else {
-					bridge = ease(road, F, meet, here.v, T(meet).v).slice(0, -1)
+					bridge = ease(road, held ? until : F, meet, held ? 0 : here.v, T(meet).v).slice(0, -1)
+					if (held) bridge.unshift(...rest())
 					J = meet
 				}
 			} else if (behind(T(Math.max(begins, F + 2000))) && (T(Math.max(begins, F + 2000)).v < 3 || (dist([truth.at(-1)[1], truth.at(-1)[2]], hp) < 30 && dot([truth.at(-1)[1] - hp[0], truth.at(-1)[2] - hp[1]], here.dir) < 2))) {
@@ -2277,18 +2290,13 @@ export class World {
 				let prelude = []
 				let pushed = false
 				const st = here.v < 0.5 ? this.standNear(hp, 12) : undefined
-				// Standing where it was heard standing until after F, it moves off no sooner (VT-TYC, heard at the holding
-				// point 75 s past F, was drawn creeping onto 09L from F and lined up under VT-IMR's landing; 13 Dec recording).
-				const stood = here.v < 0.5 ? tr.fixes.findLast((f) => f.ground && f.gs < 1 && f.t < begins && dist([f.x, f.y], hp) < 30) : undefined
-				const until = Math.min(stood?.until ?? stood?.t ?? 0, begins - 2000)
 				if (st && dist(T(Math.max(begins, F + 2000)).p, st.pos) > 40) {
 					const back = this.backOut(st, hp, here.h ?? st.hdg, F, T(Math.max(begins, F + 2000)).p)
 					prelude = back.pts
 					from = back.end
 					pushed = true
-				} else if (until > F + 2000) {
-					const h = tr.line.findLast((q) => q[0] <= F && q[7] !== undefined && dist([q[1], q[2]], hp) < 1)?.[7] ?? here.h ?? (here.dir ? bearing([0, 0], here.dir) : undefined)
-					prelude = [h === undefined ? [until, ...hp, 0] : [until, ...hp, 0, h]]
+				} else if (held) {
+					prelude = rest()
 					from = { ...from, v: 0, t: until }
 				}
 				// A stationary target stays the same while different arrival times are tested.

@@ -161,6 +161,26 @@ const f = field(airport)
 	const next = at(tr.line, F + 140_000).p
 	assert.ok(Math.hypot(next[0] + 1134, next[1] + 931) < 2, `not at its next report on time: ${next}`)
 }
+// 6a. The new line starts within 20 m and passes the holding point. Heard standing at a holding point until 75 s past F, it stays there until then, and still meets its next report.
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	Object.assign(world, { hosted: true, expectedGapMs: 30_000, lateMs: 45_000, delayMs: 150_000 })
+	const now = Date.UTC(2026, 11, 13, 10, 0)
+	const F = now - 146_500
+	const hold = [-1139, -831]
+	const fix = (x, y, t, gs, trk) => ({ x, y, t, gs, dir: trk, trk, ground: true, z: 0, src: 'adsbLol' })
+	// Made-up reports, as VT-TYC was heard at 09L's holding point and then entering the runway.
+	const first = Object.assign(fix(...hold, F - 200_000, 0, 180), { until: F + 75_000 })
+	const tr = { hex: 'aaaaa4', reg: 'VTTSU', type: 'A20N', cat: 'A3', role: 'dep', heard: F + 140_000, firstGround: F - 300_000, fixes: [first, fix(-1139, -839, F + 140_000, 5.2, 166)], line: [[F - 200_000, ...hold, 0, 0, 0, 0, 180], [F - 2000, ...hold, 0, 0, 0, 0, 180]] }
+	tr.plan = { start: [F + 140_000, -1139, -839, 0, 0, -2, 0], pts: [[F + 150_000, -1139, -859, 0, 0, -2, 0]], phases: [[F - 200_000, 'holding']], info: {} }
+	world.tracks.set(tr.hex, tr)
+	world.splice(tr, now)
+	let moved = 0
+	for (let t = F; t <= F + 75_000; t += 500) moved = Math.max(moved, Math.hypot(at(tr.line, t).p[0] - hold[0], at(tr.line, t).p[1] - hold[1]))
+	assert.ok(moved < 0.5, `moved ${moved.toFixed(1)} m off the holding point while still heard standing there`)
+	const next = at(tr.line, F + 200_000).p
+	assert.ok(Math.hypot(next[0] + 1139, next[1] + 859) < 2, `did not rejoin the moving aircraft: ${next}`)
+}
 // 6b. Heard standing again and again in one place, the model remembers until when (the reports are merged into one fix).
 {
 	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)

@@ -221,6 +221,7 @@ function rectAt(p, s, [a, b]) {
  * together, and phases then takes whole lanes off.) Changes `vehicles` (kind).
  */
 function fitBetweenWalls(walls, lanes, vehicles) {
+	const fitted = new Map()
 	const touches = (p, [a, b], top) => {
 		for (let s = 0; s <= p.length; s += p.step) if (walls.building([rectAt(p, s, [a, b])], top) && !walls.building([rectAt(p, s, [0.05, 0.05])], top)) return true
 		return false
@@ -228,7 +229,13 @@ function fitBetweenWalls(walls, lanes, vehicles) {
 	for (const c of vehicles) {
 		const lane = lanes[c.lane]
 		if (lane.whole) continue
-		while (SMALLER[c.kind] && touches(lane.pace, SIZE[c.kind], HEIGHT[c.kind])) c.kind = SMALLER[c.kind]
+		const key = c.lane + '/' + c.kind
+		if (!fitted.has(key)) {
+			let kind = c.kind
+			while (SMALLER[kind] && touches(lane.pace, SIZE[kind], HEIGHT[kind])) kind = SMALLER[kind]
+			fitted.set(key, kind)
+		}
+		c.kind = fitted.get(key)
 	}
 }
 
@@ -242,16 +249,18 @@ function coverBuildingRoads(walls, lanes) {
 	for (const lane of lanes) {
 		if (lane.off || lane.whole || !lane.size) continue
 		const { pace: p } = lane
+		// Terminal spans can be farther down the road. Merge only this forward scan's spans.
+		const spans = []
 		const half = [lane.size[0] + p.step / 2, lane.size[1] + 0.1]
 		for (let i = 0; i * p.step <= p.length; i++) {
 			if (!walls.building([rectAt(p, i * p.step, half)], lane.top)) continue
-			const spans = (lane.covered ??= [])
 			const from = Math.max(0, (i - 1) * p.step)
 			const to = (i + 1) * p.step
 			const last = spans.at(-1)
 			if (last && last[1] >= from) last[1] = Math.max(last[1], to)
 			else spans.push([from, to])
 		}
+		if (spans.length) (lane.covered ??= []).push(...spans)
 	}
 }
 

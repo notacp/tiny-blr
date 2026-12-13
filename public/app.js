@@ -751,9 +751,11 @@ function frame(ts) {
 		while (trail.length && ts - trail[0][3] > 50_000) trail.shift()
 		trails.set(ac.id, trail)
 		items.push(it)
+		parkedIn.delete(ac.id)
 		lastDrawn.set(ac.id, { x: it.x, y: it.y, t })
 	}
 	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
+	for (const [id, start] of parkedIn) if (t < start || t - start >= FADE_S) parkedIn.delete(id)
 	for (const [id, w] of lastDrawn) if (t - w.t > LEFT_S) lastDrawn.delete(id)
 	// A parked aircraft not heard for a while is left out where a live one is drawn in its place.
 	const live = list.map((e) => ({ p: e.pose.p, hdg: e.pose.hdg, type: e.ac.type, cat: e.ac.cat }))
@@ -765,7 +767,6 @@ function frame(ts) {
 		if (was && t - was.t < LEFT_S && Math.hypot(p.x - was.x, p.y - was.y) > PARKED_JUMP_M && !parkedIn.has(id)) parkedIn.set(id, t)
 		lastDrawn.delete(id)
 		const fade = parkedIn.has(id) ? Math.max(0, Math.min(1, (t - parkedIn.get(id)) / FADE_S)) : 1
-		if (fade >= 1) parkedIn.delete(id)
 		items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked', fade })
 	}
 	checkLaws(ts / 1000, list)

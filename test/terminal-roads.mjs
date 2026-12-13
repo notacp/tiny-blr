@@ -44,3 +44,20 @@ assert.ok(through > 0 && hidden > 0 && visible > 50 * hidden)
 // Vehicles still drive under the forecourt canopies, drawn: they are not hidden there.
 assert.ok(underCanopy > 0)
 console.log({ visible, hidden, through, underCanopy })
+
+// A road passes through two buildings. In one direction the non-terminal comes first,
+// so its interval must not be swallowed by a later, already recorded terminal interval.
+{
+	const building = (name, x) => ({ name, poly: [[x - 15, -15], [x + 15, -15], [x + 15, 15], [x - 15, 15]] })
+	const mixed = trafficFor({
+		roads: [{ cls: 'primary', line: [[0, 0], [600, 0]] }],
+		buildings: [building('Warehouse', 150), building('Terminal 1', 450)],
+	})
+	const active = mixed.lanes.filter((lane) => !lane.off)
+	assert.equal(active.length, 2)
+	for (const lane of active) {
+		const hiddenAt = (s) => lane.covered.some(([a, b]) => a <= s && s <= b)
+		assert.ok(hiddenAt(138) && hiddenAt(438), 'both crossings covered in both directions')
+		assert.ok(!hiddenAt(288), 'traffic visible between buildings')
+	}
+}
