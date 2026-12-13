@@ -20,10 +20,20 @@ export function boundaries(airport, scene, material, grounded, neem) {
 			box(mid, 0, 0.05, len, 4, 0.1, '#69694b')
 			box(mid, 1.8, 0.8, len, 0.28, 1.3, '#666755')
 			box(mid, 1.8, 1.5, len, 0.45, 0.16, '#e4dabe')
-			// Vary gaps and heights deterministically along each stretch.
-			for (let d = 7; d < len - 5; d += 17 + 6 * Math.sin(x + d)) {
-				trees.push({ x: x + dx * d, y: y + dy * d, h: 6.4 + 1.5 * Math.cos(y + d) })
+			// Trees in clumps of three or four, one clump at each bend and then every 40 to 60 m, with open hedge
+			// between them, rather than one tree every 20 m: the strip reads as planted, not ruled. Heights, spacing
+			// and the bed side vary deterministically along each stretch.
+			const clump = (d) => {
+				const n = 3 + (Math.sin(x * 0.7 + d) > 0.2 ? 1 : 0)
+				for (let k = 0; k < n; k++) {
+					const along = d + (k - (n - 1) / 2) * 3.4
+					if (along < 2 || along > len - 2) continue
+					const across = 0.9 * Math.sin(d + k * 2.1)
+					trees.push({ x: x + dx * along - dy * across, y: y + dy * along + dx * across, h: 5.4 + 2.2 * (0.5 + 0.5 * Math.cos(y + d + k * 1.7)) })
+				}
 			}
+			if (len > 8) clump(Math.min(6, len / 2))
+			for (let d = 40 + 20 * Math.abs(Math.sin(x)); d < len - 12; d += 40 + 20 * Math.abs(Math.sin(x + d))) clump(d)
 			for (const side of [-1.8, 1.8]) box(mid, side, 0.18, len, 0.35, 0.36, '#d4c6a8')
 			const count = Math.ceil(len / 6)
 			const step = len / count
@@ -33,15 +43,18 @@ export function boundaries(airport, scene, material, grounded, neem) {
 			}
 			continue
 		}
+		// A whitewashed wall on a dark plinth, dark posts standing proud of it every few metres and wire along the
+		// top: light against the grass and the grey service road beside it, with a rhythm that still reads far out.
 		const wall = kind === 'wall'
 		const h = wall ? 2.25 : 0.42
-		box(mid, 0, 0.13, len, 1.6, 0.26, '#8b816d')
-		box(mid, 0, h / 2, len, 0.54, h, '#827f70')
-		box(mid, 0, h + 0.08, len, 0.78, 0.16, '#e4dabe')
-		for (const z of wall ? [2.75] : [1.1, 1.95, 2.75]) box(mid, 0, z, len, 0.11, 0.12, '#505650')
-		const count = Math.ceil(len / 7.5)
+		box(mid, 0, 0.13, len, 1.6, 0.26, '#7a705e')
+		box(mid, 0, h / 2, len, 0.54, h, wall ? '#d9d1bb' : '#827f70')
+		if (wall) box(mid, 0, 0.25, len, 0.58, 0.5, '#8a7f69')
+		box(mid, 0, h + 0.08, len, 0.78, 0.16, '#a39b86')
+		for (const z of wall ? [2.62, 2.85] : [1.1, 1.95, 2.75]) box(mid, 0, z, len, 0.11, 0.1, '#3f433d')
+		const count = Math.ceil(len / (wall ? 4.5 : 7.5))
 		for (let i = 0; i <= count; i++) {
-			box(len * i / count, 0, 1.47, 0.50, 0.72, 2.94, '#696d61')
+			box(len * i / count, 0, 1.5, 0.42, 0.8, 3, '#4f5249')
 		}
 	}
 
@@ -64,7 +77,8 @@ export function boundaries(airport, scene, material, grounded, neem) {
 	// has no colour channel of its own, so give the panels a white base.
 	const cube = new THREE.BoxGeometry()
 	cube.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cube.attributes.position.count * 3).fill(1), 3))
-	const mesh = new THREE.InstancedMesh(cube, material, boxes.length)
+	// With its contact shade, as every vehicle has: the wall sits on the ground instead of floating over it.
+	const mesh = grounded(new THREE.InstancedMesh(cube, material, boxes.length))
 	const m = new THREE.Matrix4()
 	const scale = new THREE.Vector3()
 	const tint = new THREE.Color()
@@ -84,7 +98,7 @@ export function boundaries(airport, scene, material, grounded, neem) {
 	}
 	return (s) => {
 		if (planting) planting.visible = s >= 0.12
-		mesh.visible = s >= 0.12
+		mesh.visible = mesh.userData.shade.visible = s >= 0.12
 		if (equipment) equipment.visible = equipment.userData.shade.visible = s >= 0.22
 	}
 }
