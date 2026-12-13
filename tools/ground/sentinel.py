@@ -53,5 +53,6 @@ big = img.resize((img.width * UPSCALE, img.height * UPSCALE), Image.BICUBIC).fil
 flat = big.quantize(colors=COLOURS, method=Image.Quantize.MEDIANCUT, kmeans=3, dither=Image.Dither.NONE)
 flat = flat.convert('RGB').filter(ImageFilter.ModeFilter(7))
 flat.save('public/ground/sentinel.png', optimize=True)
+flat.save('public/ground/sentinel.webp', lossless=True, method=6)
 json.dump({'scene': SCENE, 'credit': 'Contains modified Copernicus Sentinel data 2026', 'extent': EXTENT, 'mPerPx': M_PER_PX / UPSCALE}, open('public/ground/sentinel.json', 'w'))
 print(flat.size, 'from', SCENE)

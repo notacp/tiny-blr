@@ -15,6 +15,7 @@
 // stop is held back by `lag` seconds, and makes them up again, a little faster, once clear.
 // Ground metres: x east, y north. Shared by the 3D layer (models.js), which draws them.
 import { pace, reached, along, facing } from './pace.js'
+import { field } from './shared/laws.js'
 import { overlap } from './shared/footprint.js'
 
 /** Vehicles per km in each direction, and speed in m/s, by road class. */
@@ -191,7 +192,36 @@ export function trafficFor(airport, near = () => true) {
 	const traffic = { lanes, vehicles }
 	headway(traffic)
 	phases(traffic)
+	coverTerminalRoads(airport, lanes)
 	return traffic
+}
+
+// The flat road data includes covered stretches through T1. Keep the same timing on either
+// side, but draw no part of a vehicle inside a terminal. Check the swept bounds of each
+// pace segment once, allowing for the largest vehicle on that lane turning in any direction.
+function coverTerminalRoads(airport, lanes) {
+	const buildings = airport.buildings?.filter((b) => /^Terminal [12]$/.test(b.name))
+	if (!buildings?.length) return
+	const terminals = field({ buildings })
+	const xs = buildings.flatMap((b) => b.poly.map(([x]) => x))
+	const ys = buildings.flatMap((b) => b.poly.map(([, y]) => y))
+	const left = Math.min(...xs), right = Math.max(...xs), bottom = Math.min(...ys), top = Math.max(...ys)
+	for (const lane of lanes) {
+		if (lane.off || lane.whole) continue
+		const r = Math.hypot(...lane.size)
+		const { pts, step } = lane.pace
+		for (let i = 1; i < pts.length; i++) {
+			const [x, y] = pts[i - 1], [u, v] = pts[i]
+			const x0 = Math.min(x, u) - r, x1 = Math.max(x, u) + r
+			const y0 = Math.min(y, v) - r, y1 = Math.max(y, v) + r
+			if (x1 < left || x0 > right || y1 < bottom || y0 > top) continue
+			if (!terminals.building([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]])) continue
+			const spans = lane.covered ??= []
+			const last = spans.at(-1)
+			if (last && last[1] === (i - 1) * step) last[1] = i * step
+			else spans.push([(i - 1) * step, i * step])
+		}
+	}
 }
 
 /**
@@ -336,9 +366,15 @@ export function vehicleAt(traffic, c, t, share) {
 		tau = p.total
 	}
 	const s = reached(p, tau)
+	let fade = lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M)
+	if (lane.covered) for (const [start, end] of lane.covered) {
+		const gap = Math.max(start - s, s - end)
+		if (gap <= 0) return undefined
+		fade = Math.min(fade, gap / FADE_M)
+	}
 	const [x, y] = along(p, s)
 	const f = facing(p, s, AHEAD_M)
-	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade: lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M), s }
+	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade, s }
 }
 
 /** Giving way: vehicles brake at up to this (m/s²) for what is ahead, pull away at this (m/s²), and make up lost time at up to this share over their speed. */
