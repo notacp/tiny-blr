@@ -15,6 +15,8 @@
 //   and the two were drawn overlapping for 32.5 s. A fade not yet begun is set again when the other comes sooner.
 // - VT-TYC (13 Dec hosted recording): its line ended while it still rolled at 6.6 m/s; joined again after that, the
 //   curve from there ran 43 m on and came back, drawn rolling backwards for 17 s. Here with made-up reports.
+// - VT-TYC again: heard standing at 09L's holding point until 64 s before it was heard entering the runway, it was
+//   drawn creeping off from long before, and lined up on 09L for 78 s while VT-IMR landed over it (law 5).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES } from '../src/world.mjs'
@@ -136,5 +138,25 @@ const f = field(airport)
 	let east = 0
 	for (let t = end; t < now - 100_000; t += 250) east = Math.max(east, (at(tr.line, t + 250).p[0] - at(tr.line, t).p[0]) / 0.25)
 	assert.ok(east < 0.05, `drawn rolling east, backwards, at ${east.toFixed(1)} m/s`)
+}
+// 6. Heard standing at a holding point until 75 s past F, it stays there until then, and still meets its next report.
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	Object.assign(world, { hosted: true, expectedGapMs: 30_000, lateMs: 45_000, delayMs: 150_000 })
+	const now = Date.UTC(2026, 11, 13, 10, 0)
+	const F = now - 146_500
+	const hold = [-1139, -831]
+	const fix = (x, y, t, gs, trk) => ({ x, y, t, gs, dir: trk, trk, ground: true, z: 0, src: 'adsbLol' })
+	// Made-up reports, as VT-TYC was heard at 09L's holding point and then entering the runway.
+	const first = Object.assign(fix(...hold, F - 200_000, 0, 180), { until: F + 75_000 })
+	const tr = { hex: 'aaaaa4', reg: 'VTTSU', type: 'A20N', cat: 'A3', role: 'dep', heard: F + 140_000, firstGround: F - 300_000, fixes: [first, fix(-1134, -931, F + 140_000, 5.2, 166)], line: [[F - 200_000, ...hold, 0, 0, 0, 0, 180], [F - 2000, ...hold, 0, 0, 0, 0, 180]] }
+	tr.plan = { start: [F + 140_000, -1134, -931, 0, 1.3, -5, 0], pts: [[F + 150_000, -1131, -945, 0, 1.3, -5, 0]], phases: [[F - 200_000, 'holding']], info: {} }
+	world.tracks.set(tr.hex, tr)
+	world.splice(tr, now)
+	let moved = 0
+	for (let t = F; t <= F + 75_000; t += 500) moved = Math.max(moved, Math.hypot(at(tr.line, t).p[0] - hold[0], at(tr.line, t).p[1] - hold[1]))
+	assert.ok(moved < 0.5, `moved ${moved.toFixed(1)} m off the holding point while still heard standing there`)
+	const next = at(tr.line, F + 140_000).p
+	assert.ok(Math.hypot(next[0] + 1134, next[1] + 931) < 2, `not at its next report on time: ${next}`)
 }
 console.log('laws cases: ok')

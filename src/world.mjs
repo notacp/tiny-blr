@@ -911,6 +911,8 @@ export class World {
 			if (d < 2 || (f.gs < 0.6 && d < 9)) {
 				if (last.gs >= 1.2 && f.gs < 1.2) tr.dirty = true
 				last.gs = f.gs
+				// (And until when it was heard there: still standing then, it had not yet moved off.)
+				last.until = f.t
 				return
 			}
 		}
@@ -2273,11 +2275,21 @@ export class World {
 				// Drawn standing on a stand, nose in: it is pushed back off it first.
 				let from = { p: hp, dir: here.dir, v: here.v, t: F }
 				let prelude = []
+				let pushed = false
 				const st = here.v < 0.5 ? this.standNear(hp, 12) : undefined
+				// Standing where it was heard standing until after F, it moves off no sooner (VT-TYC, heard at the holding
+				// point 75 s past F, was drawn creeping onto 09L from F and lined up under VT-IMR's landing; 13 Dec recording).
+				const stood = here.v < 0.5 ? tr.fixes.findLast((f) => f.ground && f.gs < 1 && f.t < begins && dist([f.x, f.y], hp) < 30) : undefined
+				const until = Math.min(stood?.until ?? stood?.t ?? 0, begins - 2000)
 				if (st && dist(T(Math.max(begins, F + 2000)).p, st.pos) > 40) {
 					const back = this.backOut(st, hp, here.h ?? st.hdg, F, T(Math.max(begins, F + 2000)).p)
 					prelude = back.pts
 					from = back.end
+					pushed = true
+				} else if (until > F + 2000) {
+					const h = tr.line.findLast((q) => q[0] <= F && q[7] !== undefined && dist([q[1], q[2]], hp) < 1)?.[7] ?? here.h ?? (here.dir ? bearing([0, 0], here.dir) : undefined)
+					prelude = [h === undefined ? [until, ...hp, 0] : [until, ...hp, 0, h]]
+					from = { ...from, v: 0, t: until }
 				}
 				// A stationary target stays the same while different arrival times are tested.
 				let previousTarget, previousWay
@@ -2321,7 +2333,7 @@ export class World {
 						this.ground.stats.late++
 						this.ground.stats.maxLagMs = Math.max(this.ground.stats.maxLagMs, J - truth.at(-1)[0])
 					}
-					if (prelude.length) bridgePhases.push([F, 'pushback'])
+					if (pushed) bridgePhases.push([F, 'pushback'])
 					// Still on its landing roll, it is landing until it has slowed to taxiing speed or left the runway, as the
 					// line draws it (VT-TQH, drawn on 09R at 200 km/h, said to be taxiing in).
 					const rolling = tr.role === 'arr' && from.v > EXIT_MS && this.ground.surface.onRunway(from.p)
@@ -2482,12 +2494,26 @@ export class World {
 			if (!this.drivable(round, here.dir, wb)) return undefined
 			lineUp = round
 		}
-		const taxi = drive(lineUp, F, { v0: here.v, v1: 0, cap: route ? this.cap : () => 6 }).slice(1)
-		const ready = taxi.at(-1)?.[0] ?? F
+		const opts = { v0: here.v, v1: 0, cap: route ? this.cap : () => 6 }
+		// Standing, it leaves no sooner than it was last heard standing there, and lines up no sooner than it must to go
+		// when the truth goes: lined up early, it stood on the runway under a landing (VT-TYC, drawn lined up on 09L for
+		// 78 s while VT-IMR landed over it; it was heard at the holding point until 64 s before it was heard entering).
+		let leave = F
+		if (here.v < 0.5) {
+			const stood = tr.fixes.findLast((f) => f.ground && f.gs < 1 && dist([f.x, f.y], hp) < 30)
+			leave = Math.max(leave, stood?.until ?? stood?.t ?? 0)
+			const want = Math.max(tr.plan.info.go ?? 0, last.ground ? 0 : heard)
+			if (want) leave = Math.max(leave, want - 3000 - drive(lineUp, 0, opts).at(-1)[0])
+		}
+		const taxi = drive(lineUp, leave, leave > F ? { ...opts, v0: 0 } : opts).slice(1)
+		const ready = taxi.at(-1)?.[0] ?? leave
 		// Never before the truth goes: heard lining up, it is given its moment on the runway (depart).
 		const go = Math.max(ready + 3000, tr.plan.info.go ?? 0, last.ground ? 0 : heard)
 		const [run, lift] = takeoff(lineUp.at(-1), u, go)
-		return { pts: [...taxi.slice(0, -1), [ready, ...lineUp.at(-1), 0, end.hdg], [go, ...lineUp.at(-1), 0, end.hdg], ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, 'taxi-out'], [ready, 'lined up'], [go, 'take-off'], [lift, 'climb']] }
+		// (Facing as it was last said to face there: its remembered way of travel can be older.)
+		const h = tr.line.findLast((q) => q[0] <= F && q[7] !== undefined && dist([q[1], q[2]], hp) < 1)?.[7] ?? here.h ?? (here.dir ? bearing([0, 0], here.dir) : undefined)
+		const wait = leave > F + 500 ? [[leave, ...hp, 0, ...(h === undefined ? [] : [h])]] : []
+		return { pts: [...wait, ...taxi.slice(0, -1), [ready, ...lineUp.at(-1), 0, end.hdg], [go, ...lineUp.at(-1), 0, end.hdg], ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, wait.length ? 'holding' : 'taxi-out'], ...(wait.length ? [[leave, 'taxi-out']] : []), [ready, 'lined up'], [go, 'take-off'], [lift, 'climb']] }
 	}
 
 	prune(now) {
