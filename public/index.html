@@ -33,8 +33,8 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 	/* The panel: a title with the time drawn, a welcome, the live line, the weather, three buttons, and rows that open. */
 	#hud { top: 12px; left: 12px; width: 300px; padding: 12px 14px; max-height: calc(100vh - 44px); overflow: auto; }
 	h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; flex: 1; }
-	h1 span { font-size: 13px; font-weight: 500; color: var(--soft); font-variant-numeric: tabular-nums; }
-	#hud-bar { display: flex; align-items: baseline; gap: 8px; }
+	h1 { white-space: nowrap; }
+	#hud-bar { display: flex; align-items: center; gap: 8px; }
 	#hud-bar .chev { display: none; }
 	.lead { margin: 6px 0 8px; }
 	.line { margin: 0 0 3px; }
@@ -126,13 +126,60 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 		#toast { bottom: 30px; }
 		#credit { left: 0; right: 0; bottom: 0; border-radius: 0; font-size: 10px; text-align: center; }
 	}
+	/* The compact button keeps the status available when the welcome card is dismissed. */
+	#hud:has(#flight-status[aria-expanded="true"]) .wait { display: none; }
+	#hud:has(#flight-status[aria-expanded="true"]) #trouble { display: none; }
+	#hud.open:has(#flight-status[aria-expanded="true"]) #trouble:not([hidden]) { display: block; }
+	#clock { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--soft); font-size: 12px; }
+	#flight-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 5px 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+	#flight-status::before { content: ""; width: 7px; height: 7px; background: #d58a1b; border-radius: 50%; }
+	#flight-status[data-mode="live"]::before { background: var(--good); }
+	#flight-status[data-mode="retry"]::before { background: var(--bad); }
+	#visit { bottom: calc(36px + env(safe-area-inset-bottom)); width: min(390px, 100% - 24px); left: 50%; transform: translateX(-50%); padding: 17px 18px; max-height: calc(100dvh - 120px); overflow: auto; }
+	.visit-heading { display: flex; align-items: center; gap: 10px; padding-right: 24px; min-height: 26px; }
+	#visit-title { margin: 0; font-size: 17px; line-height: 1.2; letter-spacing: -0.02em; }
+	#visit-time { font-size: 24px; font-variant-numeric: tabular-nums; line-height: 1; letter-spacing: -0.025em; color: var(--accent); }
+	#visit-detail { margin: 7px 0 13px; text-wrap: pretty; }
+	#visit-progress { display: block; width: 100%; height: 4px; border: 0; margin: 10px 0; appearance: none; background: var(--line); border-radius: 8px; overflow: hidden; }
+	#visit-progress::-webkit-progress-bar { background: transparent; }
+	#visit-progress::-webkit-progress-value { background: var(--accent); }
+	#visit-progress::-moz-progress-bar { background: var(--accent); }
+	#visit-close { position: absolute; right: 4px; top: 7px; background: transparent; border: 0; width: 40px; height: 40px; padding: 0; font-size: 22px; }
+	#visit-places { display: flex; gap: 7px; flex-wrap: wrap; }
+	#visit-places button, #visit-show { flex: auto; padding: 9px 7px; font-weight: 600; min-height: 40px; }
+	#visit-show { width: 100%; background: #185dc5; color: white; }
+	#visit-show:hover { background: #104da9; }
+	#intro .label { padding: 0 14px; }
+	#intro .label i { color: #37485d; font-size: 13px; }
+	#card:not([hidden]) ~ #visit, #toast:not([hidden]) ~ #visit { display: none; }
+	@media (min-width: 721px) and (max-width: 1040px) {
+		#visit { left: auto; right: 12px; transform: none; width: min(380px, 100% - 340px); }
+	}
+	@media (max-width: 720px) {
+		#hud.open ~ #visit { display: none; }
+		#visit { bottom: calc(29px + env(safe-area-inset-bottom)); }
+		#hud-bar { gap: 6px; }
+	}
+	@media (max-width: 355px) {
+		#clock { font-size: 10px; }
+		#visit { padding: 15px 12px; }
+		#visit-title { font-size: 15px; }
+		#visit-time { font-size: 19px; }
+	}
+	@media (max-height: 480px) {
+		#visit { padding: 10px 14px; }
+		#visit-close { top: 3px; }
+		#visit-detail { margin: 4px 0 7px; }
+		#intro .label { bottom: 5%; }
+	}
+	@media (prefers-reduced-motion: reduce) { #intro { transition: none; } }
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="base"></canvas><canvas id="tiles"></canvas><canvas id="over"></canvas><canvas id="models"></canvas><div id="grain"></div><canvas id="live"></canvas></div>
 
 <div id="hud" class="card">
-	<header id="hud-bar"><h1>Tiny BLR <span id="clock"></span></h1><span class="chev" aria-hidden="true">▾</span></header>
+	<header id="hud-bar"><h1>Tiny BLR</h1><button id="flight-status" aria-controls="visit" aria-expanded="false" title="Flight status">Connecting</button><span id="clock"></span><span class="chev" aria-hidden="true">▾</span></header>
 	<div id="hud-body">
 		<p id="welcome" class="lead">A small live model of Bengaluru airport. The aircraft are real. Click one to see where it’s going.</p>
 		<p id="live-line" class="line"></p>
@@ -176,6 +223,19 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 </div>
 <div id="toast" class="card" hidden></div>
 
+<section id="visit" class="card" aria-labelledby="visit-title" hidden>
+	<button id="visit-close" aria-label="Dismiss flight status">×</button>
+	<div class="visit-heading"><h2 id="visit-title"></h2><strong id="visit-time" role="timer"></strong></div>
+	<progress id="visit-progress" aria-label="Estimated wait elapsed" hidden></progress>
+	<p id="visit-detail"></p>
+	<div id="visit-places">
+		<button id="visit-terminal">Explore Terminal 2</button>
+		<button id="visit-runway">View runway</button>
+		<button id="visit-home" hidden>Reset view</button>
+	</div>
+	<button id="visit-show" hidden>Show me a plane →</button>
+</section>
+
 <div id="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · flight data <span id="credit-short">adsb.lol</span> · <a id="more" href="#credits">more</a></div>
 <div id="msg"></div>
 <!-- While the airport loads: an aircraft cruising over the clouds, then the clouds part. -->
@@ -190,7 +250,7 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 		</g>
 		<path d="M60 64 L60 76" stroke="#1b2a8a" stroke-width="3"/>
 	</svg>
-	<div class="label">Tiny BLR<span>Kempegowda International, Bengaluru</span><i id="intro-step">Loading the airport…</i></div>
+	<div class="label">Tiny BLR<span>Real flights over a miniature Bengaluru airport</span><i id="intro-step" role="status">Preparing the airport…</i></div>
 </div>
 <script type="module" src="app.js"></script>
 </body>

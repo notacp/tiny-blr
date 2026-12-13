@@ -7,6 +7,33 @@ import assert from 'node:assert/strict'
 import { createPoller, getJson, retryDelay, FIRST_MS, MAX_MS, JITTER, TIMEOUT_MS } from '../public/shared/net.js'
 import { linkLine, liveLine } from '../public/shared/cards.js'
 
+import { activeFlights, nextFlight, visitState } from '../public/shared/visit.js'
+import { fadeAt } from '../public/shared/skips.js'
+
+// The welcome panel estimates the first drawable flight, never the server's wake time.
+{
+	const area = (x, y) => Math.abs(x) <= 10 && Math.abs(y) <= 10
+	const tracks = [
+		{ ac: { path: [[101, 50, 0], [173.1, 1, 0]] } },
+		{ ac: { path: [[102, 1, 0]], skips: [[99, null]] } },
+		{ ac: { path: [[200, 3, 0]] } },
+		{ ac: {} },
+	]
+	assert.equal(nextFlight(tracks, 100, area, fadeAt), 74)
+	assert.equal(nextFlight(tracks, 201, area, fadeAt), undefined)
+	assert.equal(nextFlight([], 100, area, fadeAt), undefined)
+	const plane = { x: 0, y: 0, phase: 'taxi-in' }
+	assert.deepEqual(activeFlights([plane, { ...plane, parked: {} }, { ...plane, phase: 'parked' }, { ...plane, x: 20 }, { ...plane, fade: 0.2 }, { ...plane, shown: 0 }], area), [plane])
+	const waiting = { connected: true, behind: 120, waitS: 74 }
+	assert.equal(visitState(waiting).clock, '01:14')
+	assert.equal(visitState({ ...waiting, issue: 'Offline' }).clock, undefined)
+	assert.equal(visitState({ ...waiting, flights: 1, issue: 'Offline' }).key, 'retry')
+	assert.equal(visitState({ ...waiting, flights: 2 }).key, 'live')
+	assert.equal(visitState({ connected: true, gathering: true }).clock, undefined)
+	assert.equal(visitState({ connected: true, waitS: 0 }).key, 'quiet')
+	assert.equal(visitState({ connected: false }).key, 'asking')
+}
+
 function fakeClock() {
 	const timers = new Map()
 	let seq = 1

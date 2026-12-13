@@ -1,4 +1,5 @@
 // The page: keeps the picture of the map, asks the server what is where, and draws the aircraft over it.
+import { activeFlights, nextFlight, visitState } from './shared/visit.js'
 import { makeView, sunPosition, shadowOf, nightness, TILT } from './view.js'
 import { prepare, drawBase, drawBuilding, drawNames, drawSigns, drawLights } from './basemap.js'
 import { drawPlane, wheelbase } from './plane.js'
@@ -314,6 +315,7 @@ async function introUntilReady() {
 	await new Promise((r) => setTimeout(r, Math.max(0, INTRO_MIN_MS - (performance.now() - t0))))
 	baseDrawn = undefined
 	intro.classList.add('gone')
+	renderHud()
 	setTimeout(() => intro.remove(), 1200)
 }
 
@@ -340,6 +342,8 @@ function placeBase(now) {
 }
 
 function home() {
+	fly = undefined
+	$('visit-home').hidden = true
 	// Framed on the runways and aprons, the airport itself, rather than all of its fenced land.
 	const core = [...airport.runways.flatMap((r) => r.line), ...airport.aprons.flatMap((a) => a.poly)]
 	const b = core.length ? [Math.min(...core.map((p) => p[0])), Math.min(...core.map((p) => p[1])), Math.max(...core.map((p) => p[0])), Math.max(...core.map((p) => p[1]))] : airport.box
@@ -675,7 +679,7 @@ function frame(ts) {
 		}
 	}
 	if (fly) {
-		const k = Math.min(1, (ts - fly.t0) / 700)
+		const k = Math.max(0, Math.min(1, (ts - fly.t0) / 700))
 		const e = 1 - (1 - k) ** 3
 		view.cx = fly.from[0] + (fly.to[0] - fly.from[0]) * e
 		view.cy = fly.from[1] + (fly.to[1] - fly.from[1]) * e
@@ -1046,6 +1050,116 @@ const STALE_S = 300
 /** The time being drawn (ms): behind real time by the delay, as the aircraft are. */
 const drawnNow = () => serverNow() - (shownDelay ?? delay()) * 1000
 
+// One welcome per page. A warm start goes straight to the status button. Only visitors
+// who actually saw a wait get the short invitation when a flight becomes drawable.
+let visitStarted = false
+let visitOpen = false
+let visitPinned = false
+let visitUntil
+let visitMode
+let waitLength = 0
+
+function toggleVisit(open) {
+	visitOpen = open
+	$('visit').hidden = !open
+	$('flight-status').setAttribute('aria-expanded', String(open))
+}
+
+function renderVisit({ issue, waitS, gathering, flights = 0 } = {}) {
+	const state = visitState({ issue, connected: !!data, flights, waitS, gathering, behind: shownDelay ?? delay() })
+	const live = state.key === 'live'
+	const status = $('flight-status')
+	status.dataset.mode = state.key
+	status.setAttribute('aria-label', 'Flight status, ' + state.label)
+	setText('flight-status', state.label)
+	if (!visitStarted && $('intro') && !$('intro').classList.contains('gone')) return
+	if (!visitStarted) {
+		visitStarted = true
+		toggleVisit(!live)
+	}
+	if (state.key !== visitMode) {
+		visitUntil = live && visitOpen && !visitPinned ? performance.now() + 12000 : undefined
+		visitMode = state.key
+		waitLength = 0
+	}
+	if (visitUntil && performance.now() >= visitUntil && !$('visit').matches(':focus-within, :hover')) {
+		visitUntil = undefined
+		toggleVisit(false)
+	}
+	setText('visit-title', live && !visitUntil ? 'Flights over Bengaluru' : state.title)
+	setText('visit-detail', state.detail)
+	setText('visit-time', state.clock)
+	const progress = $('visit-progress')
+	progress.hidden = !state.seconds
+	if (state.seconds) {
+		waitLength = Math.max(waitLength, state.seconds)
+		progress.max = waitLength
+		progress.value = waitLength - state.seconds
+	}
+	$('visit-places').hidden = live
+	$('visit-show').hidden = !live
+	$('visit-terminal').hidden = !airport.buildings?.some((b) => b.name === 'Terminal 2')
+	$('visit-runway').hidden = !airport.runways.length
+}
+
+function closeVisit() {
+	visitPinned = false
+	visitUntil = undefined
+	toggleVisit(false)
+	$('flight-status').focus({ preventScroll: true })
+}
+
+$('visit-close').onclick = closeVisit
+$('flight-status').onclick = (e) => {
+	e.stopPropagation()
+	if (visitOpen && $('visit').getClientRects().length) return closeVisit()
+	$('hud').classList.remove('open')
+	select(undefined)
+	visitUntil = undefined
+	visitPinned = true
+	toggleVisit(true)
+	renderHud()
+	$('visit-close').focus({ preventScroll: true })
+}
+
+// Reuse the map camera. An explicit tap is the only thing that moves the view.
+function visitPoint(x, y, scale, z = 0) {
+	const cx = x * view.r[0] + y * view.r[1]
+	const cy = x * view.u[0] + y * view.u[1] + z
+	const to = [cx, cy, Math.min(scale, NEAREST_PX / dpr)]
+	if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		fly = undefined
+		Object.assign(view, { cx, cy, scale: to[2] })
+	} else fly = { t0: performance.now(), from: [view.cx, view.cy, view.scale], to }
+	touch()
+}
+
+$('visit-terminal').onclick = () => {
+	const poly = airport.buildings.find((b) => b.name === 'Terminal 2').poly
+	const centre = (i) => (Math.min(...poly.map((p) => p[i])) + Math.max(...poly.map((p) => p[i]))) / 2
+	visitPoint(centre(0), centre(1), Math.min(W / 500, 1.8))
+	$('visit-home').hidden = false
+}
+$('visit-runway').onclick = () => {
+	const line = airport.runways[0].line
+	const [x, y] = line[Math.floor(line.length / 2)]
+	visitPoint(x, y, Math.min(W / 700, 1.3))
+	$('visit-home').hidden = false
+}
+$('visit-home').onclick = home
+$('visit-show').onclick = () => {
+	if (livePoll.failures || troubleLine(data?.feeds)) return renderHud()
+	const available = activeFlights(items, inArea)
+	const plane = available.find((it) => it.speed > 1 && it.hit) ?? available.find((it) => it.speed > 1) ?? available[0]
+	if (!plane) return renderHud()
+	closeVisit()
+	select(plane.id)
+	visitPoint(plane.x, plane.y, 2, plane.z)
+	follow = true
+	renderCard()
+	$('close').focus({ preventScroll: true })
+}
+
 /**
  * The panel (docs/CARDS.md §3): on its face what the page is, the time drawn, what is going on and the weather; under
  * About the data, why it is behind and by how much, which sources answer and how much of adsb.lol's allowance is used.
@@ -1064,6 +1178,7 @@ function renderHud() {
 		setText('live-line', linkText ? undefined : 'Asking for the latest positions…')
 		$('live-line').classList.add('wait')
 		setText('trouble', linkText)
+		renderVisit({ issue: linkText })
 		return say(linkKey ?? 'asking', linkText ?? 'Asking for the latest positions.')
 	}
 	// Long out of touch, what was last heard is no longer worth showing: the aircraft go (their lines end where they were
@@ -1072,26 +1187,25 @@ function renderHud() {
 	if (livePoll.failures && ageS > behind + STALE_S && movers.size) movers.clear()
 	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
 	// empty until the drawn time reaches the first (ms).
-	const starts = [...movers.values()].map((e) => e.ac.path?.[0]?.[0]).filter((t) => t !== undefined)
-	const first = starts.length ? Math.min(...starts) * 1000 : undefined
+	const flights = activeFlights(items, inArea).length
 	const r = data.runways
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
-	const moving = items.filter((it) => !it.parked && it.phase !== 'parked').length
-	const waitS = behind > 15 && first > drawn ? Math.ceil((first - drawn) / 1000) : undefined
-	// Nothing to draw yet, and the model started following the airport (`watching`, ms) later than the time drawn: it
-	// has heard nothing from that far back, so the first aircraft come when the time drawn reaches its start.
-	const gatherS = behind > 15 && !starts.length && !items.length && data.watching > drawn ? Math.ceil((data.watching - drawn) / 1000) : undefined
-	const none = !items.length && !waitS && !gatherS
-	setText('live-line', liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving, parked: items.length - moving, waitS, gatherS, none }))
-	$('live-line').classList.toggle('wait', !!(waitS || gatherS))
+	const parked = items.filter((it) => it.parked || it.phase === 'parked').length
+	const waitS = behind > 15 && !flights ? nextFlight(movers.values(), drawn / 1000, inArea, fadeAt) : undefined
+	const gathering = !flights && !waitS && data.watching > drawn
+	const none = !flights && !parked && !waitS && !gathering
+	const line = gathering ? 'Gathering flight positions…' : liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving: flights, parked, waitS, none })
+	$('live-line').classList.toggle('wait', !!(waitS || gathering))
 	setText('wx', weatherLine(data.metar))
 	$('wx').title = data.metar?.raw ?? ''
 	const feedTrouble = troubleLine(data.feeds)
 	setText('trouble', linkText ?? feedTrouble)
-	say(linkKey ?? (feedTrouble ? 'feeds' : gatherS ? 'gathering' : waitS ? 'catching' : none ? 'none' : 'live'), linkText ?? feedTrouble ?? (gatherS ? `Gathering positions: the map catches up in about ${gatherS} seconds.` : waitS ? `Catching up: aircraft appear in about ${waitS} seconds.` : none ? 'No aircraft on the map just now.' : 'Aircraft are on the map.'))
+	renderVisit({ issue: linkText ?? feedTrouble, waitS, gathering, flights })
+	setText('live-line', linkText || feedTrouble ? undefined : line)
+	say(linkKey ?? (feedTrouble ? 'feeds' : gathering ? 'gathering' : waitS ? 'catching' : flights ? 'live' : 'none'), linkText ?? feedTrouble ?? (flights ? 'Aircraft are on the map. Open flight status to find a plane.' : line))
 	const used = Object.keys(POSITION_NAMES).filter((k) => data.feeds[k] && !data.feeds[k].off)
 	setText('credit-short', (used.length ? used : ['adsbLol']).map((k) => POSITION_NAMES[k]).join(', '))
-	if ($('d-data').open) setHtml('about', aboutData(behind, drawn, first))
+	if ($('d-data').open) setHtml('about', aboutData(behind, linkText || feedTrouble ? undefined : waitS))
 }
 
 /**
@@ -1142,7 +1256,7 @@ function lawLine() {
 }
 
 /** About the data: three or four short sentences, then the figures. */
-function aboutData(behind, drawn, first) {
+function aboutData(behind, waitS) {
 	const since = watchingSince()
 	const s = data.stats
 	const r = data.runways
@@ -1153,7 +1267,7 @@ function aboutData(behind, drawn, first) {
 		hosted ? `This page draws them ${Math.round(behind)} s behind, and only between places an aircraft was heard: it asks for positions less often than a copy run at home, so that one day’s allowance lasts.` : `They are drawn ${Math.round(behind)} s behind, so that each new position can be fitted in smoothly.`,
 		`On the ground the receivers often lose an aircraft for a minute or more (“not heard”); ${hosted ? 'it then waits where it was last heard' : 'it is then drawn along the way it was expected to go, and put right when it is heard again'}.`,
 		since ? `This model began watching at ${hm(since)}: it did not see what happened before then, and shows a parked aircraft only once it has heard it.` : undefined,
-		first > drawn && behind > 15 ? `It is still gathering what was heard: the first aircraft appear in about ${Math.ceil((first - drawn) / 1000)} s.` : undefined,
+		waitS ? `The first flight should appear in about ${waitS} seconds.` : undefined,
 	].filter(Boolean)
 	const mins = (v) => (v === undefined ? '–' : Math.round(v))
 	const at = (u) => u && `${u.id} (last seen ${hm(u.at)})`
@@ -1309,6 +1423,7 @@ $('more').onclick = (e) => {
 }
 $('b-labels').onclick = () => $('b-labels').classList.toggle('on', (labels = !labels))
 $('b-flip').onclick = () => {
+	fly = undefined
 	view.turn(view.up + 180)
 	touch()
 }
@@ -1477,12 +1592,14 @@ const lift = (e) => {
 stage.addEventListener('pointerup', lift)
 stage.addEventListener('pointercancel', lift)
 stage.addEventListener('wheel', (e) => {
+	fly = undefined
 	e.preventDefault()
 	zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.0018)))
 }, { passive: false })
 stage.addEventListener('dblclick', (e) => zoomAt(e.clientX, e.clientY, 1.8))
 window.addEventListener('keydown', (e) => {
-	if (e.key === 'Escape') select(undefined)
+	if (e.key === 'Escape' && visitOpen && $('visit').getClientRects().length) closeVisit()
+	else if (e.key === 'Escape') select(undefined)
 	else if (e.key === 'h') home()
 	else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4)
 	else if (e.key === '-') zoomAt(W / 2, H / 2, 1 / 1.4)
@@ -1510,11 +1627,13 @@ try {
 	const mapRequest = fetch(`/api/airport?v=${MAP_VERSION}`)
 	const groundRequest = loadGround()
 	const res = await mapRequest
+	$('intro-step').textContent = 'Loading the landscape…'
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
 	airport = prepare(await res.json())
 	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
 	if (airport.xplane) $('credit-more').append(document.createElement('br'), 'Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
 	airport.ground = await groundRequest
+	$('intro-step').textContent = 'Building the terminals…'
 	if (bake || !tilesOn()) {
 		airport.ground.field = await loadField().catch((err) => {
 			if (bake) throw err
@@ -1547,6 +1666,7 @@ try {
 } catch (e) {
 	if (e !== 'baking') {
 		dead = true
+		$('intro')?.remove()
 		livePoll.stop()
 		show(`Tiny BLR could not start: ${e.message}`)
 	}
