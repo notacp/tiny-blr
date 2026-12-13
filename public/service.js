@@ -10,6 +10,8 @@ const LANE_M = 1.6
 
 /** A waiting place is not used when the straight way from it onto the road passes this close (m) to something in `avoid`. */
 const AVOID_M = 4.5
+/** A waiting place joins its road square off it, unless that point is this near (m) an end of the road's stretch: then at the end. */
+const JOIN_END_M = 2
 
 /**
  * For `service` ({ roads: [{ a: [x, y], b: [x, y] }], parking: [{ pos }], driveOnLeft }), returns
@@ -37,10 +39,39 @@ export function serviceWays(service, avoid = []) {
 		let best = -1
 		let bd = max
 		nodes.forEach((n, i) => {
+			if (n.join) return
 			const d = Math.hypot(n.p[0] - p[0], n.p[1] - p[1])
 			if (d < bd) [bd, best] = [d, i]
 		})
 		return best
+	}
+	// Where a waiting place joins the roads: square off it onto the nearest road, a new point on it (`join`, never an
+	// aircraft's way in), not across to the nearest junction, which can lie in front of the next stand along.
+	const joinAt = (pos) => {
+		const end = nearest(pos, NEAR_ROAD_M)
+		let best = end < 0 ? NEAR_ROAD_M : Math.hypot(pos[0] - nodes[end].p[0], pos[1] - nodes[end].p[1])
+		let foot
+		for (const r of service.roads) {
+			const dx = r.b[0] - r.a[0], dy = r.b[1] - r.a[1]
+			const len = Math.hypot(dx, dy)
+			if (!len) continue
+			const along = ((pos[0] - r.a[0]) * dx + (pos[1] - r.a[1]) * dy) / len
+			const d = Math.abs((pos[0] - r.a[0]) * dy - (pos[1] - r.a[1]) * dx) / len
+			if (along <= JOIN_END_M || len - along <= JOIN_END_M || d >= best) continue
+			best = d
+			foot = { r, along, len, p: [r.a[0] + (along * dx) / len, r.a[1] + (along * dy) / len] }
+		}
+		if (!foot) return end
+		const i = node(foot.p)
+		nodes[i].join = foot
+		const [a, b] = [index.get(foot.r.a.join(',')), index.get(foot.r.b.join(','))]
+		nodes[a].to.push([i, foot.along])
+		nodes[i].to.push([b, foot.len - foot.along])
+		if (!foot.r.oneway) {
+			nodes[b].to.push([i, foot.len - foot.along])
+			nodes[i].to.push([a, foot.along])
+		}
+		return i
 	}
 	// Where each waiting place joins the roads.
 	const clear = (a, b) => avoid.every((p) => {
@@ -48,7 +79,7 @@ export function serviceWays(service, avoid = []) {
 		const k = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1)))
 		return Math.hypot(a[0] + d[0] * k - p[0], a[1] + d[1] * k - p[1]) > AVOID_M
 	})
-	const parks = service.parking.map((s) => ({ pos: s.pos, at: nearest(s.pos, NEAR_ROAD_M) })).filter((s) => s.at >= 0 && clear(s.pos, nodes[s.at].p))
+	const parks = service.parking.map((s) => ({ pos: s.pos, at: joinAt(s.pos) })).filter((s) => s.at >= 0 && clear(s.pos, nodes[s.at].p))
 	const side = service.driveOnLeft ? 1 : -1
 	const kept = new Map()
 	return (pos, c, away = false) => {
@@ -61,7 +92,8 @@ export function serviceWays(service, avoid = []) {
 			// opposite the nose instead of cutting diagonally through the next stand.
 			let access
 			let best = end < 0 ? NEAR_ROAD_M : Math.hypot(pos[0] - nodes[end].p[0], pos[1] - nodes[end].p[1])
-			for (const { a, b, oneway } of service.roads) {
+			for (const r of service.roads) {
+				const { a, b, oneway } = r
 				if (oneway) continue
 				const dx = b[0] - a[0], dy = b[1] - a[1]
 				const len = Math.hypot(dx, dy)
@@ -71,7 +103,9 @@ export function serviceWays(service, avoid = []) {
 				if (along < 25 || len - along < 25 || d >= best) continue
 				best = d
 				const p = [a[0] + along * dx / len, a[1] + along * dy / len]
-				access = { p, ends: [[index.get(a.join(',')), along], [index.get(b.join(',')), len - along]] }
+				// (And straight along it to where a waiting place joins the same stretch of road.)
+				const joins = nodes.flatMap((n, i) => (n.join?.r === r ? [[i, Math.abs(n.join.along - along)]] : []))
+				access = { p, ends: [[index.get(a.join(',')), along], [index.get(b.join(',')), len - along], ...joins] }
 			}
 			const cost = nodes.map(() => Infinity)
 			const next = nodes.map(() => -1)

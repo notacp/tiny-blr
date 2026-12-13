@@ -16,6 +16,17 @@ for (const vehicle of [0, 1]) {
 assert.equal(route([56, 105], 0), undefined)
 assert.equal(route([5, 12], 0, true)[0][0], 0)
 
+// A waiting place beside a long road joins it square off, not at the road's far junction: driven to a stand further
+// along, it never doubles back past the stand beside it (VT-NOV's baggage train, from its depot between stands 77A and
+// 78A, crossed in front of VT-IBB's nose at 77A to the junction and turned back: 86 s of contact, 13 Dec).
+const depot = serviceWays({ parking: [{ pos: [80, 8] }], roads: [{ a: [0, 0], b: [60, 0] }, { a: [60, 0], b: [300, 0] }] })
+for (const away of [false, true]) {
+	const way = depot([200, 21], 0, away)
+	const xs = (away ? way.slice().reverse() : way).map(([x]) => x)
+	assert.ok(xs.every((x, i) => !i || x >= xs[i - 1] - 2), `${away ? 'away' : 'in'}: ${JSON.stringify(way)}`)
+	assert.ok(Math.abs(xs[1] - 80) < 2, 'joined square off')
+}
+
 // A projected exit needs enough road for an approach in either direction.
 const oneWay = serviceWays({ parking: [{ pos: [0, 8] }], roads: [{ ...road, oneway: true }] })
 assert.deepEqual(oneWay([56, 21], 0, true)[0], [0, 0])
