@@ -14,6 +14,7 @@ Writes the new tiles and a preview to --out, never to public/; carparks.py-style
 
 usage: python3 tools/bake/repaint.py --building "Terminal 2" --out out/t2/nb3 [--model google/nano-banana-3/edit]
            [--resolution 4K] [--input 2K] [--seed N] [--no-mask] [--dry]
+       python3 tools/bake/repaint.py --out out/t2/nb3b --install   (lay a kept repaint into public/tiles-styled)
 FAL_KEY from the environment. --dry builds the window and mask and stops before any call. Needs Pillow and numpy.
 """
 import base64, io, json, math, os, sys, time, urllib.error, urllib.request
@@ -63,13 +64,15 @@ PROMPT = ' '.join([
 MASKED = '--no-mask' not in sys.argv
 PROMPT_WHOLE = ' '.join([
 	'Repaint this image as a hand-drawn illustration of a miniature model airport seen from above at an angle, in a',
-	'clean isometric map style: flat painted colours with soft shading, and a thin dark ink outline on every edge of every',
-	'building, roof, wall, eave, skylight, planter, canopy, road, kerb and tree. Most of the picture is already painted in',
-	'this style: the large building in the middle is a plain 3D render; make it match. It is one piece of a larger map, so',
-	'treat it as a crop: keep the composition, scale and framing exactly the same. Keep every roof edge, skylight, planter,',
-	'eave, wall, window band, road and marking exactly where it is, at the same size and shape, in the same colours. Add',
-	'small plausible detail on the building: rooftop units and vents, mullions on the glass, plants in the planters. Do not',
-	'add aircraft, vehicles, people, text, numbers or labels. No border.',
+	'clean isometric map style: flat painted colours with soft shading, and hairline outlines in a darker shade of each',
+	"surface's own colour, never black, no heavier than the outlines on the roads and buildings already painted around it.",
+	'Most of the picture is already painted in this style: the large building in the middle is a plain 3D render; make it',
+	'match. It is one piece of a larger map, so treat it as a crop: keep the composition, scale and framing exactly the',
+	'same. Keep every roof edge, skylight, planter, eave, wall, window band, road and marking exactly where it is, at the',
+	'same size and shape, in the same colours. Add only a few small rooftop units with short pipe runs, mullions on the',
+	'glass, and plants in the planters. Do not add posts, columns, legs or supports under or beside any part of the',
+	'building; walls meet the ground directly. Draw each skylight once. Do not add aircraft, vehicles, people, text,',
+	'numbers or labels. No border.',
 ])
 
 airport = json.load(open(os.path.join(root, 'data/airport.json')))
@@ -127,6 +130,30 @@ def data_uri(img, fmt):
 	img.save(buf, fmt, **({'quality': 95} if fmt == 'JPEG' else {}))
 	return f'data:image/{fmt.lower()};base64,' + base64.b64encode(buf.getvalue()).decode()
 
+
+if '--install' in sys.argv:
+	# Lays a kept repaint's tiles (--out) into public/tiles-styled, then the coarser tiles over them and the manifest's
+	# `made`, as carparks.py does. The tiles replaced are copied to <out>/before/ first.
+	import importlib.util, shutil
+	spec = importlib.util.spec_from_file_location('carparks', os.path.join(root, 'tools/bake/carparks.py'))
+	carparks = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(carparks)
+	names = sorted(f[:-5] for f in os.listdir(os.path.join(OUT, '0')) if f.endswith('.webp'))
+	os.makedirs(os.path.join(OUT, 'before'), exist_ok=True)
+	for n in names:
+		shutil.copy2(os.path.join(styled_dir, f'{n}.webp'), os.path.join(OUT, 'before', f'{n}.webp'))
+		shutil.copy2(os.path.join(OUT, '0', f'{n}.webp'), os.path.join(styled_dir, f'{n}.webp'))
+	styled = json.load(open(os.path.join(root, 'public/tiles-styled/manifest.json')))
+	made, changed = [], names
+	for z in range(1, len(styled['tiles'])):
+		changed = sorted({'_'.join(str(int(v) // 2) for v in n.split('_')) for n in changed} & set(styled['tiles'][z]))
+		for n in changed:
+			carparks.parent(z, n)
+			made.append(f'{z}/{n}')
+	styled['made'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+	json.dump(styled, open(os.path.join(root, 'public/tiles-styled/manifest.json'), 'w'))
+	print(f'{len(names)} tiles laid into public/tiles-styled, {len(made)} coarser tiles made again')
+	raise SystemExit(0)
 
 os.makedirs(OUT, exist_ok=True)
 styled, plain = window(styled_dir, plain_dir), window(plain_dir)
