@@ -383,3 +383,46 @@ drawn (58).
 | 7, vehicle under or through an aircraft or vehicle | 2 → 2 | 2 → 2 | 3 → 10.5 | 0 → 0 | 0 → 0 | 0 → 0 |
 | 7, vehicle in a building | 7914 → 7911 | 7914 → 7911 | 7984 → 8048 | 10914 → 10914 | 10914 → 10914 | 10914 → 10914 |
 | 9, a breach where it was not heard | 1 → 0.5 | 1 → 0.5 | 0 → 0.5 | 0 → 0 | 0 → 0 | 0 → 0 |
+
+### 8.6 Combined airport and movement checks (13 Dec 2026)
+
+Use the full checkout, including `authored/vobl-stands.json`, and the local X-Plane layout and aircraft
+identities. Without the stand file the model silently uses no blocking rules and the page has no stand
+guidance list. That changes which aircraft park together and which service vehicles meet.
+
+The combined branch keeps both the movement cases and the deployment tests in `npm test`. All 18 test
+scripts passed. On the standard positions replay the vehicle test measured 10.25 s of vehicle contact
+(limit 16 s) and 1.75 s of bridge contact (limit 2.5 s). These are seconds with any contact in the row.
+The laws tables below count time for each pair separately.
+
+Run `node test/turnaround.mjs` for the last stretch of the positions fixture with ground updates every
+90 seconds. This needs Playwright Chromium and X-Plane. The test checks the fuel truck and belt loader
+at the depot and catches a new catering dispatch during VT-IIW's pushback. Vehicles already working
+can still drive away. With the same stand rules and 0.5-second sampling, the laws harness measured the
+following on that stretch.
+
+| Change | Vehicle contact, pair-seconds | Longest pair, seconds |
+|---|---:|---:|
+| Geometry and movement combined | 159 | 77.5 |
+| Wait for a returning vehicle using the same depot | 102.5 | 77.5 |
+| Also stop new dispatches once the departure order is set | 26.5 | 4.5 |
+
+The real recording in §8.3 stays local. Replay it with
+`node tools/harness/laws.mjs --polls data/positions-hosted-2026-12-13.ndjson --pause 60 --modes 3 --no-shots`.
+
+| Measure on the 65-minute recording | Movement branch (§8.3) | Combined |
+|---|---:|---:|
+| Aircraft drawn | 58 | 58 |
+| Aircraft overlapping, pair-seconds | 36.5 | 36.5 |
+| Vehicle contacts with aircraft or vehicles, pair-seconds | 6,695 | 96.5 |
+| Vehicles inside building footprints, vehicle-seconds | 74,927 | 22,435.5 |
+
+Both before and after the final dispatch change, the combined replay had 2,128.3 aircraft-seconds of
+skip fades, no aircraft hidden by the pavement check and no duplicate addresses. VT-IBB at stand 77A
+and the VT-NOV baggage train account for 86 of the 96.5 contact seconds. The worst road vehicle was
+bus 738 near map coordinates (1143, -1746). These results still fail the zero-breach goal of §2.
+The stand 26 entry removes one gap on the positions fixture. The earlier gap between (397, 452)
+and (296, 501) remains without a verified connection between the lanes.
+
+The browser checks use local replay servers. They do not measure capacity on Cloudflare. Existing
+baked tiles were used for the visual check and still need refreshing for the changed pavement and road.

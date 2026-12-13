@@ -1577,6 +1577,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				for (let j = 0; j < TWO_STATE.length; j++) kind.part(n, PART.travel + j, undefined)
 				const crew = []
 				SERVICE.forEach((name, c) => {
+					// Once pushback clearance begins, only vehicles already on
+					// the departure list can still be at work or on their way back.
+					const departure = leaving.get(it.id)
+					if (departure && !departure.order.has(c)) return
 					const spot = kind.crewAt[c]
 					const comes = spot && since !== undefined && (s > 0.45 || probe) && (REMOTE_ONLY.includes(name) ? stood.remote : turnarounds || ((hash >>> (c * 4)) & 15) / 16 < SERVICE_CHANCE[c])
 					const id = `${it.id} ${c}`
@@ -1661,14 +1665,18 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						leave.back = under ? 0 : run
 						leave.run = at(leave.back)
 						leave.stand = at(round) - leave.run
-						drives.set(key, (drive = { ...pace([...pts, ...stand], { cruise: SERVICE_MS }), run, preX: pre[0], leave }))
+						drives.set(key, (drive = { ...pace([...pts, ...stand], { cruise: SERVICE_MS }), run, preX: pre[0], leave, depot: way?.[0].join() }))
 					}
 					// Not yet out while where it would come out is taken: it comes out once that has moved on.
 					if (due < 1 && !leaving.has(it.id)) {
 						const g = facing(drive, 0, SERVICE_AHEAD_M)
 						const start = crewRect(kind.crewBox[c], stood, ...along(drive, 0), Math.atan2(-g[1], g[0]))
-						if (crewLast.some((o) => !(o.own === it.id && o.c === c) && overlap([start], [o.rect], -CREW_GAP_M))) {
-							holds.set(id, { ...hold, lag: (hold?.lag ?? 0) + dtB, rate: 0 })
+						// The short access between a depot and the road is shared in
+						// both directions. A returning vehicle clears it before the
+						// next one sets out. Never recall a truck already on the road.
+						const returning = (!hold || hold.queued) && drive.depot && crewLast.some((o) => o.returning === drive.depot)
+						if (returning || crewLast.some((o) => !(o.own === it.id && o.c === c) && overlap([start], [o.rect], -CREW_GAP_M))) {
+							holds.set(id, { ...hold, queued: true, lag: (hold?.lag ?? 0) + dtB, rate: 0 })
 							return
 						}
 					}
@@ -1769,7 +1777,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					const path = off > 0 ? [drive.leave, reached(drive.leave, off) + 6] : [drive, back !== undefined ? reached(drive, drive.total - back) - 6 : reached(drive, Math.max(0, due)) + 6]
 					const g = facing(path[0], path[1], SERVICE_AHEAD_M)
 					const next = crewRect(kind.crewBox[c], stood, ...along(path[0], path[1]), Math.atan2(-g[1], g[0]))
-					crewNow.push({ own: it.id, c, key: `${it.id} ${c}`, rect, next, coming: off <= 0 && back === undefined && due < drive.total, standing: off <= 0 && back === undefined && due >= drive.total })
+					crewNow.push({ own: it.id, c, key: `${it.id} ${c}`, rect, next, returning: off > 0 || back !== undefined ? drive.depot : undefined, coming: off <= 0 && back === undefined && due < drive.total, standing: off <= 0 && back === undefined && due >= drive.total })
 					if (probe) lay(kind.crewBox[c], ...onAircraft(stood, x, z), stood.hdg - yaw / D, { cls: 'crew', kind: name, id: `${it.id} ${name}`, own: it.id, spot: off <= 0 && back === undefined && due >= drive.total })
 				}
 				// On its way in, each waits short of any other aircraft's way, as road traffic does (traffic.js giveWay), behind
@@ -1788,7 +1796,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					// A delay changes progress along the route, never queue priority. If the
 					// lead truck stops, a later truck must still wait behind it.
 					const ahead = [...rects.filter((o) => o.c !== v.c && (o.standing || SERVICE_DUE_S[o.c] < SERVICE_DUE_S[v.c])).map((o) => o.rect), ...others]
-					holds.set(v.id, { ...v.hold, ...waitFor(v.drive, reached(v.drive, Math.max(0, v.due)), stood, kind.crewBox[v.c], it.id, v.hold, dtB, ahead, v.id) })
+					holds.set(v.id, { ...v.hold, queued: false, ...waitFor(v.drive, reached(v.drive, Math.max(0, v.due)), stood, kind.crewBox[v.c], it.id, v.hold, dtB, ahead, v.id) })
 				}
 				// Gone from its stand with nothing of its turnaround left there: it is forgotten.
 				if (!it.serviced && !still && stood) {
