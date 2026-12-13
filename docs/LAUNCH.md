@@ -374,26 +374,43 @@ every request the Worker answered from its own memory, which is most of them.
 - Tested just below, at and above each step, with no figures, stale figures, a new UTC day, a failed delivery and a
   skipped step (`test/usage.mjs`).
 
-**To switch it on (not done):**
-1. **Token.** In the Cloudflare dashboard, create an API token with only *Account → Account Analytics → Read*, for
-   this one account.
-   - Put it and the account ID in `local/usage.env`: `CF_ACCOUNT_ID=…` and `CF_API_TOKEN=…`. That file is never
-     committed.
-   - The token goes nowhere else: not the Worker, not the page.
-2. **Check the query.** Run the report once by hand and look at the figures beside the dashboard's Workers
-   analytics. The field names `datetimeHour` and `date_geq` are from the documentation's examples. If Cloudflare
-   rejects them, the report prints its error and shows the figures as UNKNOWN.
-3. **A schedule.** For example `crontab -e`, then
-   `*/30 * * * * cd ~/Projects/tiny-blr && set -a && . local/usage.env && node tools/usage/report.mjs --alert >> local/usage.log 2>&1`.
-   - This runs only while the Mac is awake. A sleeping Mac skips runs and catches up at the next one; with
+**How it is switched on (12 Dec 2026: steps 1 to 3 done, step 4 not):**
+1. **Token.** `local/usage.env` holds `CF_ACCOUNT_ID=…` and `CF_API_TOKEN=…`, readable only by the owner and never
+   committed. The token goes nowhere else: not the Worker, not the page.
+   - The token in use now is borrowed from another project and can do more than read analytics. Replace it with one
+     that has only *Account → Account Analytics → Read*, for this one account, and edit the one line.
+   - If the token stops working (expired, revoked or rotated), the report says the figures cannot be read, once a
+     day, and exits 1.
+2. **Check the query.** Done: the first real run was accepted (`datetimeHour` and `date_geq`). Its figures were
+   140 Worker and 471 Durable Object requests on 12 Dec at 20:00 IST.
+3. **A schedule: a macOS LaunchAgent**, `~/Library/LaunchAgents/com.tinyblr.usage.plist` (not in the repository).
+   - It runs every 30 minutes (`StartInterval` 1800) and once at login (`RunAtLoad`).
+   - Each run is `cd ~/Projects/tiny-blr`, then `set -a; . local/usage.env`, then
+     `node tools/usage/report.mjs --alert`.
+   - Node is named by its full path, `~/.local/share/fnm/node-versions/v25.9.0/installation/bin/node`, since a
+     LaunchAgent does not get the shell's PATH. If fnm removes that version, the runs fail and say so in the log;
+     change the path in the plist.
+   - Output and errors are appended to `local/usage.log`: about 1 KB a run, about 60 KB a day. Each run starts with a
+     `--- YYYY-MM-DD HH:MM UTC` line.
+   - It runs only while the Mac is awake. Unlike cron, a run missed while the Mac sleeps happens once on waking. With
      de-duplication, a late warning is sent once.
    - For warnings while the Mac sleeps, the same command needs an always-on machine, or a scheduled GitHub Action
      with the token as a repository secret. That is a decision for the owner.
-4. **Delivery.** Without `USAGE_WEBHOOK` the warnings are printed (into the log above). To be told, set
-   `USAGE_WEBHOOK` in `local/usage.env` to a webhook of your choosing, for example a Slack incoming webhook or
+   - Commands:
+
+     ```sh
+     launchctl print gui/$(id -u)/com.tinyblr.usage | grep -E 'state|last exit'   # is it loaded, how did it end
+     launchctl kickstart gui/$(id -u)/com.tinyblr.usage                            # run it now
+     launchctl bootout gui/$(id -u)/com.tinyblr.usage                              # stop it
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tinyblr.usage.plist  # start it again
+     tail -30 local/usage.log                                                     # the latest reports
+     ```
+
+4. **Delivery (not done).** Without `USAGE_WEBHOOK` the warnings are only written to `local/usage.log`. To be told,
+   set `USAGE_WEBHOOK` in `local/usage.env` to a webhook of your choosing, for example a Slack incoming webhook or
    ntfy.sh. It is POSTed `{ "text": … }`. It needs the recipient set up first. No message has been sent.
 
-The alerts are not active until steps 1 to 4 are done, and a test warning has been seen to arrive.
+Until step 4 is done and a test warning has been seen to arrive, the warnings are kept in the log, not sent.
 
 ### 6.3 Capacity
 
