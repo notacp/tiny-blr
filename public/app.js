@@ -1701,7 +1701,7 @@ function bakeTile(i, j) {
 
 /**
  * The mask of tile (i, j), as a PNG data URL the tile's size: white where something stands on the ground (a
- * building, house, mast, lamp post or parked car, all drawn by the 3D layer; not the trees, see models.js shadows()),
+ * building, house, mast or lamp post, all drawn by the 3D layer; not the trees or parked cars, see models.js shadows()),
  * black where the ground shows.
  * tools/bake/compose.py takes the ground from the bake and only what stands on it from the restyle (docs/SEAMS.md).
  */

@@ -1,5 +1,5 @@
-// Renders the mask of every baked tile: white where something stands on the ground (buildings, trees, houses, masts,
-// lamp posts, parked cars), black where the ground shows. compose.py uses it to take the ground from the bake and
+// Renders the mask of every baked tile: white where something stands on the ground (buildings, houses, masts, lamp
+// posts; not the trees or parked cars, which come from the bake), black where the ground shows. compose.py uses it to take the ground from the bake and
 // only what stands on it from the restyle (docs/SEAMS.md §3.2). Writes out/mask/{i}_{j}.png.
 //
 // usage: with the bake server running (as for bake.mjs)

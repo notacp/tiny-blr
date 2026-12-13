@@ -1472,12 +1472,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
+			// Left out of the bake's mask as the trees are: they stand where parking.js lays them out now, not where they
+			// were painted, so compose.py takes them from the bake.
 			for (const mesh of cars) {
-				mesh.visible = mesh.userData.shade.visible = !onTiles && s > 0.3
+				mesh.visible = mesh.userData.shade.visible = !onTiles && !masking && s > 0.3
 				mesh.userData.shade.count = mesh.count
 			}
 			showBoundaries?.(s)
-			bayLines.visible = !onTiles && s > 0.5
+			bayLines.visible = !onTiles && !masking && s > 0.5
 			// Painted lines are not lit by the scene's lights: they darken with the night by hand.
 			bayLines.material.color.set(BAY_PAINT).multiplyScalar(1 - 0.7 * night)
 			// Far out over the tiles, the tiles show the trees, houses and lamp posts. (The trees and posts beyond the
@@ -1886,8 +1888,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 
 		/**
 		 * Whether the shadows are laid on the ground. Off for the bake's mask, which is of what stands on the ground and
-		 * was painted by the image model: so the trees are left out of it too (they stand where the canopy map puts them
-		 * now, not where they were painted: tools/bake/compose.py takes them from the bake).
+		 * was painted by the image model: so the trees and the parked cars and their bays are left out of it too (they
+		 * stand where the canopy map and parking.js put them now, not where they were painted: tools/bake/compose.py
+		 * takes them from the bake).
 		 */
 		shadows(on) {
 			composite.visible = on
