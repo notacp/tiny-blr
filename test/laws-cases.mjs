@@ -17,6 +17,8 @@
 //   curve from there ran 43 m on and came back, drawn rolling backwards for 17 s. Here with made-up reports.
 // - VT-TYC again: heard standing at 09L's holding point until 64 s before it was heard entering the runway, it was
 //   drawn creeping off from long before, and lined up on 09L for 78 s while VT-IMR landed over it (law 5).
+// - VT-BWQ (13 Dec hosted recording): held there in turn, it was rolling off when its take-off was learnt, and the
+//   nearest runway entrance could not be driven into from where it was: it was faded out for 142 s.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES } from '../src/world.mjs'
@@ -158,5 +160,21 @@ const f = field(airport)
 	assert.ok(moved < 0.5, `moved ${moved.toFixed(1)} m off the holding point while still heard standing there`)
 	const next = at(tr.line, F + 140_000).p
 	assert.ok(Math.hypot(next[0] + 1134, next[1] + 931) < 2, `not at its next report on time: ${next}`)
+}
+// 7. Rolling south from 09L's holding point when its take-off is learnt: it lines up through an entrance it can drive
+// into, not the nearest one (down the west link to the runway's end, a turn back of 155°), and is not faded out.
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	Object.assign(world, { hosted: true, expectedGapMs: 30_000, lateMs: 45_000, delayMs: 150_000 })
+	const now = Date.UTC(2026, 11, 13, 10, 0)
+	const F = now - 146_500
+	const fix = (x, y, t, gs, trk, ground = true, z = 0) => ({ x, y, t, gs, dir: trk, trk, ground, z, src: 'adsbLol' })
+	// Made-up reports, as VT-BWQ was heard: standing at the holding point, rolling on 09L, then climbing away.
+	const tr = { hex: 'aaaaa5', reg: 'VTTSV', type: 'A20N', cat: 'A3', role: 'dep', heard: F + 140_000, firstGround: F - 300_000, fixes: [Object.assign(fix(-1138, -822, F - 80_000, 0, 180), { until: F - 13_000 }), fix(-990, -959, F + 72_000, 15.2, 90), fix(4699, -943, F + 146_000, 100.8, 90, false, 1189)], line: [[F - 80_000, -1138, -822, 0, 0, 0, 0, 180], [F - 13_000, -1138, -822, 0, 0, 0, 0, 180], [F, -1147, -845, 0, -0.4, -2.6, 0]] }
+	tr.plan = { start: [F + 72_000, -990, -959, 0, 15.2, 0, 0], pts: [[F + 146_000, 4699, -943, 1189, 100.8, 0, 0]], phases: [[F - 80_000, 'holding']], info: { go: F + 71_400 } }
+	world.tracks.set(tr.hex, tr)
+	world.splice(tr, now)
+	assert.ok(!tr.skips?.length, `faded out from ${(tr.skips?.[0]?.[0] - F) / 1000} s`)
+	assert.ok(tr.phases.some(([, p]) => p === 'lined up') && tr.phases.some(([, p]) => p === 'take-off'), JSON.stringify(tr.phases))
 }
 console.log('laws cases: ok')

@@ -2466,34 +2466,45 @@ export class World {
 			return { pts: [...pre, ...run.filter((q) => q[0] <= lift + 8000)], dir: u, phases: [[F, go > F + 500 ? 'lined up' : 'take-off'], [go, 'take-off'], [lift, 'climb']] }
 		}
 		const along = Math.max(0, dot([hp[0] - end.pos[0], hp[1] - end.pos[1]], u))
-		const spot = [end.pos[0] + u[0] * along, end.pos[1] + u[1] * along]
+		const near = [end.pos[0] + u[0] * along, end.pos[1] + u[1] * along]
 		// Enter the runway through a connected entrance, even when the last
-		// surface report was far back on a parallel taxiway.
+		// surface report was far back on a parallel taxiway. The nearest first; where that cannot be driven into from
+		// where it is, the next (VT-BWQ, rolling south from 09L's holding point: the nearest led down the west link to the
+		// runway's end and a turn back of 155°, and it was faded out for 142 s instead of lining up from the east link).
 		const start = this.nodeFor(hp, here.dir)
-		const entry = this.g.nearest(spot, 100, (i) => this.g.onRunway[i])
-		const route = off > 75 && this.g.taxi(start, entry, { usage: this.usage, allow: this.onward(hp, here.dir, here.v), runwayCost: 4 })
-		if (off > 75 && !route) return undefined
-		// Stop following the graph at the first runway node. Routing back along
-		// the runway towards the projection of the old report would reverse the rollout.
-		let lineUp = [hp, spot]
-		if (route) {
-			const k = route.path.findIndex((i) => this.g.onRunway[i])
-			const entryPoint = this.g.nodes[route.path[k]]
-			const s = dot([entryPoint[0] - end.pos[0], entryPoint[1] - end.pos[1]], u)
-			spot[0] = end.pos[0] + s * u[0]
-			spot[1] = end.pos[1] + s * u[1]
-			lineUp = this.taxiFrom(hp, here.dir, route.path.slice(0, k + 1))
-		}
-		lineUp.push([spot[0] + u[0] * 30, spot[1] + u[1] * 30])
-		if (!route) lineUp = this.turnFirst(lineUp, here.dir ?? u)
-		// A line-up it can drive, its corner onto the runway rounded if need be; else none (splice then skips, §3).
-		// (VT-YAI, 30 Nov stretch, hosted: turned square onto 09L at its centreline, and rolled backwards round the corner.)
+		const first = this.g.nearest(near, 100, (i) => this.g.onRunway[i])
+		const others = off > 75 ? this.g.nodes.map((q, i) => i).filter((i) => i !== first && this.g.onRunway[i] && dist(this.g.nodes[i], near) < 150).sort((i, j) => dist(this.g.nodes[i], near) - dist(this.g.nodes[j], near)).slice(0, 5) : []
 		const wb = size(tr.type, tr.cat).wheelbase
-		if (!this.drivable(lineUp, here.dir, wb)) {
-			const round = fillet(lineUp, 30)
-			if (!this.drivable(round, here.dir, wb)) return undefined
-			lineUp = round
+		let lineUp
+		let route
+		for (const entry of [first, ...others]) {
+			route = off > 75 && this.g.taxi(start, entry, { usage: this.usage, allow: this.onward(hp, here.dir, here.v), runwayCost: 4 })
+			if (off > 75 && !route) continue
+			// Stop following the graph at the first runway node. Routing back along
+			// the runway towards the projection of the old report would reverse the rollout.
+			const spot = [...near]
+			let way = [hp, spot]
+			if (route) {
+				const k = route.path.findIndex((i) => this.g.onRunway[i])
+				const entryPoint = this.g.nodes[route.path[k]]
+				const s = dot([entryPoint[0] - end.pos[0], entryPoint[1] - end.pos[1]], u)
+				spot[0] = end.pos[0] + s * u[0]
+				spot[1] = end.pos[1] + s * u[1]
+				way = this.taxiFrom(hp, here.dir, route.path.slice(0, k + 1))
+			}
+			way.push([spot[0] + u[0] * 30, spot[1] + u[1] * 30])
+			if (!route) way = this.turnFirst(way, here.dir ?? u)
+			// A line-up it can drive, its corner onto the runway rounded if need be; else none (splice then skips, §3).
+			// (VT-YAI, 30 Nov stretch, hosted: turned square onto 09L at its centreline, and rolled backwards round the corner.)
+			if (!this.drivable(way, here.dir, wb)) {
+				const round = fillet(way, 30)
+				if (!this.drivable(round, here.dir, wb)) continue
+				way = round
+			}
+			lineUp = way
+			break
 		}
+		if (!lineUp) return undefined
 		const opts = { v0: here.v, v1: 0, cap: route ? this.cap : () => 6 }
 		// Standing, it leaves no sooner than it was last heard standing there, and lines up no sooner than it must to go
 		// when the truth goes: lined up early, it stood on the runway under a landing (VT-TYC, drawn lined up on 09L for
