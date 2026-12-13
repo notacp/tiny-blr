@@ -1,0 +1,37 @@
+// Test every active lane for a full traversal, including the long roads passing through T1.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { trafficFor, SIZE, vehicleAt } from '../public/traffic.js'
+import { cornersOf, field } from '../public/shared/laws.js'
+
+const airport = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url)))
+const terminals = field({ buildings: airport.buildings.filter((b) => /^Terminal [12]$/.test(b.name)) })
+const traffic = trafficFor(airport)
+let hidden = 0, visible = 0, through = 0
+const tested = new Set()
+for (const c of traffic.vehicles) {
+	const lane = traffic.lanes[c.lane]
+	const key = c.lane + '/' + c.kind
+	if (lane.off || tested.has(key)) continue
+	tested.add(key)
+	const [a, b] = SIZE[c.kind]
+	let before = false, covered = false, after = false
+	for (let t = 0.001; t < lane.pace.total; t += 0.1) {
+		const at = vehicleAt(traffic, c, lane.psi + c.slot * lane.h + t, 1)
+		if (!at) {
+			hidden++
+			if (before) covered = true
+			continue
+		}
+		if (covered) after = true
+		before = true
+		visible++
+		const angle = at.hdg * Math.PI / 180
+		const f = [Math.sin(angle), Math.cos(angle)]
+		const rect = cornersOf({ o: [at.x, at.y], f, r: [f[1], -f[0]], a, b })
+		assert.equal(terminals.building([rect]), undefined, 'terminal crossing on lane ' + c.lane)
+	}
+	if (after) through++
+}
+assert.ok(through > 0 && hidden > 0 && visible > hidden)
+console.log({ visible, hidden, through })

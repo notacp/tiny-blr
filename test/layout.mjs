@@ -83,3 +83,5 @@ assert.deepEqual(boundaryRuns({}), [])
 assert.deepEqual(airport.barriers.map((b) => b.osm).sort(), [1389717032, 251882750, 252746837])
 assert.ok(boundaryRuns(airport).some((r) => r.kind === 'verge'))
 console.log('Layout OK, 311 yard cars removed, other lots unchanged, road openings clear.', xp ? 'Equipment clearance ' + clearance.toFixed(1) + ' m.' : 'No X-Plane pack.')
+
+await import('./terminal-roads.mjs')
