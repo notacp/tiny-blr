@@ -183,7 +183,7 @@ for (const file of files) {
 				}
 				for (const v of list) {
 					if (!VEHICLES.has(v.cls)) continue
-					const hit = f.building(v.rects.map(cornersOf))
+					const hit = f.building(v.rects.map(cornersOf), v.z1)
 					if (hit) count('7 building', v.id, si, k, `${v.cls} ${v.kind} in ${hit.name ?? 'a building'}`, v.o)
 				}
 				was = now

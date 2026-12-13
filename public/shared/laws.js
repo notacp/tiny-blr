@@ -96,8 +96,16 @@ export function meet(P, Q) {
 export const cornersOf = (q) => [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([sa, sb]) => [q.o[0] + q.f[0] * q.a * sa + q.r[0] * q.b * sb, q.o[1] + q.f[1] * q.a * sa + q.r[1] * q.b * sb])
 
 /**
+ * A building mapped as a roof (OpenStreetMap building=roof: a canopy over a forecourt, a fuel station or a bus stop) is
+ * drawn as a slab this thick (m) under its top, open beneath (aircraft3d.js buildBuildings). What is lower than its
+ * underside passes under it.
+ */
+export const CANOPY_M = 1.2
+
+/**
  * The map's pavement, runways, stands and buildings, indexed for the checks: { onPavement(p), onRunway(p),
- * nearStand(p) (m to the nearest stand), building(polys) (the first building any of the polygons meets, or undefined) }.
+ * nearStand(p) (m to the nearest stand), building(polys, top) (the first building any of the polygons meets, or
+ * undefined; with `top`, the height of what the polygons outline (m), a canopy it fits under is left out) }.
  */
 export function field(airport) {
 	const pave = new Map() // cell -> [{ a, b, half } segments | { poly }]
@@ -121,14 +129,14 @@ export function field(airport) {
 	for (const a of airport.taxiPavements ?? []) put(pave, boxOf(a.poly), { poly: a.poly })
 	for (const a of airport.aprons ?? []) put(pave, boxOf(a.poly, slack), { poly: a.poly })
 	for (const s of airport.stands ?? []) put(pave, boxOf([s.pos], LIMITS.standM), { a: s.pos, b: s.pos, half: LIMITS.standM })
-	for (const b of airport.buildings ?? []) put(build, boxOf(b.poly), { poly: b.poly, box: boxOf(b.poly), name: b.name ?? b.kind })
+	for (const b of airport.buildings ?? []) put(build, boxOf(b.poly), { poly: b.poly, box: boxOf(b.poly), name: b.name ?? b.kind, under: b.kind === 'roof' ? b.h - CANOPY_M : 0 })
 	const on = (grid, p) => (grid.get(keyOf(p)) ?? []).some((q) => (q.poly ? inside(p, q.poly) : toSegment(p, q.a, q.b) <= q.half))
 	const stands = airport.stands ?? []
 	return {
 		onPavement: (p) => on(pave, p),
 		onRunway: (p) => on(runway, p),
 		nearStand: (p) => stands.reduce((m, s) => Math.min(m, Math.hypot(p[0] - s.pos[0], p[1] - s.pos[1])), Infinity),
-		building(polys) {
+		building(polys, top) {
 			const box = boxOf(polys.flat())
 			const seen = new Set()
 			for (const k of cellsOf(box))
@@ -136,6 +144,7 @@ export function field(airport) {
 					if (seen.has(b)) continue
 					seen.add(b)
 					if (b.box[0] > box[2] || b.box[2] < box[0] || b.box[1] > box[3] || b.box[3] < box[1]) continue
+					if (top !== undefined && top <= b.under) continue
 					if (polys.some((p) => meet(p, b.poly))) return b
 				}
 		},

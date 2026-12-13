@@ -11,6 +11,7 @@ import * as THREE from './vendor/three.min.js'
 import { size, known, QUADS, PROPS, WINGLETS, LAYOUT } from './shared/types.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { STATUE, ATC_TOWER, T2 } from './shared/landmarks.js'
+import { CANOPY_M } from './shared/laws.js'
 
 const REAR_ENGINED = new Set(['CRJ7', 'CRJ9', 'E35L', 'GLF6', 'GL7T', 'CL60', 'C56X', 'C68A', 'F2TH', 'F900', 'GA5C'])
 const WIDEBODY = (S) => S > 44
@@ -1240,9 +1241,9 @@ export function buildBuildings(buildings) {
 		const ring = b.poly.at(-1)[0] === b.poly[0][0] && b.poly.at(-1)[1] === b.poly[0][1] ? b.poly.slice(0, -1) : b.poly
 		const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
 		const canopy = b.kind === 'roof'
-		const g = new THREE.ExtrudeGeometry(shape, { depth: canopy ? 1.2 : b.h, bevelEnabled: false })
+		const g = new THREE.ExtrudeGeometry(shape, { depth: canopy ? CANOPY_M : b.h, bevelEnabled: false })
 		g.rotateX(-Math.PI / 2)
-		if (canopy) g.translate(0, b.h - 1.2, 0)
+		if (canopy) g.translate(0, b.h - CANOPY_M, 0)
 		// Walls and roof take different colours: the roof faces point up.
 		const key = b.name && WALLS[b.name] ? b.name : b.kind
 		const wall = new THREE.Color().setStyle(WALLS[key] ?? WALLS.building)

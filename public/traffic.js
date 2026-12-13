@@ -15,7 +15,7 @@
 // stop is held back by `lag` seconds, and makes them up again, a little faster, once clear.
 // Ground metres: x east, y north. Shared by the 3D layer (models.js), which draws them.
 import { pace, reached, along, facing } from './pace.js'
-import { field } from './shared/laws.js'
+import { field, cornersOf } from './shared/laws.js'
 import { overlap } from './shared/footprint.js'
 
 /** Vehicles per km in each direction, and speed in m/s, by road class. */
@@ -33,6 +33,10 @@ const WIDTH = { motorway: 16, trunk: 14, primary: 12, secondary: 10, tertiary: 9
 const LANE_MIN_M = 1.7
 /** Each kind's half length and half width (m), as modelled (tools/models/*.py), for keeping them apart. */
 export const SIZE = { car: [2.4, 0.96], cab: [2.3, 0.91], bus: [6.05, 1.3], ops: [2.25, 0.92], tractor: [1.63, 0.71], apronbus: [7, 1.54], fuel: [3.78, 1.45] }
+/** Each kind's height (m), as modelled (public/models/vehicles.json; a car the tallest of its kinds, the SUV). */
+export const HEIGHT = { car: 1.81, cab: 1.59, bus: 3.3, ops: 1.7, tractor: 1.98, apronbus: 3.35, fuel: 2.57 }
+/** Where a lane passes so close to a wall that its vehicle would sweep through it still (in a bend, say), a smaller one drives it. */
+const SMALLER = { bus: 'car', apronbus: 'ops', fuel: 'ops' }
 /** Headways and phases are counted in slots this long (s). */
 const SLOT_S = 8
 /** At least this much road (m) between one vehicle's back and the next one's front, at the slowest bend. */
@@ -190,10 +194,65 @@ export function trafficFor(airport, near = () => true) {
 		}
 	}
 	const traffic = { lanes, vehicles }
+	// The buildings no vehicle is drawn in: all but the terminals, which are coverTerminalRoads'.
+	const walls = field({ buildings: (airport.buildings ?? []).filter((b) => !/^Terminal [12]$/.test(b.name)) })
+	fitBetweenWalls(walls, lanes, vehicles)
 	headway(traffic)
 	phases(traffic)
 	coverTerminalRoads(airport, lanes)
+	coverBuildingRoads(walls, lanes)
 	return traffic
+}
+
+/** The rectangle (laws.js cornersOf's corners) of a vehicle `half` ([half length, half width], m) `s` m along lane `p`'s pace, facing as vehicleAt has it. */
+function rectAt(p, s, [a, b]) {
+	const [x, y] = along(p, s)
+	const f = facing(p, s, AHEAD_M)
+	const l = Math.hypot(f[0], f[1]) || 1
+	const u = [f[0] / l, f[1] / l]
+	return cornersOf({ o: [x, y], f: u, r: [u[1], -u[0]], a, b })
+}
+
+/**
+ * Where a vehicle would be drawn partly in a building its lane's middle stays out of (a wall beside the road, a long
+ * vehicle's corner swinging over one in a bend), the next smaller kind drives that lane (SMALLER): a city bus on a
+ * service road between buildings is a car there. What still touches a wall is hidden as coverBuildingRoads hides a road
+ * through a building. (Moving such a lane towards its road's middle was tried: it brings the two ways' vehicles
+ * together, and phases then takes whole lanes off.) Changes `vehicles` (kind).
+ */
+function fitBetweenWalls(walls, lanes, vehicles) {
+	const touches = (p, [a, b], top) => {
+		for (let s = 0; s <= p.length; s += p.step) if (walls.building([rectAt(p, s, [a, b])], top) && !walls.building([rectAt(p, s, [0.05, 0.05])], top)) return true
+		return false
+	}
+	for (const c of vehicles) {
+		const lane = lanes[c.lane]
+		if (lane.whole) continue
+		while (SMALLER[c.kind] && touches(lane.pace, SIZE[c.kind], HEIGHT[c.kind])) c.kind = SMALLER[c.kind]
+	}
+}
+
+/**
+ * A road mapped through or into a building other than a terminal (a covered drive, a loading bay; the map does not say
+ * which), or a lane still touching a wall (fitBetweenWalls): as in coverTerminalRoads, no part of a vehicle is drawn in the building, and it keeps its timing either side.
+ * Each pace point is checked with the lane's biggest vehicle, half a pace step longer at each end for the way it moves
+ * between points. A canopy is passed under, drawn, by what fits under it (`lane.top`, the tallest on the lane).
+ */
+function coverBuildingRoads(walls, lanes) {
+	for (const lane of lanes) {
+		if (lane.off || lane.whole || !lane.size) continue
+		const { pace: p } = lane
+		const half = [lane.size[0] + p.step / 2, lane.size[1] + 0.1]
+		for (let i = 0; i * p.step <= p.length; i++) {
+			if (!walls.building([rectAt(p, i * p.step, half)], lane.top)) continue
+			const spans = (lane.covered ??= [])
+			const from = Math.max(0, (i - 1) * p.step)
+			const to = (i + 1) * p.step
+			const last = spans.at(-1)
+			if (last && last[1] >= from) last[1] = Math.max(last[1], to)
+			else spans.push([from, to])
+		}
+	}
 }
 
 // The flat road data includes covered stretches through T1. Keep the same timing on either
@@ -235,6 +294,7 @@ function headway({ lanes, vehicles }) {
 		const p = lane.pace
 		const mine = on[i]
 		lane.size = mine.reduce((m, c) => [Math.max(m[0], SIZE[c.kind][0]), Math.max(m[1], SIZE[c.kind][1])], [0, 0])
+		lane.top = Math.max(0, ...mine.map((c) => HEIGHT[c.kind]))
 		const gap = 2 * lane.size[0] + GAP_M
 		// The fewest slots behind the one in front at which, wherever the front one is, the next is GAP_M behind its back.
 		let m = 1

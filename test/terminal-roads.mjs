@@ -1,11 +1,15 @@
-// Test every active lane for a full traversal, including the long roads passing through T1.
+// Test every active lane for a full traversal, including the long roads passing through T1: no part of any vehicle is
+// drawn in any building, a canopy (building=roof) excepted for what fits under it (laws.js CANOPY_M).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { trafficFor, SIZE, vehicleAt } from '../public/traffic.js'
+import { trafficFor, SIZE, HEIGHT, vehicleAt } from '../public/traffic.js'
 import { cornersOf, field } from '../public/shared/laws.js'
 
 const airport = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url)))
 const terminals = field({ buildings: airport.buildings.filter((b) => /^Terminal [12]$/.test(b.name)) })
+const buildings = field(airport)
+const canopies = airport.buildings.filter((b) => b.kind === 'roof')
+let underCanopy = 0
 const traffic = trafficFor(airport)
 let hidden = 0, visible = 0, through = 0
 const tested = new Set()
@@ -30,8 +34,13 @@ for (const c of traffic.vehicles) {
 		const f = [Math.sin(angle), Math.cos(angle)]
 		const rect = cornersOf({ o: [at.x, at.y], f, r: [f[1], -f[0]], a, b })
 		assert.equal(terminals.building([rect]), undefined, 'terminal crossing on lane ' + c.lane)
+		const hit = buildings.building([rect], HEIGHT[c.kind])
+		assert.equal(hit, undefined, `${c.kind} on lane ${c.lane} in ${hit?.name} at ${at.x.toFixed(0)},${at.y.toFixed(0)}`)
+		if (field({ buildings: canopies }).building([rect])) underCanopy++
 	}
 	if (after) through++
 }
-assert.ok(through > 0 && hidden > 0 && visible > hidden)
-console.log({ visible, hidden, through })
+assert.ok(through > 0 && hidden > 0 && visible > 50 * hidden)
+// Vehicles still drive under the forecourt canopies, drawn: they are not hidden there.
+assert.ok(underCanopy > 0)
+console.log({ visible, hidden, through, underCanopy })
