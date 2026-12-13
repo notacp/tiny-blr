@@ -64,6 +64,11 @@ export function makeMover() {
 			if (speed <= 1 && m.hdg === undefined) {
 				const soon = at(ac.path, t + 8, 1).p
 				way = [soon[0] - pos[0], soon[1] - pos[1]]
+				// Going nowhere soon: the way it came, from the line's past, rather than north (a page opened while it stands).
+				for (let back = 2; Math.hypot(way[0], way[1]) <= 1 && back <= 120 && t - back >= ac.path[0][0]; back += 2) {
+					const was = at(ac.path, t - back, 1).p
+					way = [pos[0] - was[0], pos[1] - was[1]]
+				}
 			}
 			if (Math.hypot(way[0], way[1]) > 1) {
 				const want = Math.atan2(way[0], way[1]) / D

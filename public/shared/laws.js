@@ -10,8 +10,16 @@ import { unit, angDiff } from './geo.js'
 
 const KMH = 1 / 3.6
 export const LIMITS = {
-	/** m: below this an aircraft is on the ground (tools/harness/overlaps.mjs GROUND_M). */
+	/**
+	 * m: below this an aircraft is on the ground or skimming it, for where it may be (pavement, buildings) and how fast
+	 * it may go (tools/harness/overlaps.mjs GROUND_M).
+	 */
 	groundM: 1,
+	/**
+	 * m: above this its wheels are off the ground, for whether a phase of flight fits (law 4): a line holds an aircraft
+	 * on the ground at exactly 0 (public/shared/line.js), and one lifting off is flying from the moment it leaves it.
+	 */
+	wheelsOffM: 0.05,
 	/** m/s, 10 km/h: a tug pushes back at walking pace; airline and handling procedures cap it at about 5 to 10 km/h. */
 	pushback: 10 * KMH,
 	/** m/s, 60 km/h (about 32 kt): the usual company limit for taxiing on a straight taxiway is 30 kt; less in turns. */
@@ -164,7 +172,7 @@ export function breaches(it, was, dt, f) {
 	if (it.phase === 'pushback' && f.nearStand(p) > L.pushbackNearStand) out.push({ law: 4, why: 'pushed back far from any stand' })
 	if (TAXIING.has(it.phase) && !f.onPavement(p)) out.push({ law: 4, why: `${it.phase} off pavement` })
 	if (ON_RUNWAY.has(it.phase) && !runway) out.push({ law: 4, why: `${it.phase} off the runway` })
-	if (ABOVE_GROUND.has(it.phase) && ground) out.push({ law: 4, why: `${it.phase} on the ground` })
+	if (ABOVE_GROUND.has(it.phase) && it.z < L.wheelsOffM) out.push({ law: 4, why: `${it.phase} on the ground` })
 	if (!was || dt <= 0) return out
 	const d = [it.x - was.x, it.y - was.y]
 	const v = Math.hypot(d[0], d[1]) / dt
@@ -175,7 +183,9 @@ export function breaches(it, was, dt, f) {
 		const fw = unit(it.hdg)
 		if (it.phase !== 'pushback' && (d[0] * fw[0] + d[1] * fw[1]) / dt < -L.backwards) out.push({ law: 6, kind: 'backwards', why: `rolling backwards at ${Math.round(v * 3.6)} km/h` })
 		if (turn > L.pivotTurn && v < L.pivotSpeed) out.push({ law: 6, kind: 'pivot', why: `turning ${Math.round(turn)} °/s at ${v.toFixed(1)} m/s` })
-	} else if (!ground) {
+	}
+	// In the air, or coming down to the ground or leaving it in this frame: how fast its height changes.
+	if (!ground || was.z >= L.groundM) {
 		const vz = (it.z - was.z) / dt
 		if (Math.abs(vz) > L.climb) out.push({ law: 8, why: `${vz > 0 ? 'climbing' : 'sinking'} ${Math.round(Math.abs(vz))} m/s` })
 		if (it.z > L.turnAboveM && was.z > L.turnAboveM && turn > L.turn) out.push({ law: 8, why: `turning ${turn.toFixed(1)} °/s` })

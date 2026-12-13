@@ -136,7 +136,7 @@ usual way to each apron). Learn those from what has been heard, and use them whe
 
 ## 8. Results
 
-### 7.1 The first table, before any fix (12 Dec 2026)
+### 8.1 The first table, before any fix (12 Dec 2026)
 
 `node tools/harness/laws.mjs` (limits in `public/shared/laws.js`), on every recording in `tools/fixtures`
 (positions, igo384l, vtifr, vtyav; the last two are synthetic), a frame every 0.5 s. Each cell: seconds the law is
@@ -183,3 +183,150 @@ The worst of each, as the harness found them (pictures in `out/laws/part*/`):
 
 **Not run.** `data/positions.ndjson` (the server's own 11 Dec recording, about 3 hours drawn): too long for every
 mode here.
+
+### 8.2 §5 steps 2 and 3: the skip, then law by law (13 Dec 2026, branch `laws`)
+
+On main at 1c86403 (with Codex's ee21660 and 1c30380), against the branch. The harness was first corrected for the
+review's findings, so the "before" figures are not §8.1's: hosted stretches no longer overlap in time (each runs on
+200 s at most up to the next), law 4 asks "above the ground" of the wheels (over 5 cm), law 8 checks the frame an
+aircraft reaches or leaves the ground, law 9 allows for the distance flown since a report. It also counts what any
+hiding costs: aircraft drawn, seconds faded by a skip, seconds hidden by the page's own checks.
+
+Seconds each law is broken, summed over aircraft, over the four recordings in `tools/fixtures`; main → branch:
+
+| law | npm | npm, g30s | npm, g90s | hosted | hosted, g30s | hosted, g90s |
+|---|---|---|---|---|---|---|
+| aircraft-seconds drawn | 15766 → 15766 | 16170 → 16170 | 16142 → 16142 | 21398 → 21581 | 20013 → 20195 | 18540 → 18907 |
+| aircraft drawn | 48 → 48 | 48 → 48 | 48 → 48 | 46 → 46 | 46 → 46 | 46 → 46 |
+| aircraft-seconds faded (§3) | 0 → 36.1 | 0 → 27.9 | 0 → 16.4 | 0 → 1014 | 0 → 1002 | 0 → 821 |
+| aircraft-seconds hidden by page checks | 0 → 0.5 | 0 → 1 | 0 → 71.8 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 1, off pavement | 2 → 1 | 2 → 1 | 0 → 73 | 0 → 0 | 0 → 0 | 205 → 0 |
+| 2, in a building | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 3, over the speed for its phase | 28 → 3.5 | 24 → 1.5 | 0.5 → 2 | 41 → 4.5 | 22.5 → 0.5 | 6 → 1 |
+| 4, phase and place disagreeing | 9 → 1 | 8 → 0.5 | 6.5 → 0.5 | 1 → 0.5 | 17 → 0 | 91 → 0.5 |
+| 5, one address drawn twice | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 5, pairs within 150 m on a runway at speed | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 6, rolling backwards | 2 → 0 | 3.5 → 0 | 1.5 → 0 | 0 → 0 | 4 → 0.5 | 0 → 0.5 |
+| 6, pivots on the spot | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| 6, aircraft overlapping | 0 → 0 | 17.5 → 17.5 | 0 → 0 | 7.5 → 0 | 7 → 0 | 6 → 0 |
+| 7, vehicle under or through an aircraft or vehicle | 15.5 → 26 | 138 → 143 | 20 → 391 | 4.5 → 4.5 | 4.5 → 6.5 | 8 → 7 |
+| 7, vehicle in a building | 33911 → 33911 | 33869 → 33869 | 33968 → 34014 | 58829 → 58811 | 58829 → 58828 | 58829 → 58810 |
+| 8, in the air beyond an airliner | 50 → 43 | 50 → 43 | 50 → 43 | 0 → 0 | 0 → 0 | 3.5 → 0 |
+| 9, a breach where it was not heard | 80 → 47.5 | 75 → 45 | 51.5 → 118 | 33 → 5 | 37.5 → 0.5 | 302 → 1.5 |
+
+The same aircraft are drawn in every mode, as long or longer. Faded by §3's skip: 0.2 % of the time drawn under
+`npm start`, 4 to 5 % hosted (VT-IIW alone about a fifth, below).
+
+**What was wrong, and the fix** (src/world.mjs unless said):
+
+- **The skip (§3).** Where no lawful way joins where an aircraft is drawn to where it was heard, it rests, fades out
+  over a second and fades in on its truth: hosted at the first place it was heard (on the ground or in the air)
+  after it faded, and on through each place heard since; else no sooner than 2 s on. Sent as `skips` with each
+  aircraft; the page and `tools/replay.mjs` fade by them (`public/shared/skips.js`) and draw a returning aircraft
+  afresh (mover, trailing wheels, separation, timed by the moment drawn); the card says "We lost track of it for a
+  minute". The fade is a dithered discard in the model's shaders through a spare per-aircraft value
+  (`public/models.js`): no sorting of parts, no cost when whole. The straight-line fall-back is not restored, and
+  the line is kept as it was up to F through a skip too: what the page has drawn is never changed.
+- **VT-IIW (backwards; Codex's finding).** A join is accepted only if it can be driven (`drivable`): the nose wheel
+  follows it, the main wheels trail it as `public/motion.js` has them, the nose wheel is never steered more than 75°
+  off the body, and it turns no more than 450° in all. The hook of about 120° in 5 m is rejected and VT-IIW skips.
+  Its long fade (about 200 s hosted) is a map gap: on the graph, the only way west from its stand is a 1,083 m loop
+  east, where it was heard going west. That is Codex's (airport fixture geometry).
+- **VT-YBG (off the paving; Codex's finding).** A line at rest now says which way the body faces, from the trailing
+  main wheels (`src/ground.mjs` `bodyAt`), not the way the line was going (mid-turn they differ); a skip's fade-in
+  says the way it was heard going; `src/ground.mjs` no longer takes a heading from the chord across a skip; a fresh
+  mover with nothing ahead looks back along the line. A fresh page drew it at 1803,753 facing 0° with two wheels on
+  the grass; now 284°, all on the paving.
+- **801970 (law 5, the real recording).** Left on a stand under its registration (VT-NOV) and heard again with none,
+  it was not found by its address, and was drawn twice for 20 minutes, parked and moving. Parked aircraft are now
+  found and cleared by address too, in the model and on the page.
+- **VT-ICT and VT-YAK; VT-NHM and VT-IBB (overlap).** Hosted, an aircraft held at its last report on the ground,
+  heard rolling there, fades out when one heard since is to be drawn over the ground it covers (footprints, as law 6
+  counts), or within 40 m, unless it stands on a stand: it has gone on unheard. It comes back where heard again.
+- **Phases (laws 3, 4).** After every re-plan the phases from F on are made to fit the line (`fitPhases`, sampled
+  at its points and every 2 s): flying, a phase of flight; on the ground, a ground one; rolling fast on a runway,
+  landing or take-off; landing, lining up or take-off only on a runway. (VT-TQH and VT-IZD "taxiing in" on their
+  landing rolls; VT-EXV "taxiing out" on its take-off roll; VT-ILY "taxiing" 5 km out, climbing; VT-IYH "final" on
+  09L.) The catch-up pace is 15 m/s: at 16 the curve through its points ran to 61 km/h.
+- **VT-IYH.** A hosted coast in the air no longer sinks below 60 m; where it ends it fades out unless heard again.
+- **VU-MPZ (law 8).** A reported height that would need a climb or sink over 25 m/s from the last is a bad height and
+  is taken only that far (positions placed by timing, repeated times under newer heights).
+- **VT-YAK and VT-YAI (backwards).** A taxi-in or taxi-out route through a fork too sharp to drive (checked as it is
+  laid, corners rounded) is searched again counting turns (`g.taxi`); a taxi-in none of whose routes can be driven
+  taxis as far as it can and stops (put on its stand later if heard no more). A line-up that cannot be driven is
+  rounded, or skipped.
+- **Recorder** (`worker/field.mjs`): records only when `RECORD` is `1`, after the poll is taken in and paced; a
+  failure there is logged and never fails the alarm.
+
+**The page's own checks (§4.3), in part.** `public/app.js` checks each aircraft drawn four times a second with
+`public/shared/laws.js`, counts the seconds each law is broken since the page opened ("Drawing checked" in About the
+data), and fades out an aircraft while it is off the paving or in a building. The harness still checks it as if
+shown and reports the seconds hidden. Cost: 0.23 ms a check for 60 aircraft. **Not done:** sending the counts and the
+last twenty breaches to the Worker, which needs a write endpoint on the public API (the page only reads): the owner's
+decision, with the launch work's rate limit.
+
+**The replay** (`tools/replay.mjs`, positions; aircraft / frames rolling backwards / frame speed steps):
+
+| | main | branch |
+|---|---|---|
+| `npm start` | 36 / 62 / 54 | 36 / 0 / 41 |
+| hosted, delivered late (`--hosted --page-every 15000 --kept 30000`) | 30 / 835 / 43 | 30 / 63 / 11 |
+| … ground every 30 s | 31 / 576 / 45 | 31 / 0 / 8 |
+| … ground every 90 s | 27 / 61 / 4 | 27 / 0 / 3 |
+
+Overlap seconds and pivots are 0 in all. The 835 is Codex's figure, which was right: my earlier 62 for that command
+was the plain run (zsh passed the options as one word). The 63 left are VT-YAK, drawn backwards only by the replay:
+it keeps its old delay across the recording's pause and draws ahead of where the model froze the line; the harness,
+a fresh page per stretch, does not.
+
+**Model cost** (the standard recording, ms a poll, the machine otherwise idle; it varies by 10 to 20 % run to run):
+`npm start` 6.0 to 7.0 on main, 6.6 to 7.4 on the branch; hosted 3.1 to 3.4, against 3.6 to 4.3. Most of it is
+`fitPhases` and the drivability checks.
+
+### 8.3 The real hosted recording (§4.4)
+
+The Worker under `wrangler dev` (`RECORD=1`, the keys from `.env`) recorded 65 minutes on 13 Dec, 14:46 to 15:51
+IST: 289 polls, 3,069 reports (adsb.lol 1,531, FlyItalyADSB 1,538), 60 aircraft, 42 heard on the ground. Kept in
+`data/positions-hosted-2026-12-13.ndjson`, not in git: it carries FlyItalyADSB's data (CC BY-SA) and adsb.lol's
+(ODbL), and committing it to the public repository publishes it. Whether it may join `tools/fixtures` is the
+owner's call. Laws, hosted as recorded (`--pause 60`: its polls come 16 to 30 s apart, which the default 20 s would
+take for pauses):
+
+| hosted, as recorded (13 Dec, 65 min) | main | branch |
+|---|---|---|
+| aircraft-seconds drawn | 81532 | 76811 |
+| aircraft drawn | 57 | 58 |
+| aircraft-seconds faded (§3) | 0 | 2128 |
+| aircraft-seconds hidden by the page's checks | 0 | 0 |
+| 1, off pavement | 0 | 0 |
+| 2, in a building | 0 | 0 |
+| 3, over the speed for its phase | 650 (16) | 17 (6) |
+| 4, phase and place disagreeing | 4 (8) | 1 (2) |
+| 5, one address drawn twice | 0 | 0 |
+| 5, pairs within 150 m on a runway at speed | 156 (24) | 9.5 (2) |
+| 6, rolling backwards | 13 (1) | 18 (3) |
+| 6, pivots on the spot | 0.5 (1) | 0.5 (1) |
+| 6, aircraft overlapping | 3224 (77) | 36.5 (4) |
+| 7, vehicle under or through an aircraft or vehicle | 5 (2) | 6695 (14) |
+| 7, vehicle in a building | 72484 (108) | 74927 (123) |
+| 8, in the air beyond an airliner | 0 | 2 (1) |
+| 9, a breach where it was not heard | 635 (24) | 18 (7) |
+
+Drawn 6 % less of the time: 2.6 % faded by skips, the rest aircraft let go sooner once faded. One more aircraft is
+drawn (58).
+
+### 8.4 Left, and whose
+
+- Law 7, vehicles in Terminal 1: five mapped roads run through its outline (Codex: Terminal 1 roads).
+- Law 7, turnaround vehicles meeting (6,695 s on the real recording, 391 s `npm start` ground every 90 s): at stand
+  13 the turnaround's belt loader and ground power unit, and its catering truck and fuel dispenser, are laid on each
+  other (VT-NHR, VT-IZD). Main showed none of it because it left those aircraft standing on taxiway Q unheard; the
+  branch puts them on their stand. The models layer's turnaround at that stand.
+- `test/vehicle-overlaps.mjs` fails (vehicle × vehicle 21.25 s, at most 16): VT-IFZ now reaches stand 90 about 56 s
+  sooner, and its bus meets an airside vehicle there. The vehicle code is unchanged; the limit was not raised.
+- Law 1, A4O-MG (72 s, `npm start` ground every 90 s): holding where taxiway A11 bends onto 09L, two wheels outside
+  the paving the map gives that bend. The page hides it. A map question at that corner.
+- Law 8, VU-MPZ turning 13.7 °/s (43 s): positions placed by timing, with no track.
+- Law 6: VT-BWW and VT-IIH overlapping 17.5 s (igo384l, `npm start` ground every 30 s), as before; VT-ICT one
+  0.5 s frame; VT-TYC rolling back at 8 km/h (17 s, the real recording).
+- `test/laws.mjs` therefore still fails, and is not in `npm test`.

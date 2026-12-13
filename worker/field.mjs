@@ -165,8 +165,8 @@ export class Field extends DurableObject {
 			const got = await this.positions(now)
 			const t = Date.now()
 			w.ingest(got.reports, t)
-			if (this.env.RECORD) this.record(t, got)
 			this.pace(now)
+			if (this.env.RECORD === '1') this.record(t, got)
 			this.note('take', Date.now() - t)
 		} else if (w.waiting()) {
 			told.kind = 'more'
@@ -243,17 +243,23 @@ export class Field extends DurableObject {
 	}
 
 	/**
-	 * What a poll received, kept to be replayed (tools/replay.mjs --polls), only when RECORD is set: under wrangler dev,
+	 * What a poll received, kept to be replayed (tools/replay.mjs --polls), only when RECORD is 1: under wrangler dev,
 	 * in worker/.dev.vars, never deployed. One line per poll as npm start writes data/positions.ndjson ({ now, reports },
 	 * every source's reports as it sent them, before any merging, each marked with its source in `src`), plus the
 	 * sources asked. Kept in the object's own SQLite (table rec, the last REC_POLLS); tools/data/hosted-rec.mjs writes
 	 * them out.
 	 */
 	record(now, got) {
-		const sql = this.ctx.storage.sql
-		sql.exec('CREATE TABLE IF NOT EXISTS rec (id INTEGER PRIMARY KEY, line TEXT)')
-		sql.exec('INSERT INTO rec (line) VALUES (?)', JSON.stringify({ now, asked: got.asked, reports: got.reports }))
-		sql.exec('DELETE FROM rec WHERE id <= (SELECT MAX(id) FROM rec) - ?', REC_POLLS)
+		// (After the poll is taken in and paced: a failure here must not fail the alarm, which would be retried and ask
+		// the sources again.)
+		try {
+			const sql = this.ctx.storage.sql
+			sql.exec('CREATE TABLE IF NOT EXISTS rec (id INTEGER PRIMARY KEY, line TEXT)')
+			sql.exec('INSERT INTO rec (line) VALUES (?)', JSON.stringify({ now, asked: got.asked, reports: got.reports }))
+			sql.exec('DELETE FROM rec WHERE id <= (SELECT MAX(id) FROM rec) - ?', REC_POLLS)
+		} catch (e) {
+			console.log(JSON.stringify({ record: 'failed', error: e.message }))
+		}
 	}
 
 	/**

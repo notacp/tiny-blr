@@ -6,6 +6,9 @@ import { size } from '../public/shared/types.js'
 import { angDiff, bearing, dist, unit } from '../public/shared/geo.js'
 import { at } from '../public/shared/line.js'
 
+/** ms of a line's past followed to find which way the body faces (bodyAt): long enough to come out of any turn. */
+const BODY_MS = 30_000
+
 export function groundChecks(airport, graph) {
 	// The map draws a paved pad along each stand lead-in. A 24 m strip
 	// follows the centre of that pad on maps without apron polygons.
@@ -63,8 +66,11 @@ export function groundChecks(airport, graph) {
 	// Return the first unsafe sample, including its starting segment. Sampling uses
 	// the velocities as well as the chord, so even a loop with coincident ends is checked.
 	function inspect(tr, line, from) {
-		let rear, hdg, lastDir, lastTime, sampled
+		let rear, hdg, lastDir, lastTime, sampled, across
 		const base = size(tr.type, tr.cat).wheelbase
+		// Inside a skip (docs/LAWS.md §3) nothing is drawn: the line there only joins where it faded out to where it fades
+		// in, and is not a way it goes. It comes back facing the way it then goes, with no wheels trailing from before.
+		const hidden = (t) => (tr.skips ?? []).some(([a, b]) => t > a && (b === null || t < b))
 		for (let i = 1; i < line.length; i++) {
 			const a = line[i - 1], b = line[i]
 			if (b[0] <= from || Math.min(a[3], b[3]) > 1) continue
@@ -77,6 +83,11 @@ export function groundChecks(airport, graph) {
 				const t = a[0] + (b[0] - a[0]) * k / count
 				if (t < from || t === sampled) continue
 				sampled = t
+				if (hidden(t)) {
+					rear = lastDir = undefined
+					across = true
+					continue
+				}
 				const q = at(line, t)
 				if (q.p[2] >= 1) continue
 				const p = q.p
@@ -88,7 +99,9 @@ export function groundChecks(airport, graph) {
 				}
 				if (q.h !== undefined) hdg = q.h
 				else if (rear) hdg = bearing(rear, p)
-				else hdg = q.dir ? bearing([0, 0], q.dir) : len > 0.1 ? bearing(a.slice(1, 3), b.slice(1, 3)) : a[7]
+				// (Never the chord across a skip: that is not a way it went.)
+				else hdg = q.dir ? bearing([0, 0], q.dir) : len > 0.1 && !across ? bearing(a.slice(1, 3), b.slice(1, 3)) : a[7]
+				across = false
 				if (hdg === undefined) {
 					if (!surface.onPavement(p)) return { i, t }
 					continue
@@ -98,6 +111,38 @@ export function groundChecks(airport, graph) {
 				if (!clear(p, hdg, tr)) return { i, t }
 			}
 		}
+	}
+
+	/**
+	 * Which way the body of `tr` faces at `t` (degrees) as drawn along `line`: the nose wheel follows the line and the main
+	 * wheels trail it (public/motion.js), so in a turn the body lags the way the line goes. From BODY_MS before `t`, or the
+	 * line's start; a heading the line states wins. Undefined where nothing says.
+	 */
+	function bodyAt(tr, line, t) {
+		const base = size(tr.type, tr.cat).wheelbase
+		const q = at(line, t)
+		if (q.h !== undefined) return q.h
+		let rear
+		let hdg
+		for (let s = Math.max(line[0][0], t - BODY_MS); s <= t; s += 250) {
+			const p = at(line, s)
+			if (p.h !== undefined) {
+				hdg = p.h
+				rear = undefined
+				continue
+			}
+			if (!rear) {
+				if (hdg === undefined && !p.dir) continue
+				const h = unit(hdg ?? bearing([0, 0], p.dir))
+				rear = [p.p[0] - h[0] * base, p.p[1] - h[1] * base]
+			}
+			const d = [p.p[0] - rear[0], p.p[1] - rear[1]]
+			const l = Math.hypot(d[0], d[1])
+			if (l < 0.01) continue
+			rear = [p.p[0] - (d[0] / l) * base, p.p[1] - (d[1] / l) * base]
+			hdg = bearing(rear, p.p)
+		}
+		return hdg ?? (q.dir ? bearing([0, 0], q.dir) : undefined)
 	}
 
 	// Stop on the valid part of the path. Work back from the bad segment until the
@@ -111,7 +156,9 @@ export function groundChecks(airport, graph) {
 		const q = at(line, cut)
 		const kept = line.filter((p) => p[0] < cut)
 		const pin = [cut, ...q.p, ...q.vel]
-		if (q.h !== undefined) pin.push(q.h)
+		// (Held, it says which way its body faces: a page opened while it stands has nothing else to go by.)
+		const facing = bodyAt(tr, line, cut)
+		if (facing !== undefined) pin.push(facing)
 		kept.push(pin)
 		// Preserve the velocity at the cut, then hold the same point at rest.
 		// Otherwise a later update would interpolate a loop over the waiting interval.
@@ -131,7 +178,8 @@ export function groundChecks(airport, graph) {
 		let stop = bad.i - 1
 		while (stop > 0 && line[stop][0] > cut && line[stop][3] < 1) {
 			const end = line[stop]
-			const rest = [...end.slice(0, 4), 0, 0, 0, ...end.slice(7)]
+			const way = end[7] ?? bodyAt(tr, line, end[0])
+			const rest = [...end.slice(0, 4), 0, 0, 0, ...(way !== undefined ? [way] : [])]
 			if (line[stop - 1][0] >= cut && !inspect(tr, [line[stop - 1], rest], cut)) {
 				kept.splice(0, kept.length, ...line.slice(0, stop), rest)
 				break
@@ -140,11 +188,13 @@ export function groundChecks(airport, graph) {
 		}
 		if (kept.at(-1)[3] >= 1) return
 		tr.line = kept
+		// A skip that was to begin beyond where the line now ends no longer has a line to join.
+		if (tr.skips) tr.skips = tr.skips.filter(([a]) => a < kept.at(-1)[0])
 		const t = kept.at(-1)[0]
 		tr.phases = tr.phases.filter(([time]) => time < t)
 		tr.phases.push([t, 'on the ground'])
 		tr.held = true
 		stats.holds++
 	}
-	return { surface, position, protect, stats, clear, inspect }
+	return { surface, position, protect, stats, clear, inspect, bodyAt }
 }

@@ -5,6 +5,8 @@ import { drawPlane, wheelbase } from './plane.js'
 import { separate, clearOfLive } from './separation.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
+import { fadeAt, cameBack } from './shared/skips.js'
+import { field as lawField, breaches as lawBreaches, pairs as lawPairs } from './shared/laws.js'
 import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
 import { livery } from './shared/types.js'
@@ -117,6 +119,16 @@ let data
 /** id -> { ac: the server's latest word on it, mover } */
 const movers = new Map()
 let items = []
+/** Aircraft faded out by a skip this frame (docs/LAWS.md §3): not drawn, but there, for the harness. */
+let faded = []
+/**
+ * The laws checked on what this page draws (docs/LAWS.md §4.3), LAW_CHECK_S apart: the map's pavement and buildings
+ * (public/shared/laws.js field), each aircraft as it was at the last check, and the seconds each law has been broken
+ * since the page opened, summed over the aircraft, for About the data. An aircraft off the paving or in a building
+ * (laws 1, 2) is not shown: it fades out while it does (§3), and back when it no longer does.
+ */
+const LAW_CHECK_S = 0.25
+const laws = { map: undefined, was: new Map(), at: 0, broken: {} }
 let selected
 /** The kind of thing whose card is open (public/shared/cards.js THINGS), when it is not an aircraft's. */
 let thing
@@ -666,7 +678,23 @@ function frame(ts) {
 	const ways = []
 	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
 	// Hosted, nothing is drawn before its line starts: only between places it was heard (docs/POSITIONS.md §6.7).
-	const list = [...movers.values()].filter((e) => !(data?.hosted && e.ac.path?.length && t < e.ac.path[0][0]))
+	// docs/LAWS.md §3: an aircraft the model found no lawful way for fades out, is not drawn, and fades in where it was
+	// heard, drawn afresh there: no wheels trailing, heading, separation or catching up carried over from before.
+	const list = []
+	faded = []
+	for (const e of movers.values()) {
+		if (data?.hosted && e.ac.path?.length && t < e.ac.path[0][0]) continue
+		// (Timed by the moment it is drawn at, which separation may hold a little behind the page's.)
+		const tv = t - (e.lag ?? 0)
+		if (cameBack(e.ac.skips, e.drawnAt, tv)) {
+			Object.assign(e, { mover: makeMover(), rate: undefined, lag: undefined, tau: undefined, backed: undefined, yieldTo: undefined, z: undefined, steer: undefined, hdg: undefined, flaps: undefined, spoilers: undefined, reversers: undefined, pose: undefined })
+			trails.delete(e.ac.id)
+		}
+		e.drawnAt = tv
+		e.fade = fadeAt(e.ac.skips, tv)
+		if (e.fade > 0) list.push(e)
+		else faded.push({ id: e.ac.id, ac: e.ac, fade: 0 })
+	}
 	for (const e of list) e.id = e.ac.id
 	separate(list, t, dt, phaseAt)
 	for (const entry of list) {
@@ -674,7 +702,7 @@ function frame(ts) {
 		const m = mover.step(ac, entry.tau ?? t, dt, { wheelbase: wheelbase(ac.type, ac.cat), rate: entry.rate ?? 1 })
 		entry.pose = { p: m.pos, hdg: m.hdg }
 		const phase = phaseAt(ac, m.tau)
-		const it = { id: ac.id, ac, x: m.pos[0], y: m.pos[1], z: m.pos[2], hdg: m.hdg, speed: m.speed, pitch: m.pitch, roll: m.roll, gear: m.gear, tau: m.tau, phase, towed: phase === 'pushback' && m.stated }
+		const it = { id: ac.id, ac, x: m.pos[0], y: m.pos[1], z: m.pos[2], hdg: m.hdg, speed: m.speed, pitch: m.pitch, roll: m.roll, gear: m.gear, tau: m.tau, phase, towed: phase === 'pushback' && m.stated, fade: entry.fade, shown: entry.shown ?? 1 }
 		// The moment its wheels meet the runway, a puff of smoke from each main gear.
 		if (entry.z > 0.3 && it.z === 0 && it.speed > 35 && dt < 1) {
 			const back = wheelbase(ac.type, ac.cat)
@@ -716,10 +744,13 @@ function frame(ts) {
 	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
 	// A parked aircraft not heard for a while is left out where a live one is drawn in its place.
 	const live = list.map((e) => ({ p: e.pose.p, hdg: e.pose.hdg, type: e.ac.type, cat: e.ac.cat }))
-	for (const p of clearOfLive((data?.parked ?? []).filter((p) => !movers.has(p.reg ?? p.hex)), live)) {
+	// (Nor one whose transponder address a moving one has: one address is one aircraft, law 5.)
+	const moving = new Set([...movers.values()].map((e) => e.ac.hex).filter(Boolean))
+	for (const p of clearOfLive((data?.parked ?? []).filter((p) => !movers.has(p.reg ?? p.hex) && !moving.has(p.hex)), live)) {
 		const id = p.reg ?? p.hex
 		items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
 	}
+	checkLaws(ts / 1000, list)
 
 	// Following the selected aircraft, the view glides along with it.
 	const followed = follow && items.find((it) => it.id === selected)
@@ -763,7 +794,7 @@ function frame(ts) {
 			drawn.push({
 				id: it.id, x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 				paint: livery(it.ac.callsign, it.ac.flight?.code), blink: ts / 1000 + (Math.abs(it.x) % 7),
-				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed || (showTug && it.phase === 'parked'), ghost: it.parked?.assumed,
+				lit: lightsFor(it.phase, it.z, it.speed, it.soon), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed || (showTug && it.phase === 'parked'), ghost: it.parked?.assumed, gone: 1 - (it.fade ?? 1) * (it.shown ?? 1),
 				serviced: it.phase === 'parked', parkedAgo: it.phase === 'parked' ? shownAt - (it.parked?.since ?? it.ac.seen?.onb) : undefined, pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
@@ -771,7 +802,7 @@ function frame(ts) {
 		// The live canvas is drawn again only when something on it has changed: the view, the weather's step, a
 		// flashing light, smoke or a contrail fading, a label or the selected aircraft's route moving (to a quarter of
 		// a pixel), or the server's latest word.
-		const named = items.filter((it) => it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered))
+		const named = items.filter((it) => it.hit && !(it.fade < 0.5) && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered))
 		const flashing = night >= 0.3 || (data?.metar?.visM ?? 10_000) < RABBIT_VIS_M || /FG|BR/.test(params.get('wx') ?? '')
 		const fading = puffs.length || [...trails.values()].some((t) => t.length && inArea(t.at(-1)[0], t.at(-1)[1]))
 		const showing = `${view.cx} ${view.cy} ${view.scale} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(2)} ${selected} ${wx ? weatherStep(wx, view, ts) : ''} ${flashing ? Math.floor(ts / 12) : ''} ${fading ? Math.floor(ts / 33) : ''} ${sel?.ac.path ? data.now : ''}` + named.map((it) => `|${it.id} ${Math.round(it.hit.x * 4)} ${Math.round(it.hit.y * 4)} ${Math.round(it.hit.r * 4)}`).join('')
@@ -830,10 +861,10 @@ function frame(ts) {
 			x: it.x, y: it.y, z: it.z, hdg: it.hdg, pitch: it.pitch, roll: it.roll, gear: it.gear ?? 1, type: it.ac.type, cat: it.ac.cat,
 			paint: livery(it.ac.callsign, f?.code), night, blink: ts / 1000 + (Math.abs(it.x) % 7), shadow,
 			lit: lightsFor(it.phase, it.z, it.speed), running: !['parked', 'pushback'].includes(it.phase), towed: it.towed,
-			ghost: it.parked?.assumed,
+			ghost: it.parked?.assumed || it.fade < 1 || it.shown < 1,
 		})
 	}
-	for (const it of items) if (it.hit && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
+	for (const it of items) if (it.hit && !(it.fade < 0.5) && (labels || it.id === selected || it.id === hovered) && (!it.parked || it.id === selected || it.id === hovered)) label(it)
 	next()
 }
 
@@ -1044,6 +1075,53 @@ function renderHud() {
 	if ($('d-data').open) setHtml('about', aboutData(behind, drawn, first))
 }
 
+/**
+ * The laws (docs/LAWS.md §4.3) on what was drawn this frame, every LAW_CHECK_S of the page's clock (`now`, s): each
+ * breach counted by law, and each aircraft off the paving or in a building faded out while it is (entry.shown, eased
+ * over a second; `list` the movers drawn).
+ */
+function checkLaws(now, list) {
+	if (!laws.map && airport) laws.map = lawField(airport)
+	const dt = now - laws.at
+	const step = Math.min(1, Math.max(0, now - (laws.eased ?? now)))
+	laws.eased = now
+	for (const e of list) {
+		const want = e.hide ? 0 : 1
+		e.shown = (e.shown ?? 1) + Math.max(-step, Math.min(step, want - (e.shown ?? 1)))
+	}
+	if (!laws.map || dt < LAW_CHECK_S) return
+	laws.at = now
+	const was = laws.was
+	const now_ = new Map()
+	const hide = new Set()
+	const count = (law) => (laws.broken[law] = (laws.broken[law] ?? 0) + (dt > 2 ? LAW_CHECK_S : dt))
+	for (const it of items) {
+		if (it.fade !== undefined && it.fade <= 0) continue
+		const q = { x: it.x, y: it.y, z: it.z, hdg: it.hdg, phase: it.phase, type: it.ac.type, cat: it.ac.cat, parked: !!it.parked }
+		now_.set(it.id, q)
+		for (const b of new Set(lawBreaches(q, dt > 2 ? undefined : was.get(it.id), dt, laws.map).map((b) => b.law))) {
+			count(b)
+			if (b === 1 || b === 2) hide.add(it.id)
+		}
+	}
+	const speed = (id) => {
+		const a = now_.get(id)
+		const b = was.get(id)
+		return a && b && dt > 0 && dt <= 2 ? Math.hypot(a.x - b.x, a.y - b.y) / dt : 0
+	}
+	const pr = lawPairs(items.filter((it) => now_.has(it.id)).map((it) => ({ id: it.id, hex: it.ac.hex ?? it.parked?.hex, ...now_.get(it.id) })), laws.map, speed)
+	for (const k of [[5, pr.duplicates], [5, pr.runway], [6, pr.overlapping]]) if (k[1].length) count(k[0])
+	for (const e of list) e.hide = hide.has(e.ac.id)
+	laws.was = now_
+}
+
+/** The page's own law counts in words (docs/LAWS.md §2), for About the data. */
+const LAW_WORDS = { 1: 'off the paving', 2: 'in a building', 3: 'too fast', 4: 'phase and place disagreeing', 5: 'too close on a runway', 6: 'rolling back or overlapping', 8: 'climbing or turning too hard' }
+function lawLine() {
+	const broken = Object.entries(laws.broken).filter(([, s]) => s >= 0.5)
+	return broken.length ? broken.map(([law, s]) => `${LAW_WORDS[law] ?? `law ${law}`} ${Math.round(s)} s`).join(', ') : 'nothing drawn wrong so far'
+}
+
 /** About the data: three or four short sentences, then the figures. */
 function aboutData(behind, drawn, first) {
 	const since = watchingSince()
@@ -1066,6 +1144,8 @@ function aboutData(behind, drawn, first) {
 		['Last hour', `${s.landedHour} landed, ${s.departedHour} took off${s.watched ? ', as seen here' : ''}`],
 		(s.taxiInMin !== undefined || s.taxiOutMin !== undefined) && ['Typical taxi', `in ${mins(s.taxiInMin)}, out ${mins(s.taxiOutMin)} min`],
 		['Runways', r.arr || r.dep ? [r.arr && `landing ${at(r.arr)}`, r.dep && `departing ${at(r.dep)}`].filter(Boolean).join(', ') : `direction ${r.dir}, from the wind`],
+		// docs/LAWS.md §4.3: what this page has caught itself drawing wrong since it opened, by law.
+		['Drawing checked', lawLine()],
 	].filter(Boolean)
 	// Each source asked: a light, its name, and adsb.lol's count today and pace, or why it is off or failing.
 	const extra = (f) => (f?.spent ? `: ${f.error}` : f?.why ? ` (${f.why})` : f?.of ? ` ${f.asked}/${f.of} today, every ${Math.round(f.gap / 1000)} s` : '')
@@ -1454,7 +1534,7 @@ try {
 	}, 1000)
 	next()
 	// For looking at the model from the console.
-	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get models() { return models }, get tiles() { return tiles.layer }, select, showThing, pickThing, zoomAt, touch }
+	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get faded() { return faded }, get laws() { return laws.broken }, get models() { return models }, get tiles() { return tiles.layer }, select, showThing, pickThing, zoomAt, touch }
 } catch (e) {
 	if (e !== 'baking') {
 		dead = true

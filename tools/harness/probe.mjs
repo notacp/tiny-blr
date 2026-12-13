@@ -16,14 +16,16 @@ export const AFTER_MS = 6000
 export const GROUND_M = 1
 
 /** The stretches of a recording's polls: [{ from, to }], Unix ms, each run on `after` ms past its last poll. */
-export function stretches(polls, after = AFTER_MS) {
+export function stretches(polls, after = AFTER_MS, pause = PAUSE_MS) {
 	const out = []
 	for (const p of polls) {
 		const last = out.at(-1)
-		if (last && p.now - last.to <= PAUSE_MS) last.to = p.now
+		if (last && p.now - last.to <= pause) last.to = p.now
 		else out.push({ from: p.now, to: p.now })
 	}
-	for (const s of out) s.to += after
+	// Each runs on `after` past its last poll, but never into the next: a page opened for the next stretch must not
+	// be drawn from a model that has already taken in polls after its start, nor a moment counted twice.
+	out.forEach((s, i) => (s.to = Math.min(s.to + after, out[i + 1]?.from ?? Infinity)))
 	return out
 }
 
@@ -138,6 +140,8 @@ const probeFrame = () => window.tiny.models.probe.frame || []
 export async function run(browser, port, seg, stepMs, look, { steps, grab = probeFrame } = {}) {
 	const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
 	page.on('pageerror', (e) => console.error(`page error: ${e.message}`))
+	// (A shader that does not compile is only logged, not thrown.)
+	page.on('console', (m) => m.type() === 'error' && console.error(`page console: ${m.text().slice(0, 400)}`))
 	await page.addInitScript(CLOCK, seg.from)
 	await page.goto(`http://localhost:${port}/?probe=1&night=0&clouds=0`)
 	// (Not waitForFunction: it polls by animation frames, which this clock holds back.)

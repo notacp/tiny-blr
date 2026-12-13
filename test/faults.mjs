@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES, DELAY_MS } from '../src/world.mjs'
+import { fadeAt } from '../public/shared/skips.js'
 import { at } from '../public/shared/line.js'
 import { angDiff } from '../public/shared/geo.js'
 import { LIMITS } from '../public/shared/laws.js'
@@ -30,6 +31,8 @@ for (let i = 0; i < polls.length; i++) {
 		let s = drawn.get(ac.id)
 		if (!s) drawn.set(ac.id, (s = []))
 		for (let t = now - DELAY_MS; t < until; t += 250) {
+			// (Faded out or in by a skip, docs/LAWS.md §3, it is not drawn whole: what the line does then is not seen.)
+			if (fadeAt(ac.skips, t / 1000) < 1) continue
 			const q = at(ac.path, t / 1000, 1)
 			const sample = { t: t / 1000 - T0, p: q.p, v: q.v, dir: q.dir, climb: q.vel[2] }
 			if (q.p[2] < 0.5) s.push(sample)

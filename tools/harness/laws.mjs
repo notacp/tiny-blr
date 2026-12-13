@@ -5,7 +5,9 @@
 // table: for each law, the aircraft-seconds it is broken (and by how many aircraft), in each mode, summed over the
 // recordings, then each recording's. Then a picture of the worst breach of each law, outlined in red.
 // usage: node tools/harness/laws.mjs [--polls file.ndjson ...] [--modes 0,3] [--step s] [--port n] [--json out.json]
-//        [--shots dir] [--no-shots]
+//        [--shots dir] [--no-shots] [--pause s]
+// --pause s: a gap between polls longer than this is the recording paused (default 20 s, as tools/replay.mjs has it;
+// a hosted recording, polled every 15 to 30 s, needs about 60).
 //        node tools/harness/laws.mjs --tables a.json b.json ...   (the table again from runs saved with --json, joined)
 // By default every recording in tools/fixtures and all six modes; a frame every 0.5 s, each counting that long.
 // Law 9 counts the breaches of laws 1 to 4 and 8 made where the aircraft was not heard: no report of its address
@@ -27,11 +29,16 @@ const STEP_MS = Math.round(+opt('step', 0.5) * 1000)
 const DT = STEP_MS / 1000
 const port = opt('port', '8896')
 const shotDir = path.resolve(opt('shots', path.join(root, 'out/laws')))
-/** Within this long (s) of a report of its address, and this near it (m), an aircraft is drawn where it was heard (law 9). */
+/**
+ * Within this long (s) of a report of its address, and this near it (m), an aircraft is drawn where it was heard (law 9):
+ * near the report's place carried on at the speed and track heard for the time between, as a report says where it was
+ * at one moment, and a moment later it has moved on.
+ */
 const HEARD_S = 2
 const HEARD_M = 30
 /** Hosted, the page draws up to about 195 s behind (the delay, at most 150 s, and 45 s more): each stretch runs on so long. */
 const HOSTED_AFTER_MS = 200_000
+const PAUSE = opt('pause') ? +opt('pause') * 1000 : undefined
 
 const MODES = [
 	{ name: 'npm start', env: {} },
@@ -62,16 +69,22 @@ const ROW_KEYS = ['1', '2', '3', '4', '5 dup', '5 runway', '6 backwards', '6 piv
 
 /** What is read of the page each step: every aircraft as drawn, and the probe's frame (for the vehicles). */
 function grab() {
-	const items = window.tiny.items.map((it) => ({ id: it.id, hex: it.ac?.hex ?? it.parked?.hex, x: it.x, y: it.y, z: it.z, hdg: it.hdg, phase: it.phase, type: it.ac?.type, cat: it.ac?.cat, tau: it.tau, parked: !!it.parked, assumed: !!it.parked?.assumed }))
+	const items = (window.tiny.faded ?? []).map((it) => ({ id: it.id, hex: it.ac?.hex, fade: 0 }))
+	items.push(...window.tiny.items.map((it) => ({ id: it.id, hex: it.ac?.hex ?? it.parked?.hex, x: it.x, y: it.y, z: it.z, hdg: it.hdg, phase: it.phase, type: it.ac?.type, cat: it.ac?.cat, tau: it.tau, parked: !!it.parked, assumed: !!it.parked?.assumed, fade: it.fade ?? 1, shown: it.shown ?? 1 })))
 	return { items, frame: (window.tiny.models.probe.frame || []).filter((q) => q.cls !== 'aircraft') }
 }
 
 if (args.includes('--tables')) {
 	const saved = args.slice(args.indexOf('--tables') + 1).map((j) => JSON.parse(readFileSync(j, 'utf8')))
-	const list = saved.flatMap((j) => j.runs)
+	// (A recording run in the same mode in two files counts once: the later.)
+	const list = [...new Map(saved.flatMap((j) => j.runs).map((t) => [`${t.file}|${t.mode}`, t])).values()]
 	const names = [...new Set(list.map((t) => t.mode))]
 	printTables(list, MODES.filter((m) => names.includes(m.name)), [...new Set(list.map((t) => t.file))], saved[0].step)
-	for (const j of saved) for (const [key, w] of Object.entries(j.worst)) console.log(`${ROWS[key]}: ${w.who}, ${w.s.toFixed(1)} s in ${w.file} (${w.mode}); ${w.moment.why}`)
+	// The worst of each row over every saved run: the longest.
+	const joined = {}
+	for (const j of saved) for (const [key, w] of Object.entries(j.worst)) if (!joined[key] || w.s > joined[key].s) joined[key] = w
+	console.log('\nWorst of each law (the aircraft or pair breaking it longest, at its middle moment):')
+	for (const key of ROW_KEYS) if (joined[key]) console.log(`${ROWS[key]}: ${joined[key].who}, ${joined[key].s.toFixed(1)} s in ${joined[key].file} (${joined[key].mode}); ${joined[key].moment.why}`)
 	process.exit(0)
 }
 let f // field() of the airport the harness serves (with the X-Plane layout when there), once it is up
@@ -90,17 +103,22 @@ for (const file of files) {
 		// Where each address was heard, as the model is given it (thinned alike), for law 9: hex -> [[t s, x, y]].
 		const heard = new Map()
 		for (const p of thin(structuredClone(polls), { ground: +(mode.env.THIN_GROUND ?? 0) * 1000 }))
-			for (const r of p.reports) (heard.get(r.hex) ?? heard.set(r.hex, []).get(r.hex)).push([r.t / 1000, r.x, r.y])
+			for (const r of p.reports) (heard.get(r.hex) ?? heard.set(r.hex, []).get(r.hex)).push([r.t / 1000, r.x, r.y, r.gs ?? 0, r.trk])
 		for (const list of heard.values()) list.sort((a, b) => a[0] - b[0])
 		const wasHeard = (it) => {
 			if (it.parked) return !it.assumed
 			const list = heard.get(it.hex)
 			if (!list || it.tau === undefined) return false
-			return list.some(([t, x, y]) => Math.abs(t - it.tau) <= HEARD_S && Math.hypot(x - it.x, y - it.y) <= HEARD_M)
+			return list.some(([t, x, y, gs, trk]) => {
+				const dt = it.tau - t
+				if (Math.abs(dt) > HEARD_S) return false
+				const u = trk === undefined ? [0, 0] : [Math.sin((trk * Math.PI) / 180), Math.cos((trk * Math.PI) / 180)]
+				return Math.hypot(x + u[0] * gs * dt - it.x, y + u[1] * gs * dt - it.y) <= HEARD_M
+			})
 		}
 		server = await serve(file, port, mode.env)
 		if (!f) f = field(await (await fetch(`http://localhost:${port}/api/airport`)).json())
-		const tally = { file: path.basename(file, '.ndjson'), mode: mode.name, seconds: 0, aircraftSeconds: 0, rows: Object.fromEntries(Object.keys(ROWS).map((k) => [k, { s: 0, who: new Set() }])) }
+		const tally = { file: path.basename(file, '.ndjson'), mode: mode.name, seconds: 0, aircraftSeconds: 0, fadedSeconds: 0, hiddenSeconds: 0, distinct: new Set(), rows: Object.fromEntries(Object.keys(ROWS).map((k) => [k, { s: 0, who: new Set() }])) }
 		const longest = new Map() // row|who -> { s, moments: [{ seg, k, why, at }] }
 		const count = (row, who, seg, k, why, at) => {
 			tally.rows[row].s += DT
@@ -110,7 +128,7 @@ for (const file of files) {
 			l.s += DT
 			l.moments.push({ seg, k, why, at })
 		}
-		const segs = stretches(polls, mode.env.HOSTED ? HOSTED_AFTER_MS : AFTER_MS)
+		const segs = stretches(polls, mode.env.HOSTED ? HOSTED_AFTER_MS : AFTER_MS, PAUSE)
 		for (const [si, seg] of segs.entries()) {
 			let was = new Map()
 			let k = 0
@@ -118,6 +136,15 @@ for (const file of files) {
 				k++
 				tally.seconds += DT
 				tally.aircraftSeconds += DT * items.length
+				// Visibility: every aircraft drawn, and the seconds an aircraft is faded out (§3's skip). A faded-out one is
+				// not drawn, so it breaks no law; that it is not drawn is counted here, so no law improves by hiding one.
+				for (const it of items) {
+					tally.distinct.add(it.id)
+					if (it.fade < 1) tally.fadedSeconds += DT * (1 - it.fade)
+					// (Hidden by the page's own checks, §4.3, while it breaks law 1 or 2: still checked here, as if shown.)
+					if (it.fade > 0 && it.shown < 1) tally.hiddenSeconds += DT * (1 - it.shown)
+				}
+				items = items.filter((it) => it.fade > 0)
 				const now = new Map(items.map((it) => [it.id, it]))
 				const speed = (id) => {
 					const a = now.get(id)
@@ -196,6 +223,10 @@ function printTables(list, cols, names, step) {
 		console.log(`|---|${cols.map(() => '---').join('|')}|`)
 		const drawn = (mode) => sub.filter((t) => t.mode === mode).reduce((a, t) => a + t.aircraftSeconds, 0)
 		console.log(`| aircraft-seconds drawn | ${cols.map((m) => drawn(m.name).toFixed(0)).join(' | ')} |`)
+		const total = (mode, k) => sub.filter((t) => t.mode === mode).reduce((a, t) => a + (t[k]?.size ?? t[k] ?? 0), 0)
+		console.log(`| aircraft drawn (distinct, summed over recordings) | ${cols.map((m) => total(m.name, 'distinct')).join(' | ')} |`)
+		console.log(`| aircraft-seconds faded out (§3's skip) | ${cols.map((m) => total(m.name, 'fadedSeconds').toFixed(1)).join(' | ')} |`)
+		console.log(`| aircraft-seconds hidden by the page's checks (§4.3) | ${cols.map((m) => total(m.name, 'hiddenSeconds').toFixed(1)).join(' | ')} |`)
 		for (const key of ROW_KEYS) console.log(`| ${ROWS[key]} | ${cols.map((m) => sum(sub, m.name, key)).join(' | ')} |`)
 	}
 	console.log(`\nSeconds each law is broken, summed over the aircraft (and how many aircraft or pairs), a frame every ${step} ms.`)
@@ -209,7 +240,7 @@ for (const key of ROW_KEYS) {
 	if (!w) continue
 	console.log(`${ROWS[key]}: ${w.who}, ${w.s.toFixed(1)} s in ${path.basename(w.file, '.ndjson')} (${w.mode.name}); ${w.moment.why}, stretch ${w.moment.seg + 1} step ${w.moment.k}, at ${w.moment.at.map(Math.round).join(',')}`)
 }
-if (opt('json')) writeFileSync(opt('json'), JSON.stringify({ step: STEP_MS, rows: ROWS, runs: runs.map((t) => ({ ...t, rows: Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, { s: r.s, n: r.who.size }])) })), worst: Object.fromEntries(Object.entries(worst).map(([k, w]) => [k, { who: w.who, s: w.s, file: path.basename(w.file), mode: w.mode.name, moment: w.moment }])) }, null, 1))
+if (opt('json')) writeFileSync(opt('json'), JSON.stringify({ step: STEP_MS, rows: ROWS, runs: runs.map((t) => ({ ...t, distinct: t.distinct.size, rows: Object.fromEntries(Object.entries(t.rows).map(([k, r]) => [k, { s: r.s, n: r.who.size }])) })), worst: Object.fromEntries(Object.entries(worst).map(([k, w]) => [k, { who: w.who, s: w.s, file: path.basename(w.file), mode: w.mode.name, moment: w.moment }])) }, null, 1))
 
 // A picture of each worst breach: its stretch run again from the start on a fresh server in its mode (all is stepped
 // alike, so it comes out the same), the view close up on it, the aircraft outlined in red (footprint and wheels).
@@ -221,12 +252,14 @@ if (!args.includes('--no-shots')) {
 		if (!w) continue
 		server = await serve(w.file, port, w.mode.env)
 		const polls = readFileSync(w.file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-		const seg = stretches(polls, w.mode.env.HOSTED ? HOSTED_AFTER_MS : AFTER_MS)[w.moment.seg]
+		const seg = stretches(polls, w.mode.env.HOSTED ? HOSTED_AFTER_MS : AFTER_MS, PAUSE)[w.moment.seg]
 		const page = await run(again, port, seg, STEP_MS, () => {}, { steps: w.moment.k })
 		const items = await page.evaluate(`(${grab})()`)
 		await frameOn(page, w.moment.at, key.startsWith('7') ? 8 : 4)
 		const ids = w.who.split(' + ')
-		const polys = items.items.filter((it) => ids.includes(it.id)).flatMap((it) => [...footprint([it.x, it.y], it.hdg, it.type, it.cat).map(cornersOf), ...wheels(it).map(([x, y]) => [[x - 1, y - 1], [x + 1, y - 1], [x + 1, y + 1], [x - 1, y + 1]])])
+		// The aircraft named (by id, or by address for law 5's duplicates) and the vehicles named, outlined.
+		const polys = things(items.frame).filter((v) => ids.includes(v.id)).flatMap((v) => v.rects.map(cornersOf))
+		polys.push(...items.items.filter((it) => ids.includes(it.id) || ids.includes(it.hex)).flatMap((it) => [...footprint([it.x, it.y], it.hdg, it.type, it.cat).map(cornersOf), ...wheels(it).map(([x, y]) => [[x - 1, y - 1], [x + 1, y - 1], [x + 1, y + 1], [x - 1, y + 1]])]))
 		if (!polys.length) polys.push([[w.moment.at[0] - 5, w.moment.at[1] - 5], [w.moment.at[0] + 5, w.moment.at[1] - 5], [w.moment.at[0] + 5, w.moment.at[1] + 5], [w.moment.at[0] - 5, w.moment.at[1] + 5]])
 		await outline(page, polys, ['#e5212b'])
 		await page.waitForTimeout(300)

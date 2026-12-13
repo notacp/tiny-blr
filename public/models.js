@@ -310,6 +310,18 @@ mat4 partMatrix() {
 }
 vec4 ownValues() { return texelFetch(uParts, ivec2(${ROW - 1}, gl_InstanceID), 0); }
 `
+// How much of an aircraft is faded out (docs/LAWS.md §3), ownValues().y: 0 drawn whole, 1 not at all. Faded by leaving
+// out pixels in a fixed 4 x 4 pattern, so the model stays opaque (no sorting of its parts) and costs nothing when whole.
+const FADE_FRAGMENT = `
+varying float vGone;
+float bayer4(vec2 p) {
+	ivec2 q = ivec2(mod(p, 4.0));
+	int i = q.x + q.y * 4;
+	int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	return (float(m[i]) + 0.5) / 16.0;
+}
+`
+const FADE_DISCARD = 'if (vGone > 0.0 && bayer4(gl_FragCoord.xy) < vGone) discard;'
 
 // The scene grade, for any fragment shader: `graded(c)` is screen colour c as the scene would have it; uGrade is how
 // much of that to take, uNight the ground's night tint (rgb) and its strength now (a).
@@ -334,8 +346,10 @@ const OUTLINE_VERTEX = `${PARTS_VERTEX}
 attribute vec3 outlineNormal;
 uniform float uWidth;
 varying vec3 vPaint;
+varying float vGone;
 void main() {
 	vPaint = color;
+	vGone = ownValues().y;
 	mat4 m = modelMatrix * instanceMatrix * partMatrix();
 	vec4 w = m * vec4(position, 1.0);
 	vec3 n = mat3(m) * outlineNormal;
@@ -345,12 +359,13 @@ void main() {
 }`
 // Its colour: the fill's own (its paint in the shade's light, uLit, graded) darkened and mixed towards the ground's
 // ink, at the strength the ground's lines have; with no grade, the plain ink it was.
-const OUTLINE_FRAGMENT = `${GRADE}
+const OUTLINE_FRAGMENT = `${GRADE}${FADE_FRAGMENT}
 uniform vec3 uColour;
 uniform vec3 uLit;
 uniform float uLine;
 varying vec3 vPaint;
 void main() {
+	${FADE_DISCARD}
 	vec3 fill = graded(pow(vPaint * uLit, vec3(1.0 / 2.2)));
 	vec3 line = mix(fill, mix(fill * ${OUTLINE_DARKEN}, vec3(${GROUND_INK.map((v) => v.toFixed(4)).join(', ')}), 0.5), ${INK_STRENGTH});
 	gl_FragColor = vec4(mix(mix(uColour, line, uLine), uNight.rgb, uNight.a), 1.0);
@@ -367,7 +382,7 @@ uniform float uContact;
 varying float vDark;
 void main() {
 	vec4 w = modelMatrix * instanceMatrix * ${parts ? 'partMatrix() * ' : ''}vec4(position, 1.0);
-	vDark = mix(${parts ? 'ownValues().x' : '0.0'}, clamp(1.0 - w.y / ${CONTACT_M.toFixed(1)}, 0.0, 1.0), uContact);
+	vDark = mix(${parts ? 'ownValues().x' : '0.0'}, clamp(1.0 - w.y / ${CONTACT_M.toFixed(1)}, 0.0, 1.0), uContact)${parts ? ' * (1.0 - ownValues().y)' : ''};
 	w.xz -= w.y * uLight * (1.0 - uContact);
 	w.y = 0.0;
 	gl_Position = projectionMatrix * viewMatrix * w;
@@ -459,7 +474,7 @@ const LAMPS = {
 
 /** Which of an aircraft's lamps are lit now, as bits: 1 navigation, 2 beacon, 4 strobes, 8 landing, 16 taxi. */
 function lampsOn(it, night) {
-	if (it.ghost) return 0
+	if (it.ghost || it.gone > 0.5) return 0
 	const lit = it.lit ?? {}
 	const t = it.blink ?? 0
 	const tick = t % 1.2
@@ -556,10 +571,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		const m = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones, ...(map && { map }) })
 		return inScene(m, 'parts', (shader) => {
 			shader.uniforms.uParts = parts
-			shader.vertexShader = `${PARTS_VERTEX}\nvarying float vMapped;\n${shader.vertexShader}`
-				.replace('#include <beginnormal_vertex>', 'mat4 partM = partMatrix();\nvMapped = part < 0.5 ? 1.0 : 0.0;\n#include <beginnormal_vertex>\nobjectNormal = mat3(partM) * objectNormal;')
+			shader.vertexShader = `${PARTS_VERTEX}\nvarying float vMapped;\nvarying float vGone;\n${shader.vertexShader}`
+				.replace('#include <beginnormal_vertex>', 'mat4 partM = partMatrix();\nvMapped = part < 0.5 ? 1.0 : 0.0;\nvGone = ownValues().y;\n#include <beginnormal_vertex>\nobjectNormal = mat3(partM) * objectNormal;')
 				.replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = (partM * vec4(transformed, 1.0)).xyz;')
-			shader.fragmentShader = `varying float vMapped;\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}')
+			shader.fragmentShader = `varying float vMapped;\n${FADE_FRAGMENT}\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}').replace('void main() {', `void main() {\n${FADE_DISCARD}`)
 		})
 	}
 	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, uLit: shadeLight, uLine: line } })
@@ -620,7 +635,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			if (m) b.data.set(m.elements, at)
 			else b.data.fill(0, at, at + 16)
 		}
-		b.own = (i, dark) => (b.data[(i * ROW + ROW - 1) * 4] = dark)
+		b.own = (i, dark, gone = 0) => {
+			b.data[(i * ROW + ROW - 1) * 4] = dark
+			b.data[(i * ROW + ROW - 1) * 4 + 1] = gone
+		}
 		return b
 	}
 
@@ -1269,7 +1287,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
 			let key = `${gradeSet} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
-			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost}`))
+			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost} ${(it.gone ?? 0).toFixed(2)}`))
 			if (key === last && !probe) return
 			last = key
 			shownItems = items
@@ -1755,7 +1773,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					leaving.delete(it.id)
 					for (let c = 0; c < CREWS; c++) holds.delete(`${it.id} ${c}`)
 				}
-				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1))
+				kind.own(n, Math.max(0, 1 - it.z / 900) * (it.ghost ? 0.5 : 1), it.gone ?? 0)
 
 				whole.multiplyMatrices(root, tilt)
 				if (it.running)

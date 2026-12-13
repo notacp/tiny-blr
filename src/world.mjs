@@ -83,11 +83,55 @@ export const fitsLetter = (letter, type, cat) => size(type, cat).span < SIZE_SPA
 /** The page draws this far behind real time, and the line is left alone up to this long after what is being drawn. */
 export const DELAY_MS = 12_000
 const FREEZE_MS = 3_500
+/**
+ * docs/LAWS.md §3, the skip: where no lawful way takes an aircraft from where it is drawn to where it was heard, it is
+ * not drawn moving. It rests where it is, fades out over SKIP_FADE_MS, and is drawn again (fading in) on its truth no
+ * sooner than SKIP_MS after it began to fade. The page reads the skips sent with each aircraft (snapshot).
+ */
+const SKIP_FADE_MS = 1000
+/** Phases by where they may be (fitPhases, docs/LAWS.md law 4). */
+const FLYING_PHASES = new Set(['climb', 'approach', 'final', 'overflight', 'in the air'])
+const ROLLING_PHASES = new Set(['taxi-in', 'taxi-out', 'holding', 'on the ground'])
+const RUNWAY_PHASES = new Set(['landing', 'lined up', 'take-off'])
+/** m/s: the fastest a report's height may be taken to change (law 8's 30, less room for the curve that joins it). */
+const CLIMB_MAX_MS = 25
+const SKIP_MS = 2000
+/**
+ * Hosted, an aircraft whose reports have stopped stands where it was last heard (docs/POSITIONS.md §3.2). Heard rolling
+ * there and quiet for longer than STALE_MS, it is faded out (§3) if an aircraft heard since is to be drawn within
+ * CLEAR_M of where it stands: the newer report says the way is clear, and it has gone on unheard. (VT-ICT, heard once on
+ * taxiway Q and held there while VT-YAK, heard further on, was drawn through it.) It fades out FADE_AHEAD_MS before the
+ * other comes that near. A report of it coming before it fades cancels the fade.
+ */
+const STALE_MS = 20_000
+const CLEAR_M = 40
+/**
+ * m: standing this near a stand's stop mark it is on the stand, not in the way, whoever passes close by (aircraft taxi
+ * past stands all the time). On the lane beside the stands it can be in the way (VT-NHM, quiet on the lane by stands
+ * 89 and 90, where VT-IBB was heard passing; 13 Dec recording).
+ */
+const STAND_CLEAR_OF_M = 20
+const FADE_AHEAD_MS = 5000
+/**
+ * Degrees: the furthest an airliner's nose wheel steers from the line of its body (75° on an A320 or a 737). A way that
+ * would need more cannot be driven: the main wheels, trailing, would have to slide sideways or roll back (drivable).
+ */
+const STEER_MAX_DEG = 75
+const TURN_MAX_DEG = 450
+/** m/s: heard moving faster than this, it was rolling, not standing (STALE_MS). */
+const ROLLING_MS = 2
 /** The hosted page draws at least and at most this far behind, in ms (World.followGaps). */
 const HOSTED_MIN_MS = 45_000
 const HOSTED_MAX_MS = 150_000
 /** In the air the hosted page coasts an aircraft on straight from its last report for this long, in ms, then drops it. */
 const HOSTED_COAST_MS = 20_000
+/**
+ * m: a coast does not sink below this (or below where it was heard, if lower): flying straight on at the rate it was
+ * coming down, it would otherwise reach the ground short of anywhere it lands, and stand there, said to be on final
+ * (VT-IYH, 4 Dec stretch, hosted, ground every 90 s: on 09L, sideways, for a minute and a half). Where the coast ends
+ * it fades out (§3), unless it is heard again first (prune).
+ */
+const COAST_FLOOR_M = 60
 /** Taxi speed on a taxiway and along a runway, and the speed a landing has slowed to when it turns off, in m/s. */
 const TAXI_MS = 10
 const RUNWAY_MS = 15
@@ -117,8 +161,12 @@ const SLOWING_MS2 = 0.4
 const WAIT_AHEAD_M = 120
 /** How close (m) an aircraft on a stand may come to a taxiway's centreline before the stand counts as too small for it. */
 const STAND_CLEAR_M = 15
-/** The fastest an aircraft on the ground is hurried along to where it has just been heard, in m/s. */
-const CATCH_UP_MS = 16
+/**
+ * The fastest an aircraft on the ground is hurried along to where it has just been heard, in m/s: 15 (54 km/h), under
+ * law 3's 60 km/h for taxiing with room for the curve laid through the points to run a little over (at 16 it was drawn
+ * at 61 km/h: VT-NCH, VT-YBG). The fastest reported taxiing in the recordings is 14.7 m/s.
+ */
+const CATCH_UP_MS = 15
 /** How much of each aircraft's past is kept and sent to the page, in ms. */
 const HISTORY_MS = 150_000
 /** A stand is taken to hold the aircraft standing within this of it, and to square it up within the lesser, in metres. */
@@ -413,6 +461,23 @@ export class World {
 		const on = this.g.route(from, to, { ...opts, allow })
 		if (on && on.len <= free.len * 1.5 + 250) return on
 		return { ...free, back: true }
+	}
+
+	/**
+	 * Route `r` (from routeOn) for `tr` at `here` going `dir` at `speed`, or, if it goes through a fork too sharp for its
+	 * nose wheel (drivable), the route from `from` to `to` searched again counting the turns, as joins are (graph.mjs
+	 * taxi), when that one can be driven. Only for the route a plan takes: checking every candidate costs too much.
+	 * (VT-YAK, taxiing in to stand 107, was planned through an acute fork, past it and back, at 1 m/s.)
+	 */
+	drivableRoute(tr, r, from, to, here, dir, speed, opts) {
+		const wb = size(tr.type, tr.cat).wheelbase
+		// (Checked as it is laid: its corners rounded, as the line through them is. Its own bends only: the swing out of
+		// the way it was heard going is rounded by the line's start, laid with the speed and track heard.)
+		const ok = (path) => this.drivable(fillet(thin(this.taxiFrom(here, dir, path)), 30), undefined, wb)
+		if (!r || r.back || ok(r.path)) return r
+		const turning = this.g.taxi(from, to, { ...opts, usage: this.usage, allow: this.onward(here, dir, speed), turnCost: 200 })
+		// (taxi() names no taxiways: the names the card shows are the shortest route's.)
+		return turning && turning.len <= r.len * 1.5 + 250 && ok(turning.path) ? { ...turning, via: r.via } : r
 	}
 
 	/**
@@ -749,6 +814,8 @@ export class World {
 				// its ground line until the entire display delay has elapsed.
 				if (this.hosted && tr.fixes.at(-1)?.ground && now - this.tookIn <= this.delayMs + this.lateMs) continue
 				tr.line = undefined
+				// (A line laid afresh has no skips of the old one's.)
+				tr.skips = undefined
 			}
 		}
 		if (this.hosted) this.followGaps(now)
@@ -781,7 +848,8 @@ export class World {
 				if (!Array.isArray(tr.line) || tr.line.some((q) => !Array.isArray(q) || q.length < 7)) tr.line = undefined
 			}
 				// Heard again after being left on a stand: it is still the arrival it was, with what was seen of it.
-				const pk = (r.reg && this.parked.get(r.reg)) || this.parked.get(r.hex)
+				// (Kept by its registration, it is still found by its transponder address when heard without one.)
+				const pk = (r.reg && this.parked.get(r.reg)) || this.parked.get(r.hex) || [...this.parked.values()].find((q) => q.hex === r.hex)
 				if (pk && r.ground) {
 					tr.obs = pk.obs ?? {}
 					tr.target = pk.stand
@@ -826,6 +894,13 @@ export class World {
 			return
 		}
 		tr.heard = f.t
+		// A height that only a climb or sink beyond an airliner's could reach from the last is a bad height (docs/LAWS.md
+		// §3, law 8): it is taken as far as CLIMB_MAX_MS allows. (VU-MPZ, placed by timing alone with no speed, its
+		// position times repeated under newer heights: drawn sinking at 52 m/s.)
+		if (last && !f.ground && !last.ground && f.t > last.t) {
+			const most = (CLIMB_MAX_MS * (f.t - last.t)) / 1000
+			if (Math.abs(f.z - last.z) > most) f.z = last.z + Math.sign(f.z - last.z) * most
+		}
 		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN) {
 			this.gaps.push(f.t - last.t)
 			if (this.gaps.length > 200) this.gaps.shift()
@@ -945,6 +1020,9 @@ export class World {
 		// Heard again: it is no longer parked, by its registration or (when it has none) its transponder address.
 		this.parked.delete(tr.reg ?? tr.hex)
 		if (tr.reg) this.parked.delete(tr.hex)
+		// One transponder address is one aircraft (law 5): left on a stand under its registration and now heard without
+		// one, it is no longer parked either (801970, 13 Dec recording: drawn twice, as 801970 and as VT-NOV, 20 minutes).
+		for (const [k, q] of this.parked) if (q.hex === tr.hex) this.parked.delete(k)
 		const syn = tr.reg && this.tracks.get(`syn:${tr.reg}`)
 		if (syn) {
 			if (!tr.line) Object.assign(tr, { line: syn.line, phases: syn.phases })
@@ -1041,6 +1119,41 @@ export class World {
 		tr.held = false
 		this.splice(tr, now)
 		this.ground.protect(tr, from)
+		this.fitPhases(tr, from)
+	}
+
+	/**
+	 * Makes what `tr` is said to be doing agree with where and how its line takes it, from `from` (ms) on (law 4): flying,
+	 * a phase of flight; on the ground, a ground one; rolling fast on a runway, landing or taking off; landing, lining up
+	 * or taking off only on a runway. A line joined, skipped or held takes the plan's phase at the join, which need not fit
+	 * (VT-ILY, come back after a skip climbing away 5 km out, said to be taxiing; VT-EXV on its take-off roll at 202 km/h,
+	 * said to be taxiing; VT-IZD on its landing roll, taxiing in).
+	 */
+	fitPhases(tr, from) {
+		const line = tr.line
+		const list = tr.phases
+		if (!line?.length || !list?.length || tr.synthetic) return
+		const said = (t) => list.filter((ph) => ph[0] <= t).at(-1)?.[1] ?? list[0][1]
+		// (At its points and every 2 s between: hosted, one stretch can run from standing to flying.)
+		const every = []
+		for (let t = Math.max(from, line[0][0]); t < line.at(-1)[0]; t += 2000) every.push(t)
+		const times = [...new Set([...list.map((ph) => ph[0]), ...line.map((q) => q[0]), ...every])].filter((t) => t >= from).sort((a, b) => a - b)
+		const out = list.filter((ph) => ph[0] < from)
+		let was = out.at(-1)?.[1]
+		for (const t of times) {
+			const q = at(line, t)
+			let ph = said(t)
+			const flying = q.p[2] > 1
+			const runway = !flying && this.ground.surface.onRunway(q.p)
+			const dep = tr.role === 'dep'
+			if (flying && !FLYING_PHASES.has(ph)) ph = dep ? 'climb' : tr.role === 'arr' ? 'final' : 'overflight'
+			else if (!flying && FLYING_PHASES.has(ph)) ph = runway && q.v > EXIT_MS ? (dep ? 'take-off' : 'landing') : dep ? 'taxi-out' : 'taxi-in'
+			else if (runway && q.v > EXIT_MS && ROLLING_PHASES.has(ph)) ph = dep ? 'take-off' : 'landing'
+			else if (!flying && !runway && RUNWAY_PHASES.has(ph)) ph = dep ? 'taxi-out' : 'taxi-in'
+			if (ph !== was) out.push([t, ph])
+			was = ph
+		}
+		tr.phases = out
 	}
 
 	/**
@@ -1141,7 +1254,7 @@ export class World {
 		if (!last.ground && last.gs > 1 && last.trk !== undefined) {
 			const d = unit(last.trk)
 			const s = HOSTED_COAST_MS / 1000
-			out.pts.push([t + HOSTED_COAST_MS, last.x + d[0] * last.gs * s, last.y + d[1] * last.gs * s, Math.max(0, last.z + (last.vs ?? 0) * s)])
+			out.pts.push([t + HOSTED_COAST_MS, last.x + d[0] * last.gs * s, last.y + d[1] * last.gs * s, Math.max(Math.min(last.z, COAST_FLOOR_M), last.z + (last.vs ?? 0) * s)])
 		}
 		return out
 	}
@@ -1441,13 +1554,28 @@ export class World {
 			return r && !r.back
 		}
 		const stand = from >= 0 ? this.targetStand(tr, reach) : undefined
-		const r = stand && ways.get(stand.ref)
+		const r = stand && this.drivableRoute(tr, ways.get(stand.ref), from, stand.node, p, dir, last.gs, { runwayCost: 3 })
 		if (!r) {
 			out.phases.push([t0, 'taxi-in'])
 			if (last.gs > 1.2) out.pts.push(...this.rollOn(p, dir, last.gs, t0))
 			return
 		}
-		this.park(drive(this.taxiFrom(p, dir, r.path), t0, { v0: last.gs, cap: this.cap, creep: 55 }).slice(1), stand, r, t0, out)
+		const way = this.taxiFrom(p, dir, r.path)
+		// (Checked as it is laid: its corners rounded, as the line through them is.)
+		const round = fillet(thin(way), 30)
+		const bad = this.undrivableAt(round, undefined, size(tr.type, tr.cat).wheelbase)
+		if (bad >= 0) {
+			// No way to its stand that it can drive from here: it taxis as far as it can and stops; if it is heard no more,
+			// it is put on its stand (prune).
+			out.phases.push([t0, 'taxi-in'])
+			const part = round.slice(0, Math.max(1, bad))
+			if (part.length > 1) out.pts.push(...drive(part, t0, { v0: last.gs, v1: 0, cap: this.cap }).slice(1))
+			else if (last.gs > 1.2) out.pts.push(...this.rollOn(p, dir, last.gs, t0))
+			out.info.stand = stand.ref
+			out.info.via = r.via.filter((v) => !v.includes('/'))
+			return
+		}
+		this.park(drive(way, t0, { v0: last.gs, cap: this.cap, creep: 55 }).slice(1), stand, r, t0, out)
 	}
 
 	park(taxi, stand, r, t0, out) {
@@ -1466,7 +1594,7 @@ export class World {
 		const dir = last.dir === undefined ? undefined : unit(last.dir)
 		const from = this.nodeFor(p, dir)
 		const end = from >= 0 ? this.depEnd(from, now, [p, dir, last.gs], tr) : undefined
-		const r = end ? this.routeOn(from, end.node, p, dir, last.gs, { runwayCost: 6 }) : undefined
+		const r = end ? this.drivableRoute(tr, this.routeOn(from, end.node, p, dir, last.gs, { runwayCost: 6 }), from, end.node, p, dir, last.gs, { runwayCost: 6 }) : undefined
 		// Already on the runway it is to leave from, near its start: it lines up where it is.
 		const on = end && this.onPavement(p)?.find((e) => e.id === end.id)
 		if (on) {
@@ -1638,7 +1766,7 @@ export class World {
 	 * The way along the taxiways from `here`, going `dir`, to `target`: { pts, len }. Short local joins
 	 * are checked on the final curve too. A missing route leaves the aircraft in place.
 	 */
-	connector(here, dir, target, speed = 0) {
+	connector(here, dir, target, speed = 0, wheelbase = 15) {
 		const straight = dist(here, target)
 		// Turning off its way by more than about 20 degrees where it starts: it leads off along the way it faces, so that
 		// the corner is rounded like any other (drive) instead of kinking where the line is cut, or, standing, turning on
@@ -1683,7 +1811,65 @@ export class World {
 		this.noHairpin(here, mid)
 		while (mid.length > 1 && dot([target[0] - mid.at(-1)[0], target[1] - mid.at(-1)[1]], [mid.at(-1)[0] - mid.at(-2)[0], mid.at(-1)[1] - mid.at(-2)[1]]) < 0) mid.pop()
 		const pts = this.turnFirst(lead(fillet(thin([here, ...mid, target]), 30)), dir)
+		// The whole way, as it will be driven, must be one an aircraft can drive (VT-IIW, 30 Nov stretch: a route from a
+		// node just ahead was led into with a hook of about 120° in 5 m, and the aircraft slid backwards round it).
+		if (!this.drivable(pts, dir, wheelbase)) return undefined
 		return { pts, len: length(pts) }
+	}
+
+	/**
+	 * Whether `pts`, a way from an aircraft facing `dir` with the wheelbase given (m), can be driven. The nose wheel
+	 * follows the way and the main wheels trail it, as the page moves it (public/motion.js); at no point may the nose
+	 * wheel be steered more than STEER_MAX_DEG off the line of the body. And it turns no further than TURN_MAX_DEG in all.
+	 */
+	drivable(pts, dir, wheelbase = 15) {
+		return this.undrivableAt(pts, dir, wheelbase) < 0
+	}
+
+	/** Where `pts` first cannot be driven (drivable): the index of the point it fails short of, or -1 if it can be. */
+	undrivableAt(pts, dir, wheelbase = 15) {
+		// (Plain vector sums, a metre at a time: this runs for every join and plan, on the Worker too.)
+		const STEP = 1
+		const cosMax = Math.cos((STEER_MAX_DEG * Math.PI) / 180)
+		let rx, ry
+		if (dir) [rx, ry] = [pts[0][0] - dir[0] * wheelbase, pts[0][1] - dir[1] * wheelbase]
+		let [nx, ny] = pts[0]
+		let turned = 0
+		for (let i = 1; i < pts.length; i++) {
+			const [a, b] = [pts[i - 1], pts[i]]
+			const dx = b[0] - a[0]
+			const dy = b[1] - a[1]
+			const len = Math.hypot(dx, dy)
+			if (len < 1e-6) continue
+			if (i > 1) {
+				const c = pts[i - 2]
+				const ex = a[0] - c[0]
+				const ey = a[1] - c[1]
+				const el = Math.hypot(ex, ey)
+				if (el > 1e-6) turned += (Math.acos(Math.max(-1, Math.min(1, (ex * dx + ey * dy) / (el * len)))) * 180) / Math.PI
+			}
+			const [ux, uy] = [dx / len, dy / len]
+			const n = Math.ceil(len / STEP)
+			for (let k = 1; k <= n; k++) {
+				const s = Math.min(1, (k * STEP) / len)
+				const px = a[0] + dx * s
+				const py = a[1] + dy * s
+				if (rx === undefined) [rx, ry] = [nx - ux * wheelbase, ny - uy * wheelbase]
+				// The nose wheel steered off the body's line by more than it can be: body (rear to nose) against the way on.
+				const bx = nx - rx
+				const by = ny - ry
+				const bl = Math.hypot(bx, by)
+				if (bl > 1e-6 && (bx * ux + by * uy) / bl < cosMax) return i
+				const qx = px - rx
+				const qy = py - ry
+				const ql = Math.hypot(qx, qy)
+				rx = px - (qx / ql) * wheelbase
+				ry = py - (qy / ql) * wheelbase
+				nx = px
+				ny = py
+			}
+		}
+		return turned <= TURN_MAX_DEG ? -1 : pts.length - 1
 	}
 
 	/**
@@ -1751,6 +1937,7 @@ export class World {
 		const plan = [tr.plan.start, ...tr.plan.pts.filter((q) => q[0] > tr.plan.start[0])]
 		let F = now - this.delayMs + FREEZE_MS
 		if (!tr.line?.length) {
+			tr.skips = undefined
 			// Nothing is drawn of an aircraft in the air until it is known which way it is going.
 			if (!last.ground && !(last.gs > 1)) return
 			// First sight of it. In the air it is given a little past, so that it is flying when it comes into view.
@@ -1856,13 +2043,79 @@ export class World {
 		// (VT-YAV, heard on final and next on a taxiway, 11 Dec).
 		// Or drawn on its landing roll still: it rolls out and goes through the places it was heard since.
 		const landing = !going && this.hosted && last.ground && tr.role === 'arr' && (here.p[2] > 1 || (here.v > EXIT_MS && phaseOf(tr.phases ?? [], F) === 'landing')) && this.landFrom(tr, hp, here, F, T, begins, now)
+		// No lawful way from where it is drawn to the truth: the skip (§3). It comes to rest where it is drawn, fades out,
+		// and fades in on the truth, at the last report or SKIP_MS on, whichever is later. Never a straight line across.
+		// Where it fades in after fading out at `S`: hosted, at the first place it was heard on the ground SKIP_MS or more
+		// later, and on through every place heard since to the truth; else on the truth, no sooner than SKIP_MS on. (Not
+		// only at the newest report: hosted, that is as far ahead as the page is behind, minutes unseen.)
+		// It comes back facing the way it was heard going there (else the way its truth goes): nothing else says which way
+		// a page opened then should draw it (VT-YBG, hosted, ground every 90 s, drawn facing along the unseen jump).
+		const facing = (f, q) => q?.h ?? (f?.dir ?? (q?.dir ? bearing([0, 0], q.dir) : last.dir))
+		const comeBack = (S) => {
+			const since = this.hosted ? tr.fixes.filter((f) => f.ground === last.ground && f.t >= S + SKIP_MS && f.t < begins) : []
+			if (!since.length) {
+				const R = Math.max(S + SKIP_MS, begins)
+				const q = T(R)
+				const p = pin(q, R)
+				const h = facing(R >= begins ? last : undefined, q)
+				if (p.length < 8 && h !== undefined) p.push(h)
+				return { R, pts: [p, ...truth.filter((q) => q[0] > R + 1)] }
+			}
+			// (In the air, where it was heard, at the height, speed and track heard; on the ground no faster than it catches up.)
+			const heard = since.map((f, i) => {
+				const v = f.dir !== undefined && f.gs > 0.5 ? unit(f.dir).map((c) => c * (f.ground ? Math.min(f.gs, CATCH_UP_MS) : f.gs)) : [0, 0]
+				const h = i === 0 && f.ground ? facing(f) : undefined
+				const q = [f.t, f.x, f.y, f.ground ? 0 : f.z, v[0], v[1], f.ground ? 0 : (f.vs ?? 0)]
+				return h === undefined ? q : [...q, h]
+			})
+			return { R: since[0].t, pts: [...heard, ...truth] }
+		}
 		const hold = () => {
 			this.wait(tr, kept, here, F, said, 1.2)
-			tr.held = true
-			tr.phases = tr.phases.filter(([t]) => t < F)
-			tr.phases.push([F, 'on the ground'])
-			this.ground.stats.holds++
+			const S = tr.line.at(-1)[0]
+			const back = comeBack(S)
+			// (It stays at rest where it is until it has faded out; only then, unseen, does the line go to where it comes back.)
+			const rest = tr.line.at(-1)
+			tr.line = [...tr.line, [S + SKIP_FADE_MS, rest[1], rest[2], rest[3], 0, 0, 0, ...rest.slice(7)], ...back.pts]
+			said(back.R, [[F, 'on the ground']])
+			this.skipped(tr, S, back.R, now)
+			this.ground.stats.skips = (this.ground.stats.skips ?? 0) + 1
 		}
+		// Faded out now, and coming back later than F: it is not drawn until then, so it comes back where it is now heard
+		// (never sooner than F), and is not joined from the unseen line in between.
+		const inside = tr.skips?.find(([a, b]) => b !== null && a + SKIP_FADE_MS <= F && F < b)
+		if (inside) {
+			// (Kept as it was up to F, as every join is, though unseen: what the page has drawn is never changed.)
+			const back = comeBack(Math.max(inside[0], F - SKIP_MS))
+			const R = Math.max(back.R, F + SKIP_FADE_MS)
+			tr.line = [...kept, ...back.pts.filter((q) => q[0] >= R)]
+			if (tr.line.at(-1)[0] < R) {
+				const p = pin(T(R), R)
+				const h = facing(last, T(R))
+				if (p.length < 8 && h !== undefined) p.push(h)
+				tr.line.push(p)
+			}
+			inside[1] = tr.line.find((q) => q[0] > F)[0]
+			said(inside[1])
+			return
+		}
+		// A skip still open (its reports stopped; the third is the time of the last it was heard by then): nothing newer
+		// heard, it stays as it is; heard again once faded out, it fades in where it is heard; heard again sooner, it goes
+		// on as if it had not been missed.
+		const open = tr.skips?.at(-1)
+		if (open && open[1] === null && last.t <= open[2]) return
+		if (open && open[1] === null && open[0] + SKIP_FADE_MS <= F) {
+			const R = Math.max(F + SKIP_FADE_MS, begins)
+			const p = pin(T(R), R)
+			const h = facing(last, T(R))
+			if (p.length < 8 && h !== undefined) p.push(h)
+			// (Kept as it was up to F, though unseen since it faded: what the page has drawn is never changed.)
+			tr.line = [...kept, p, ...truth.filter((q) => q[0] > R + 1)]
+			open[1] = R
+			said(R)
+			return
+		}
+		if (open && open[1] === null) tr.skips.pop()
 		// If no entrance connects the taxiway to a reported departure,
 		// do not use an airborne interpolation to lift off from the taxiway.
 		if (!going && !last.ground && here.p[2] < 1 && here.v < 20 && !this.ground.surface.onRunway(hp)) return hold()
@@ -2028,7 +2281,7 @@ export class World {
 					const target = T(J)
 					if (!previousTarget || dist(previousTarget, target.p) > 0) {
 						previousTarget = target.p
-						previousWay = this.connector(from.p, from.dir, target.p.slice(0, 2), from.v)
+						previousWay = this.connector(from.p, from.dir, target.p.slice(0, 2), from.v, size(tr.type, tr.cat).wheelbase)
 					}
 					const way = previousWay
 					if (!way) {
@@ -2064,10 +2317,17 @@ export class World {
 						this.ground.stats.maxLagMs = Math.max(this.ground.stats.maxLagMs, J - truth.at(-1)[0])
 					}
 					if (prelude.length) bridgePhases.push([F, 'pushback'])
-					bridgePhases.push([from.t, tr.role === 'arr' ? 'taxi-in' : 'taxi-out'])
+					// Still on its landing roll, it is landing until it has slowed to taxiing speed or left the runway, as the
+					// line draws it (VT-TQH, drawn on 09R at 200 km/h, said to be taxiing in).
+					const rolling = tr.role === 'arr' && from.v > EXIT_MS && this.ground.surface.onRunway(from.p)
+					bridgePhases.push([from.t, rolling ? 'landing' : tr.role === 'arr' ? 'taxi-in' : 'taxi-out'])
 					// A pushback keeps its own timing; what follows it is stretched to arrive on time.
 					const F1 = prelude.length ? from.t : F
 					const stretch = (J - F1) / Math.max(best.at(-1)[0] - F1, 1)
+					if (rolling) {
+						const slow = best.find((q, i) => i && q[0] > from.t && (!this.ground.surface.onRunway([q[1], q[2]]) || (dist([q[1], q[2]], [best[i - 1][1], best[i - 1][2]]) / Math.max((q[0] - best[i - 1][0]) / 1000, 1e-3)) / stretch < EXIT_MS))
+						if (slow) bridgePhases.push([slow[0] <= F1 ? slow[0] : F1 + (slow[0] - F1) * stretch, 'taxi-in'])
+					}
 					bridge = best.slice(prelude.length ? 0 : 1, -1).map((q) => (q[0] <= F1 ? q : [F1 + (q[0] - F1) * stretch, q[1], q[2], 0]))
 					break
 				}
@@ -2082,14 +2342,49 @@ export class World {
 
 
 	/**
+	 * Notes a skip of `tr` (§3): it fades out from `S` and in again at `R` (ms; R null while it is not yet heard again,
+	 * when `heard` is when it was last heard). Those no longer in its line's kept past are forgotten.
+	 */
+	/**
+	 * When (ms) an aircraft heard more recently than `tr` is to be drawn within CLEAR_M of where `tr`'s line ends, or
+	 * over the ground it covers there, on the ground, from what the page has still to draw; undefined if none is. (VT-IBB,
+	 * heard standing 43 m from where VT-NHM was last heard: nose to tail, two A320s overlap.)
+	 */
+	inTheWay(tr, now) {
+		const end = tr.line.at(-1)
+		const p = [end[1], end[2]]
+		// Where it stands, as the ground it covers (footprint, as law 6 counts an overlap).
+		const mine = footprint(p, end[7] ?? this.ground.bodyAt(tr, tr.line, end[0]) ?? 0, tr.type, tr.cat)
+		const from = Math.max(now - this.delayMs + FREEZE_MS, end[0])
+		for (const o of this.tracks.values()) {
+			if (o === tr || o.synthetic || !o.line?.length || o.heard <= tr.heard || o.line.at(-1)[0] < from) continue
+			// (Only a line that comes near at all is followed second by second: most never do.)
+			if (!o.line.some((q, i) => q[0] >= from - 60_000 && dist([q[1], q[2]], p) < 600 + (i ? dist([q[1], q[2]], [o.line[i - 1][1], o.line[i - 1][2]]) : 0))) continue
+			const o1 = o.line.at(-1)[0]
+			for (let t = Math.max(from, o.line[0][0]); t <= o1; t += 1000) {
+				const q = at(o.line, t)
+				if (q.p[2] >= 1 || dist(q.p, p) > CLEAR_M + 80) continue
+				const h = q.h ?? (q.dir ? bearing([0, 0], q.dir) : o.facing ? bearing([0, 0], o.facing) : undefined)
+				if (dist(q.p, p) < CLEAR_M || (h !== undefined && overlap(mine, footprint(q.p, h, o.type, o.cat)))) return t
+			}
+		}
+	}
+
+	skipped(tr, S, R, now, heard) {
+		tr.skips = [...(tr.skips ?? []).filter(([, b]) => b === null || b > now - HISTORY_MS - this.delayMs - this.lateMs), R === null ? [S, R, heard] : [S, R]]
+	}
+
+	/**
 	 * Ends the line of `tr` at `kept` (cut at `F`, where it is drawn `here`), bringing it to rest straight ahead, slowing
 	 * at `brake` m/s² (gently by default), doing what the truth is then doing (`said`, in splice).
 	 */
 	wait(tr, kept, here, F, said, brake = 0.6) {
 		said(F)
 		tr.phases = tr.phases.filter((ph) => ph[0] <= F)
-		// Come to rest, it faces the way the truth reports, when it stands and reports one (plan()).
-		const h = tr.plan.pts.length ? undefined : tr.plan.start[4]
+		// Come to rest, it faces the way the truth reports, when it stands and reports one (plan()); else the way it faces
+		// where it stops. A line at rest says which way it faces: a page opened then has nothing else to go by (VT-YBG,
+		// hosted, ground every 90 s: drawn facing north, two wheels on the grass, where it stood facing 284°).
+		const h = tr.plan.pts.length ? this.ground.bodyAt(tr, tr.line, F) : tr.plan.start[4]
 		const rest = (t, p) => (h === undefined ? [t, ...p, 0, 0, 0, 0] : [t, ...p, 0, 0, 0, 0, h])
 		tr.line = kept
 		if (here.v < 0.3 || !here.dir) {
@@ -2172,6 +2467,14 @@ export class World {
 		}
 		lineUp.push([spot[0] + u[0] * 30, spot[1] + u[1] * 30])
 		if (!route) lineUp = this.turnFirst(lineUp, here.dir ?? u)
+		// A line-up it can drive, its corner onto the runway rounded if need be; else none (splice then skips, §3).
+		// (VT-YAI, 30 Nov stretch, hosted: turned square onto 09L at its centreline, and rolled backwards round the corner.)
+		const wb = size(tr.type, tr.cat).wheelbase
+		if (!this.drivable(lineUp, here.dir, wb)) {
+			const round = fillet(lineUp, 30)
+			if (!this.drivable(round, here.dir, wb)) return undefined
+			lineUp = round
+		}
 		const taxi = drive(lineUp, F, { v0: here.v, v1: 0, cap: route ? this.cap : () => 6 }).slice(1)
 		const ready = taxi.at(-1)?.[0] ?? F
 		// Never before the truth goes: heard lining up, it is given its moment on the runway (depart).
@@ -2186,6 +2489,14 @@ export class World {
 			const quiet = now - tr.heard
 			const lineEnd = tr.line?.at(-1)?.[0] ?? 0
 			const planned = tr.plan.pts.length > 0
+			const open = tr.skips?.at(-1)
+			// Hosted, in the air at the end of its coast and not heard since: it fades out there (COAST_FLOOR_M).
+			if (this.hosted && !tr.synthetic && !last.ground && tr.line?.length && tr.line.at(-1)[3] > 1 && !(open && (open[1] === null || open[1] >= lineEnd))) this.skipped(tr, Math.max(now - this.delayMs + FREEZE_MS, lineEnd), null, now, last.t)
+			// Hosted, heard rolling on the ground, heard no more, and in the way of one heard since: it fades out (STALE_MS).
+			if (this.hosted && !tr.synthetic && last.ground && last.gs > ROLLING_MS && tr.line?.length && !(open && (open[1] === null || open[1] >= lineEnd)) && now - tr.heard > STALE_MS && !this.standNear([tr.line.at(-1)[1], tr.line.at(-1)[2]], STAND_CLEAR_OF_M)) {
+				const when = this.inTheWay(tr, now)
+				if (when !== undefined) this.skipped(tr, Math.max(now - this.delayMs + FREEZE_MS, lineEnd, when - FADE_AHEAD_MS), null, now, last.t)
+			}
 			let drop = false
 			if (tr.synthetic) {
 				if (now > lineEnd + this.delayMs + this.lateMs) {
@@ -2235,7 +2546,7 @@ export class World {
 			at: now,
 			taxiHistory: this.usage.dump(true),
 			parked: [...this.parked.values()],
-			tracks: [...this.tracks.values()].filter((t) => !t.synthetic).map((t) => [t.hex, { at: t.heard, keep: { role: t.role, landedAt: t.landedAt, liftedAt: t.liftedAt, firstGround: t.firstGround, obs: t.obs, target: t.target, line: t.line, phases: t.phases, held: t.held } }]),
+			tracks: [...this.tracks.values()].filter((t) => !t.synthetic).map((t) => [t.hex, { at: t.heard, keep: { role: t.role, landedAt: t.landedAt, liftedAt: t.liftedAt, firstGround: t.firstGround, obs: t.obs, target: t.target, line: t.line, phases: t.phases, held: t.held, skips: t.skips } }]),
 			rwUse: this.rwUse,
 			seenTaxi: this.seenTaxi,
 			events: this.events,
@@ -2290,6 +2601,8 @@ export class World {
 				src: tr.synthetic ? 'airport milestones' : tr.src,
 				v: tr.v,
 				path: tr.line.map(point),
+				// §3's skips: faded out from the first time, in again at the second (s; null: not heard again yet).
+				skips: tr.skips?.length ? tr.skips.map(([a, b]) => [r2(a / 1000), b === null ? null : r2(b / 1000)]) : undefined,
 				phases: (tr.phases ?? tr.plan.phases).map(([t, name], i) => [i ? r1(t / 1000) : 0, name]).sort((a, b) => a[0] - b[0]),
 				stand: tr.stand ?? tr.plan.info.stand,
 				standGuessed: !tr.stand && !!tr.plan.info.stand,
