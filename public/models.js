@@ -25,6 +25,7 @@ import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare, giveWay } from './traffic.js'
 import { carsFor } from './parking.js'
+import { lightsFor, LIGHT } from './lights.js'
 import { overlap } from './shared/footprint.js'
 import { serviceWays, turnAtLane } from './service.js'
 import { pace, reached, along, facing } from './pace.js'
@@ -66,6 +67,60 @@ const OUTLINE_DARKEN = 0.45
  */
 const NIGHT_TINT = [10 / 255, 17 / 255, 40 / 255]
 const NIGHT_STRENGTH = 0.72 * 0.86
+/** The road and car park lamps' heads show from this scale (CSS px per metre). */
+const STREET_HEADS_FROM = 0.5
+/** The lit windows' strongest opacity at full night. */
+const WINDOW_MOST = 0.88
+/** How much of the night's tint the lamps take off what stands in their full light (lights.js). */
+const LAMP_LIFT = 0.45
+/** The light map's cell (m) and its largest side (px). */
+const LIGHT_MAP_M = 3
+const LIGHT_MAP_PX = 2048
+/** A built-in material's vertex shader, where it projects the vertex: its place on the ground too (map metres). */
+const GROUND_VERTEX = `#include <project_vertex>
+vec4 groundW = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+groundW = instanceMatrix * groundW;
+#endif
+groundW = modelMatrix * groundW;
+vGround = vec2(groundW.x, -groundW.z);`
+
+/**
+ * How much lamp light falls where, for the grade's uniforms (uLightMap, uLightBox): each light of lights.js as the
+ * base map paints its pool, added up, its strongest kind's middle at 1. Painted once.
+ */
+function lightMap(airport) {
+	const lights = lightsFor(airport)
+	const pad = Math.max(...Object.values(LIGHT).map((l) => l.r))
+	const xs = lights.map((l) => l.x), ys = lights.map((l) => l.y)
+	const box = lights.length ? [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad] : [0, 0, 1, 1]
+	const m = Math.max(LIGHT_MAP_M, (box[2] - box[0]) / LIGHT_MAP_PX, (box[3] - box[1]) / LIGHT_MAP_PX)
+	const c = document.createElement('canvas')
+	c.width = Math.max(1, Math.ceil((box[2] - box[0]) / m))
+	c.height = Math.max(1, Math.ceil((box[3] - box[1]) / m))
+	const g = c.getContext('2d')
+	g.fillStyle = '#000'
+	g.fillRect(0, 0, c.width, c.height)
+	g.globalCompositeOperation = 'lighter'
+	const most = Math.max(...Object.values(LIGHT).map((l) => l.a))
+	for (const l of lights) {
+		const { r, a } = LIGHT[l.kind]
+		// Rows go north (texture v up): the canvas is flipped by the texture's flipY.
+		const u = (l.x - box[0]) / m, v = (box[3] - l.y) / m, rad = r / m
+		const grad = g.createRadialGradient(u, v, 0, u, v, rad)
+		grad.addColorStop(0, `rgb(255 255 255 / ${a / most})`)
+		grad.addColorStop(0.45, `rgb(255 255 255 / ${(0.5 * a) / most})`)
+		grad.addColorStop(1, 'rgb(255 255 255 / 0)')
+		g.fillStyle = grad
+		g.fillRect(u - rad, v - rad, 2 * rad, 2 * rad)
+	}
+	const texture = new THREE.CanvasTexture(c)
+	texture.colorSpace = THREE.NoColorSpace
+	texture.minFilter = texture.magFilter = THREE.LinearFilter
+	texture.generateMipmaps = false
+	return { uLightMap: { value: texture }, uLightBox: { value: new THREE.Vector4(box[0], box[1], 1 / (box[2] - box[0]), 1 / (box[3] - box[1])) } }
+}
+
 /** The contact shade: how dark at most, under what touches the ground; none under what is this high (m); its blur (m). */
 const CONTACT_SHADE = 0.5
 const CONTACT_M = 9
@@ -331,9 +386,20 @@ const FADE_DISCARD = 'if (vGone > 0.0 && bayer4(gl_FragCoord.xy) < vGone) discar
 
 // The scene grade, for any fragment shader: `graded(c)` is screen colour c as the scene would have it; uGrade is how
 // much of that to take, uNight the ground's night tint (rgb) and its strength now (a).
+// Under the lamps (lights.js) the tint is lifted by up to LAMP_LIFT, as the ground's pools are laid over its tint:
+// uLightMap holds how much light falls where (red, 0 to 1), over the ground box uLightBox (x0, y0, 1 / width,
+// 1 / height, map metres), vGround each fragment's place on the ground.
 const GRADE = `
 uniform float uGrade;
 uniform vec4 uNight;
+uniform sampler2D uLightMap;
+uniform vec4 uLightBox;
+varying vec2 vGround;
+float nightLeft() {
+	vec2 uv = (vGround - uLightBox.xy) * uLightBox.zw;
+	float lit = uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 ? 0.0 : texture2D(uLightMap, uv).r;
+	return uNight.a * (1.0 - ${LAMP_LIFT} * lit);
+}
 vec3 graded(vec3 c) {
 	float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
 	vec3 g = mix(vec3(y), c, ${GRADE_SATURATION}) * vec3(${GRADE_PAPER.map((v) => v.toFixed(4)).join(', ')});
@@ -343,13 +409,14 @@ vec3 graded(vec3 c) {
 	return g * bent / max(v, 1e-4);
 }
 vec3 inScene(vec3 c) {
-	return mix(mix(c, graded(c), uGrade), uNight.rgb, uNight.a);
+	return mix(mix(c, graded(c), uGrade), uNight.rgb, nightLeft());
 }`
 
 // The outline: pushed out along its outline normal by a width in metres, in the world, so the instance's scale and
 // the part's own scale do not thin it.
 const OUTLINE_VERTEX = `${PARTS_VERTEX}
 attribute vec3 outlineNormal;
+varying vec2 vGround;
 uniform float uWidth;
 varying vec3 vPaint;
 varying float vGone;
@@ -358,6 +425,7 @@ void main() {
 	vGone = ownValues().y;
 	mat4 m = modelMatrix * instanceMatrix * partMatrix();
 	vec4 w = m * vec4(position, 1.0);
+	vGround = vec2(w.x, -w.z);
 	vec3 n = mat3(m) * outlineNormal;
 	float l = length(n);
 	if (l > 1e-6) w.xyz += n / l * length(outlineNormal) * uWidth;
@@ -374,7 +442,7 @@ void main() {
 	${FADE_DISCARD}
 	vec3 fill = graded(pow(vPaint * uLit, vec3(1.0 / 2.2)));
 	vec3 line = mix(fill, mix(fill * ${OUTLINE_DARKEN}, vec3(${GROUND_INK.map((v) => v.toFixed(4)).join(', ')}), 0.5), ${INK_STRENGTH});
-	gl_FragColor = vec4(mix(mix(uColour, line, uLine), uNight.rgb, uNight.a), 1.0);
+	gl_FragColor = vec4(mix(mix(uColour, line, uLine), uNight.rgb, nightLeft()), 1.0);
 }`
 
 // The shadow: the model flattened onto the ground along the light (uLight is the ground shift east and south per metre
@@ -526,7 +594,6 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const tones = new THREE.DataTexture(new Uint8Array(TONES[0]), 3, 1, THREE.RedFormat)
 	tones.minFilter = tones.magFilter = THREE.NearestFilter
 	tones.needsUpdate = true
-	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
 	const ink = { value: new THREE.Color(INK) }
 	const light = { value: new THREE.Vector2() }
 	// The scene grade's strength, the night's tint and the light on a shaded face, shared by every live material.
@@ -536,16 +603,29 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const line = { value: OUTLINE_LOOK }
 	const nightTint = { value: new THREE.Vector4(...NIGHT_TINT, 0) }
 	const shadeLight = { value: new THREE.Color() }
+	const lamplight = lightMap(airport)
 	/** Puts the scene grade at the end of a built-in material's fragment shader; `also` makes its other changes. */
 	const inScene = (m, key, also) => {
 		m.onBeforeCompile = (shader) => {
 			also?.(shader)
-			Object.assign(shader.uniforms, { uGrade: grade, uNight: nightTint })
+			Object.assign(shader.uniforms, { uGrade: grade, uNight: nightTint, ...lamplight })
+			shader.vertexShader = `varying vec2 vGround;\n${shader.vertexShader}`.replace('#include <project_vertex>', GROUND_VERTEX)
 			shader.fragmentShader = `${GRADE}\n${shader.fragmentShader}`.replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\ngl_FragColor.rgb = inScene(gl_FragColor.rgb);')
 		}
 		m.customProgramCacheKey = () => key
 		return m
 	}
+	/**
+	 * The scenery's fill (buildings, trees, houses, masts, lamp posts): its own colours by day, the ground's night tint by
+	 * night (lifted under the lamps, as the ground's is). Seen only where the tiles do not show them: the turned view.
+	 */
+	const painted = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones })
+	painted.onBeforeCompile = (shader) => {
+		Object.assign(shader.uniforms, { uGrade: grade, uNight: nightTint, ...lamplight })
+		shader.vertexShader = `varying vec2 vGround;\n${shader.vertexShader}`.replace('#include <project_vertex>', GROUND_VERTEX)
+		shader.fragmentShader = `${GRADE}\n${shader.fragmentShader}`.replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\ngl_FragColor.rgb = mix(gl_FragColor.rgb, uNight.rgb, nightLeft());')
+	}
+	painted.customProgramCacheKey = () => 'scenery'
 	/** The fill of what is live but has no parts (cars on the roads and in the car parks, people); scenery keeps `painted`. */
 	const livePainted = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones }), 'live')
 	/**
@@ -583,7 +663,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			shader.fragmentShader = `varying float vMapped;\n${FADE_FRAGMENT}\n${shader.fragmentShader}`.replace('#include <map_fragment>', 'if (vMapped > 0.5) {\n#include <map_fragment>\n}').replace('void main() {', `void main() {\n${FADE_DISCARD}`)
 		})
 	}
-	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, uLit: shadeLight, uLine: line } })
+	const partsOutline = (parts, width) => new THREE.ShaderMaterial({ vertexShader: OUTLINE_VERTEX, fragmentShader: OUTLINE_FRAGMENT, side: THREE.BackSide, vertexColors: true, uniforms: { uParts: parts, uWidth: width, uColour: ink, uGrade: grade, uNight: nightTint, ...lamplight, uLit: shadeLight, uLine: line } })
 	// Overlapping shadows keep the darker of the two (MAX), rather than adding up. `contact` 1: the contact shade.
 	const partsShadow = (parts, contact = 0) =>
 		new THREE.ShaderMaterial({
@@ -742,6 +822,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		new THREE.PointsMaterial({ map: glow, color: '#ffe6b0', size: 16, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
 	)
 	scene.add(lampHeads)
+	// The lamps over the roads and car parks (lights.js), smaller and warmer than the apron's, lit with them.
+	const streetHeads = new THREE.Points(
+		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(bake ? [] : lightsFor(airport).filter((l) => l.z > 0).flatMap((l) => [l.x, l.z, -l.y]), 3)),
+		new THREE.PointsMaterial({ map: glow, color: '#e8b878', size: 5, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+	)
+	scene.add(streetHeads)
 	const parked = carsFor(airport)
 	// One mesh for each kind of car (docs/MODELS.md §5); which kind a car is follows from where it stands.
 	const cars = CAR_KINDS.map((kind, k) => {
@@ -1467,11 +1553,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			edges.visible = !onTiles && s > 0.2
 			mastMesh.visible = s > 0.25
 			if (windows) {
-				windowMaterial.opacity = Math.max(0, Math.min(1, (night - 0.2) / 0.5))
+				// Never quite opaque: the frames and the dark glass behind still show through the light.
+				windowMaterial.opacity = Math.max(0, Math.min(WINDOW_MOST, (night - 0.2) / 0.5))
 				windows.visible = windowMaterial.opacity > 0.01 && s > 0.15 && !bake
 			}
 			lampHeads.visible = night > 0.3
 			lampHeads.material.size = Math.max(6, Math.min(26, 30 * s))
+			// Far out they would read as a second set of runway lights.
+			streetHeads.visible = night > 0.3 && s > STREET_HEADS_FROM
+			streetHeads.material.size = Math.max(2.5, Math.min(7, 7 * s))
 			// Left out of the bake's mask as the trees are: they stand where parking.js lays them out now, not where they
 			// were painted, so compose.py takes them from the bake.
 			for (const mesh of cars) {

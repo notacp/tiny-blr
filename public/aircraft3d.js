@@ -1366,7 +1366,7 @@ function facades(parts, ring, b, key, wall, lit = [], lights = Math.random) {
 			const z0 = 1.0
 			const z1 = b.h - 1.2
 			parts.push([beam([...at(0), (z0 + z1) / 2], [...at(len), (z0 + z1) / 2], 0.05, z1 - z0), FACADE.glass])
-			light(beam([...at(0, PROUD_M * 1.5), (z0 + z1) / 2], [...at(len, PROUD_M * 1.5), (z0 + z1) / 2], 0.05, z1 - z0))
+			glow(lit, at, len, z0, z1, lights, at(0))
 			parts.push([beam([...at(0, PROUD_M * 2), (z0 + z1) / 2], [...at(len, PROUD_M * 2), (z0 + z1) / 2], 0.12, 0.14), FACADE.frame])
 			for (let t = MULLION_M / 2; t < len; t += MULLION_M) parts.push([beam([...at(t, PROUD_M * 2), z0], [...at(t, PROUD_M * 2), z1], 0.12, 0.12), FACADE.frame])
 		} else if (!glazed && b.h >= 6 && len >= 4) {
@@ -1377,6 +1377,37 @@ function facades(parts, ring, b, key, wall, lit = [], lights = Math.random) {
 		}
 	}
 }
+
+/**
+ * A curtain wall's light at night, added to `lit`: sections a few mullions wide, each lit (or dark) on its own, the
+ * concourse floor below brighter than the floor above, with a dark gap between sections and floors so the glass's
+ * structure still reads; the brightness drifting slowly along the building (`seed`, the wall's start, sets its phase) rather than
+ * jumping from section to section. `at(t, out)` is a point `t` m along the wall, `out` m proud of it.
+ */
+function glow(lit, at, len, z0, z1, rnd, seed) {
+	const mid = z0 + (z1 - z0) * GLAZING_SPLIT
+	const out = PROUD_M * 1.5
+	const drift = (t) => 0.5 + 0.5 * Math.sin((t + seed[0] - seed[1]) / 37)
+	for (let t = 0; t < len - 0.5; ) {
+		const w = Math.min(len - t, MULLION_M * (3 + Math.floor(rnd() * 4)))
+		const k = rnd()
+		if (k >= GLAZING_DARK) {
+			const bright = 0.5 + 0.3 * drift(t + w / 2) + 0.15 * (k - 0.5)
+			for (const [from, to, shade] of [[z0, mid - GAP_M / 2, 1], [mid + GAP_M / 2, z1, GLAZING_UPPER]]) {
+				const c = new THREE.Color(GLAZING_LIGHT).multiplyScalar(Math.min(1, bright * shade))
+				lit.push([beam([...at(t + GAP_M / 2, out), (from + to) / 2], [...at(t + w - GAP_M / 2, out), (from + to) / 2], 0.05, to - from), `#${c.getHexString()}`])
+			}
+		}
+		t += w
+	}
+}
+/** The curtain wall's light: paler than an office window's; the share of sections dark, the upper floor's share of the
+ * lower's brightness, where the floors divide (share of the wall's height) and the dark gap between parts (m). */
+const GLAZING_LIGHT = '#ffe2ae'
+const GLAZING_DARK = 0.12
+const GLAZING_UPPER = 0.62
+const GLAZING_SPLIT = 0.55
+const GAP_M = 0.3
 
 /** Large roofs (m² and up) are metal, in standing seams this far apart (m), a shade darker than the roof. */
 const SEAM_ROOF_M2 = 2500

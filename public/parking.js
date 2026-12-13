@@ -123,9 +123,17 @@ const CLEAR_OF_ROWS = new Set([...SOLID, 'zone'])
 /**
  * The car parks' bays and the cars in them, from the map (`airport`: parking, roads, buildings, rail, service).
  * Returns the cars, [{ x, y, angle (radians, its length's direction), colour }], with `bays`, the painted lines
- * ([x1, y1, x2, y2], m), and `lots`, per car park { osm, name, area (m²), bays, cars, aisle (bays on the map's roads) }.
+ * ([x1, y1, x2, y2], m), `rows`, each row's back edge { a, b: [x, y], bays }, and `lots`, per car park { osm, name,
+ * area (m²), bays, cars, aisle (bays on the map's roads) }. Worked out once per map.
  */
 export function carsFor(airport) {
+	if (!cache.has(airport)) cache.set(airport, layout(airport))
+	return cache.get(airport)
+}
+/** One layout per map: the 3D layer draws it, the night's lights stand along its rows (lights.js). */
+const cache = new WeakMap()
+
+function layout(airport) {
 	const lots = (airport.parking ?? []).map((lot, n) => ({ lot, n }))
 		.filter(({ lot }) => lot.use !== 'ground-service' && area(lot.poly) >= MIN_AREA_M2)
 		.map((it) => {
@@ -153,7 +161,11 @@ export function carsFor(airport) {
 	// The ground-service yard's edge: its own layout (shared/layout.js) is kept, no bay reaches into it.
 	for (const lot of airport.parking ?? []) if (lot.use === 'ground-service') strip(lot.poly, 1, 'hard', add)
 
-	const insideLot = (poly, r) => corners(r).every(([x, y]) => inside(poly, x, y)) && inside(poly, r.x, r.y)
+	const boxes = new Map(lots.map((l) => [l.lot.poly, l.box]))
+	const insideLot = (poly, r) => {
+		const [x0, y0, x1, y1] = boxes.get(poly)
+		return r.x > x0 && r.x < x1 && r.y > y0 && r.y < y1 && inside(poly, r.x, r.y) && corners(r).every(([x, y]) => inside(poly, x, y))
+	}
 	const clearOfWalls = (r) => !walls.building([corners({ ...r, l: r.l + WALL_M, w: r.w + WALL_M })])
 	/** A bay `along` m down a row from (x, y), the row running (c, s), the bay opening onto the aisle on its `side`'s far side `o` m out. */
 	const bayAt = (x, y, c, s, along, side, o) => {
@@ -286,7 +298,11 @@ export function carsFor(airport) {
 				// The nearest that keeps nearly all the bays any offset would: a row pushed out for one more bay at an
 				// end would take the whole row facing it across the way.
 				const tries = []
-				for (let o = half; o <= half + OFFSET_MAX_M + 1e-9; o += OFFSET_STEP_M) tries.push(fit(lot.lot.poly, Array.from({ length: n }, (_, k) => bayAt(a[0], a[1], c, s, first + k * BAY.width, side, o)), SOLID))
+				for (let o = half; o <= half + OFFSET_MAX_M + 1e-9; o += OFFSET_STEP_M) {
+					tries.push(fit(lot.lot.poly, Array.from({ length: n }, (_, k) => bayAt(a[0], a[1], c, s, first + k * BAY.width, side, o)), SOLID))
+					// Every bay fits: no offset farther out can do better.
+					if (tries.at(-1).flat().length === n) break
+				}
 				const most = Math.max(...tries.map((runs) => runs.flat().length))
 				commit(lot, tries.find((runs) => runs.flat().length >= most * NEAREST_SHARE), true)
 			}
@@ -297,6 +313,7 @@ export function carsFor(airport) {
 	//    share, nose in, from a fixed seed.
 	const out = []
 	out.bays = []
+	out.rows = []
 	out.lots = []
 	const painted = new Set()
 	for (const lot of lots) {
@@ -304,6 +321,9 @@ export function carsFor(airport) {
 		const full = 0.55 + rnd() * 0.35
 		let cars = 0
 		for (const run of lot.bays) {
+			// The row's back edge, end to end, and the way out of the bays towards it.
+			const [f, l] = [run[0].box, run.at(-1).box]
+			out.rows.push({ a: [f.x + f.c * f.l, f.y + f.s * f.l], b: [l.x + l.c * l.l, l.y + l.s * l.l], bays: run.length })
 			for (const { box: b } of run) {
 				for (const e of [-1, 1]) {
 					const sx = b.x - b.s * b.w * e, sy = b.y + b.c * b.w * e

@@ -6,7 +6,8 @@ import { propsFor } from './props.js'
 import { addLandmarks, fireStand } from './shared/landmarks.js'
 import { drawYard } from './yard.js'
 import { FIELD } from './infield.js'
-import { ROAD_WIDTH, yardLamps } from './shared/layout.js'
+import { ROAD_WIDTH } from './shared/layout.js'
+import { lightsFor, LIGHT } from './lights.js'
 
 const C = {
 	land: '#d5dcc0',
@@ -733,6 +734,25 @@ export function drawBase(ctx, v, airport, { k = 1, night = 0, shadow, bridges = 
  * taxiway centrelines, floodlit stands) on it. Drawn by drawBase, and over the baked tiles at night (with `dark`
  * false: tiles.js darkens them itself).
  */
+/** The canvas the pools are drawn on before they are laid on the picture, kept between paintings. */
+let poolCanvas
+const sprites = new Map()
+/** A pool of light of `kind` (lights.js LIGHT), as a picture to scale: its colour at full strength in the middle, none at the rim. */
+function poolSprite(kind) {
+	if (sprites.has(kind)) return sprites.get(kind)
+	const c = document.createElement('canvas')
+	c.width = c.height = 128
+	const g = c.getContext('2d')
+	const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64)
+	grad.addColorStop(0, `rgb(${LIGHT[kind].rgb} / 1)`)
+	grad.addColorStop(0.45, `rgb(${LIGHT[kind].rgb} / 0.5)`)
+	grad.addColorStop(1, `rgb(${LIGHT[kind].rgb} / 0)`)
+	g.fillStyle = grad
+	g.fillRect(0, 0, 128, 128)
+	sprites.set(kind, c)
+	return c
+}
+
 export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(40), dark = true } = {}) {
 	const s = v.scale
 	ctx.setTransform(k, 0, 0, k, 0, 0)
@@ -775,27 +795,61 @@ export function drawLights(ctx, v, airport, { k = 1, night = 0, seen = v.bounds(
 			const nodes = airport.graph.nodes
 			for (const [a, , kind] of airport.graph.edges) if (kind === 0 && hits([nodes[a][0], nodes[a][1], nodes[a][0], nodes[a][1]], seen)) lamp(nodes[a][0], nodes[a][1], '#6bf0a0', size * 0.6, 2)
 		}
-		// Foreshorten the gradient and the footprint together, so the light
-		// fades to transparent on the north and south edges too.
-		ctx.save()
-		ctx.scale(1, TILT)
-		ctx.globalAlpha = 1
-		const flood = ([x, y], radius) => {
-			const rad = radius * s
-			if (rad < 3) return
-			const [u, vScreen] = v.project(x, y, 0)
-			const h = vScreen / TILT
-			const g = ctx.createRadialGradient(u, h, 0, u, h, rad)
-			g.addColorStop(0, `rgb(255 236 190 / ${0.22 * night})`)
-			g.addColorStop(1, 'rgb(255 236 190 / 0)')
-			ctx.fillStyle = g
-			ctx.beginPath()
-			ctx.arc(u, h, rad, 0, 7)
-			ctx.fill()
+		// The pools of light under the lamps (lights.js), on a canvas of their own: over the baked tiles (`dark` off)
+		// the buildings are in the picture beneath, so their silhouettes are cut out of the pools before they are laid
+		// on, and no light falls on a roof or a wall in front of it.
+		const pc = (poolCanvas ??= document.createElement('canvas'))
+		if (pc.width !== ctx.canvas.width || pc.height !== ctx.canvas.height) [pc.width, pc.height] = [ctx.canvas.width, ctx.canvas.height]
+		const pctx = pc.getContext('2d')
+		pctx.setTransform(1, 0, 0, 1, 0, 0)
+		pctx.clearRect(0, 0, pc.width, pc.height)
+		// Foreshorten the pool with the ground, so it fades to nothing on the north and south edges too.
+		pctx.setTransform(k, 0, 0, k * TILT, 0, 0)
+		let drawn = 0
+		for (const l of lightsFor(airport)) {
+			const { r, a } = LIGHT[l.kind]
+			const rad = r * s
+			if (rad < 3 || !hits([l.x, l.y, l.x, l.y], seen, r)) continue
+			const [u, h] = v.project(l.x, l.y, 0)
+			pctx.globalAlpha = a * night
+			pctx.drawImage(poolSprite(l.kind), u - rad, h / TILT - rad, 2 * rad, 2 * rad)
+			drawn++
 		}
-		for (const st of airport.stands) flood(st.pos, 46)
-		for (const [x, y] of yardLamps(airport)) flood([x, y - 10], 26)
-		ctx.restore()
+		if (drawn && !dark) {
+			pctx.setTransform(k, 0, 0, k, 0, 0)
+			pctx.globalAlpha = 1
+			pctx.globalCompositeOperation = 'destination-out'
+			pctx.fillStyle = '#000'
+			for (const b of airport.buildings) {
+				if (!hits(b.box, seen, b.h + 20)) continue
+				// Its silhouette in the picture: the footprint, the roof and each wall between them.
+				const ring = b.poly.map(([x, y]) => [v.project(x, y, 0), v.project(x, y, b.h)])
+				for (const level of [0, 1]) {
+					pctx.beginPath()
+					ring.forEach((q, i) => pctx[i ? 'lineTo' : 'moveTo'](q[level][0], q[level][1]))
+					pctx.fill()
+				}
+				pctx.beginPath()
+				for (let i = 0; i < ring.length; i++) {
+					const [p0, p1] = ring[i]
+					const [q0, q1] = ring[(i + 1) % ring.length]
+					pctx.moveTo(p0[0], p0[1])
+					pctx.lineTo(q0[0], q0[1])
+					pctx.lineTo(q1[0], q1[1])
+					pctx.lineTo(p1[0], p1[1])
+					pctx.closePath()
+				}
+				// Each wall on its own: walls facing opposite ways wind opposite ways.
+				pctx.fill('evenodd')
+			}
+			pctx.globalCompositeOperation = 'source-over'
+		}
+		if (drawn) {
+			ctx.setTransform(1, 0, 0, 1, 0, 0)
+			ctx.globalAlpha = 1
+			ctx.drawImage(pc, 0, 0)
+			ctx.setTransform(k, 0, 0, k, 0, 0)
+		}
 		ctx.globalAlpha = 1
 	}
 }
