@@ -1258,7 +1258,7 @@ export function buildBuildings(buildings) {
 		parts.push([g, null])
 		if (canopy) return
 		facades(parts, ring, b, key, wall, lit, lights)
-		if (b.name === T2) ribs(parts, ring, b, T2_SKYLIGHT_M, 3, 0.35, FACADE.glass, 6)
+		if (b.name === T2) terminal2(parts, ring, b)
 		else if (area(ring) >= SEAM_ROOF_M2) ribs(parts, ring, b, SEAM_M, 0.14, 0.12, `#${roof.clone().multiplyScalar(0.9).getHexString()}`, 0.6)
 		// Roof furniture
 		const a = area(ring)
@@ -1413,19 +1413,76 @@ const GAP_M = 0.3
 const SEAM_ROOF_M2 = 2500
 const SEAM_M = 5
 
-/** Terminal 2's long skylights run this far apart (m). */
+/** Terminal 2's skylights run this far apart (m), each in lengths with roof between (m), this wide (m). */
 const T2_SKYLIGHT_M = 32
+const T2_SKYLIGHT_RUN = [38, 7]
+const T2_SKYLIGHT_W = 1.8
+/** Their glass, lighter than the walls' so the roof is not ruled in dark lines. */
+const T2_SKYLIGHT_GLASS = '#8299ae'
+/** Its eaves: how far the roof reaches out over the walls (m), and how thick its edge (m). */
+const T2_EAVE_M = 1.8
+const T2_EAVE_THICK = 0.5
+/** Its planted terraces on the roof's edge: planters this far in from the edge (m), this wide (m), in lengths with gaps (m). */
+const T2_TERRACE_IN = 2.6
+const T2_TERRACE_W = 2.4
+const T2_TERRACE_RUN = [9, 3]
+const T2_GREENS = ['#6d8a46', '#7b9650', '#5f7d43', '#86a05a']
+/** Its entrances on the landside front: canopies this wide and deep (m), at this height (m), at these shares along it. */
+const T2_CANOPY = { w: 18, d: 7, z: 7.5, at: [0.22, 0.5, 0.78] }
+
+/**
+ * Terminal 2's roof and front (docs/reference, the "terminal in a garden"): the skylights in lengths with roof
+ * between instead of unbroken strips, a deep eave all round that throws the walls into shade, planted terraces along
+ * the roof's edge, and entrance canopies on posts along the landside (south-facing) front. The footprint is the map's;
+ * nothing reaches below the roof on the airside, where the bridges are.
+ */
+function terminal2(parts, ring, b) {
+	ribs(parts, ring, b, T2_SKYLIGHT_M, T2_SKYLIGHT_W, 0.35, T2_SKYLIGHT_GLASS, 8, T2_SKYLIGHT_RUN)
+	const signed = ring.reduce((sum, p, i) => sum + p[0] * ring[(i + 1) % ring.length][1] - ring[(i + 1) % ring.length][0] * p[1], 0)
+	const roof = new THREE.Color(ROOFS[T2])
+	const eave = `#${roof.clone().multiplyScalar(0.93).getHexString()}`
+	const rim = `#${roof.clone().multiplyScalar(0.72).getHexString()}`
+	let front
+	let k = 0
+	for (let i = 0; i < ring.length; i++) {
+		const a = ring[i]
+		const c = ring[(i + 1) % ring.length]
+		const len = Math.hypot(c[0] - a[0], c[1] - a[1])
+		if (len < 1) continue
+		const d = [(c[0] - a[0]) / len, (c[1] - a[1]) / len]
+		const n = signed > 0 ? [d[1], -d[0]] : [-d[1], d[0]]
+		const at = (t, out, z) => [a[0] + d[0] * t + n[0] * out, a[1] + d[1] * t + n[1] * out, z]
+		// The eave, run a little past each corner so that corners close, and its darker edge.
+		parts.push([beam(at(-T2_EAVE_M / 2, T2_EAVE_M / 2, b.h + 0.2), at(len + T2_EAVE_M / 2, T2_EAVE_M / 2, b.h + 0.2), T2_EAVE_M, T2_EAVE_THICK), eave])
+		parts.push([beam(at(-T2_EAVE_M / 2, T2_EAVE_M, b.h + 0.2), at(len + T2_EAVE_M / 2, T2_EAVE_M, b.h + 0.2), 0.18, T2_EAVE_THICK + 0.1), rim])
+		// Planters along the longer edges, in lengths, their greens varying.
+		if (len >= 14)
+			for (let t = 4; t + 4 < len; t += T2_TERRACE_RUN[0] + T2_TERRACE_RUN[1]) {
+				const end = Math.min(len - 4, t + T2_TERRACE_RUN[0])
+				parts.push([beam(at(t, -T2_TERRACE_IN, b.h + 0.4), at(end, -T2_TERRACE_IN, b.h + 0.4), T2_TERRACE_W, 0.8), T2_GREENS[k++ % T2_GREENS.length]])
+			}
+		if (n[1] < -0.5 && (!front || len > front.len)) front = { at, len, d, n }
+	}
+	if (!front) return
+	const { w, d: deep, z, at: shares } = T2_CANOPY
+	for (const share of shares) {
+		const t = front.len * share
+		parts.push([beam(front.at(t - w / 2, deep / 2, z), front.at(t + w / 2, deep / 2, z), deep, 0.45), eave])
+		parts.push([beam(front.at(t - w / 2, deep, z), front.at(t + w / 2, deep, z), 0.2, 0.6), rim])
+		for (const u of [-w / 2 + 0.8, w / 2 - 0.8]) parts.push([beam(front.at(t + u, deep - 0.6, 0), front.at(t + u, deep - 0.6, z), 0.35, 0.35), rim])
+	}
+}
 
 /**
  * Ribs along a roof's longest side, `every` metres apart, each `width` wide and standing `lift` above the roof, kept
  * `inset` metres inside the outline (where a line across the roof goes in and out of the outline, the rib runs
- * between): a metal roof's standing seams, or Terminal 2's skylights.
+ * between): a metal roof's standing seams, or Terminal 2's skylights, those in lengths of `run` m with `gap` m between.
  */
-function ribs(parts, ring, b, every, width, lift, ribColour, inset) {
+function ribs(parts, ring, b, every, width, lift, ribColour, inset, [run, gap] = [Infinity, 0]) {
 	const along = grain(ring)
 	const across = [-along[1], along[0]]
 	const vs = ring.map((p) => p[0] * across[0] + p[1] * across[1])
-	for (let v = Math.min(...vs) + every / 2; v < Math.max(...vs); v += every) {
+	for (let v = Math.min(...vs) + every / 2, row = 0; v < Math.max(...vs); v += every, row++) {
 		// Where the line at `v` across the roof crosses the outline, as distances along it.
 		const hitsAt = []
 		for (let i = 0; i < ring.length; i++) {
@@ -1442,7 +1499,13 @@ function ribs(parts, ring, b, every, width, lift, ribColour, inset) {
 			const [u0, u1] = [hitsAt[i] + inset, hitsAt[i + 1] - inset]
 			if (u1 - u0 < 2) continue
 			const at = (u) => [along[0] * u + across[0] * v, along[1] * u + across[1] * v, b.h + lift / 2]
-			parts.push([beam(at(u0), at(u1), width, lift), ribColour])
+			// In lengths of `run` with `gap` between, where asked, every other row half a length on: a skylight rather
+			// than a seam, and no lines of gaps across the roof.
+			const step = run + gap
+			for (let u = u0 - (row % 2 && step < Infinity ? step / 2 : 0); u < u1 - 2; u += step) {
+				const [from, to] = [Math.max(u0, u), Math.min(u1, u + run)]
+				if (to - from >= 3) parts.push([beam(at(from), at(to), width, lift), ribColour])
+			}
 		}
 	}
 }
