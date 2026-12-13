@@ -17,7 +17,7 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, BRIDGE_HEAD, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, BRIDGE_HEAD, bridgeHeads, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { yardLamps } from './shared/layout.js'
 import { boundaries } from './boundaries.js'
@@ -758,7 +758,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// that swing out to the forward door of the aircraft on its stand (one shared model, an instance a bridge). Both
 	// are drawn like the aircraft, so that their outlines do not crack.
 	const splits = (airport.jetBridges ?? []).filter((l) => l.length >= 2).map(splitBridge)
-	const walkwayGeometry = buildWalkways(splits.map((b) => b.fixed).filter((l) => l.length >= 2), (airport.jetBridges ?? []).filter((l) => l.length >= 2))
+	const heads = bridgeHeads((airport.jetBridges ?? []).filter((l) => l.length >= 2), (airport.buildings ?? []).filter((b) => b.kind === 'terminal'))
+	const walkwayGeometry = buildWalkways(splits.map((b) => b.fixed).filter((l) => l.length >= 2), heads)
 	const bridges = batch(assemble(walkwayGeometry ? [[walkwayGeometry, 0]] : [[buildBridges([]), 0]]), undefined, { shadow: false })
 	bridges.fit(1)
 	bridges.part(0, 0, new THREE.Matrix4())
@@ -1239,14 +1240,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			part('bridge-high', `bridge ${i} cab`, [d.cur[0] + face[0] * 0.3, d.cur[1] + face[1] * 0.3], face, 1.9, 1.8, floor + rise, floor + rise + hgt + 0.3)
 			part('bridge-ground', `bridge ${i} wheels`, at(0.65 * len), u, 0.42, 1.26, 0, floor)
 		})
-		// Each bridge's head house at the terminal (buildWalkways), standing on the ground.
-		;(airport.jetBridges ?? []).filter((l) => l.length >= 2).forEach(([p, q], i) => {
-			const l = Math.hypot(q[0] - p[0], q[1] - p[1])
-			if (l < 0.5) return
-			const f = [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
-			const mid = -(BRIDGE_HEAD.back + BRIDGE_HEAD.short) / 2
-			part('bridge-ground', `bridge ${i} head house`, [p[0] + f[0] * mid, p[1] + f[1] * mid], f, (BRIDGE_HEAD.back - BRIDGE_HEAD.short) / 2, (w + BRIDGE_HEAD.wider) / 2, 0, floor + hgt + 0.95)
-		})
+		// Each bridge's link to the terminal (bridgeHeads), held up at walkway height.
+		heads.forEach(({ s, e, f }, i) => part('bridge-high', `bridge ${i} link`, [(s[0] + e[0]) / 2, (s[1] + e[1]) / 2], f, Math.hypot(e[0] - s[0], e[1] - s[1]) / 2, (w + BRIDGE_HEAD.wider) / 2, floor - BRIDGE_HEAD.below, floor + hgt + BRIDGE_HEAD.above))
 		splits.forEach((b, i) => {
 			for (let j = 1; j < b.fixed.length; j++) {
 				const [p, q] = [b.fixed[j - 1], b.fixed[j]]

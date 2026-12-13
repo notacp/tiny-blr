@@ -1128,25 +1128,54 @@ export function splitBridge(line) {
 	return { fixed: line.slice(0, k + 1), pivot: line[k], end: line.at(-1) }
 }
 
-/** A bridge's head house where it leaves the terminal: from this far back towards the wall (m) to this far short of the
- * line's start (m, clear of a rotunda standing there), and this much wider than the walkway (m). */
-export const BRIDGE_HEAD = { back: 7, short: 1.5, wider: 1.6 }
-/** The fixed walkways of the jet bridges (each line up to its rotunda), in map metres, on legs. */
-export function buildWalkways(lines, all = []) {
-	const { floor, width: w, height: hgt } = BRIDGE
-	const parts = []
-	// Where each bridge leaves the terminal (`all`, every bridge's whole line), a glazed head house from the ground up
-	// (the stair and lift), wider than the walkway. The mapped lines start 3 to 6 m off the facade, so it reaches back
-	// into the wall: the bridge is joined to the building instead of stopping short of it.
-	for (const [p, q] of all) {
+/** A bridge's link where it leaves the terminal: reaching back to a wall at most this far behind the line's start (m),
+ * ending this far short of it (m, clear of a rotunda standing there), this much wider than the walkway (m), and this
+ * far below its floor and above its roof (m). */
+export const BRIDGE_HEAD = { back: 8, short: 1.5, wider: 1.6, into: 0.6, below: 0, above: 0.8 }
+
+/**
+ * Where each jet bridge (`lines`, each its whole line) joins the terminal: the mapped lines start 3 to 6 m off the
+ * facade, so the bridges stopped short of the building. A head house runs from the first wall straight behind the
+ * line's start (a little into it) to just short of the start: [{ s, e: [x, y], f: the bridge's way out }]. None where
+ * no wall of `buildings` stands within BRIDGE_HEAD.back behind it (the line starts beside a corner, over open apron).
+ */
+export function bridgeHeads(lines, buildings) {
+	const out = []
+	for (const [p, q] of lines) {
 		const l = Math.hypot(q[0] - p[0], q[1] - p[1])
 		if (l < 0.5) continue
-		const d = [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
-		const s = [p[0] - d[0] * BRIDGE_HEAD.back, p[1] - d[1] * BRIDGE_HEAD.back]
-		const e = [p[0] - d[0] * BRIDGE_HEAD.short, p[1] - d[1] * BRIDGE_HEAD.short]
-		const top = floor + hgt + 0.8
-		parts.push([beam([s[0], s[1], top / 2], [e[0], e[1], top / 2], w + BRIDGE_HEAD.wider, top), '#6f8aa5'])
-		parts.push([beam([s[0], s[1], top + 0.15], [e[0], e[1], top + 0.15], w + BRIDGE_HEAD.wider + 0.3, 0.3), '#d9dee4'])
+		const f = [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
+		// The nearest wall crossed going back from p along −f (segment intersection, distance t along the ray).
+		let hit = Infinity
+		for (const b of buildings) {
+			const ring = b.poly
+			for (let i = 0; i < ring.length; i++) {
+				const a = ring[i], c = ring[(i + 1) % ring.length]
+				const ex = c[0] - a[0], ey = c[1] - a[1]
+				const den = -f[0] * ey + f[1] * ex
+				if (Math.abs(den) < 1e-9) continue
+				const t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / den
+				const u = ((a[0] - p[0]) * -f[1] + (a[1] - p[1]) * f[0]) / den
+				if (t > 0 && u >= 0 && u <= 1) hit = Math.min(hit, t)
+			}
+		}
+		const back = hit + BRIDGE_HEAD.into
+		// No wall near enough behind it, or one so near the bridge already meets it.
+		if (hit > BRIDGE_HEAD.back || back - BRIDGE_HEAD.short < 1) continue
+		out.push({ s: [p[0] - f[0] * back, p[1] - f[1] * back], e: [p[0] - f[0] * BRIDGE_HEAD.short, p[1] - f[1] * BRIDGE_HEAD.short], f })
+	}
+	return out
+}
+/** The fixed walkways of the jet bridges (each line up to its rotunda), in map metres, on legs. */
+export function buildWalkways(lines, heads = []) {
+	const { floor, width: w, height: hgt } = BRIDGE
+	const parts = []
+	// Each bridge's link to the terminal (bridgeHeads): a glazed box at walkway height, wider than the walkway, held up
+	// by the wall. Not on the ground: the turnaround crews drive along the facade under it, as under the walkways.
+	for (const { s: from, e: to } of heads) {
+		const z0 = floor - BRIDGE_HEAD.below, z1 = floor + hgt + BRIDGE_HEAD.above
+		parts.push([beam([from[0], from[1], (z0 + z1) / 2], [to[0], to[1], (z0 + z1) / 2], w + BRIDGE_HEAD.wider, z1 - z0), '#6f8aa5'])
+		parts.push([beam([from[0], from[1], z1 + 0.15], [to[0], to[1], z1 + 0.15], w + BRIDGE_HEAD.wider + 0.3, 0.3), '#d9dee4'])
 	}
 	for (const line of lines) {
 		for (let i = 1; i < line.length; i++) {
