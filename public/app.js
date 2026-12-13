@@ -5,7 +5,7 @@ import { drawPlane, wheelbase } from './plane.js'
 import { separate, clearOfLive } from './separation.js'
 import { makeMover } from './motion.js'
 import { at } from './shared/line.js'
-import { fadeAt, cameBack } from './shared/skips.js'
+import { fadeAt, cameBack, FADE_S } from './shared/skips.js'
 import { field as lawField, breaches as lawBreaches, pairs as lawPairs } from './shared/laws.js'
 import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
@@ -109,6 +109,16 @@ let shadow = { v: [0, 0], k: 0 }
 /** Tyre smoke where wheels have met the runway, and contrails behind aircraft flying high. */
 let puffs = []
 const trails = new Map()
+/**
+ * Where each moving aircraft was last drawn ({ x, y, t }, t in server seconds), and when one left on a stand away from
+ * there began to fade in (s): an aircraft no longer followed is left parked on the stand its plan was going to, and
+ * drawn there at once it jumped from where it was last drawn (VT-NOV, 1.1 km to stand 80A; 13 Dec hosted recording).
+ */
+const lastDrawn = new Map()
+const parkedIn = new Map()
+/** Parked this far (m) from where it was last drawn moving, within LEFT_S (s), it fades in rather than jumps there. */
+const PARKED_JUMP_M = 20
+const LEFT_S = 60
 let follow = false
 /** The 3D layer, where WebGL is to be had (`?flat=1` draws the flat aircraft instead). */
 let models
@@ -741,15 +751,22 @@ function frame(ts) {
 		while (trail.length && ts - trail[0][3] > 50_000) trail.shift()
 		trails.set(ac.id, trail)
 		items.push(it)
+		lastDrawn.set(ac.id, { x: it.x, y: it.y, t })
 	}
 	for (const id of trails.keys()) if (!movers.has(id)) trails.delete(id)
+	for (const [id, w] of lastDrawn) if (t - w.t > LEFT_S) lastDrawn.delete(id)
 	// A parked aircraft not heard for a while is left out where a live one is drawn in its place.
 	const live = list.map((e) => ({ p: e.pose.p, hdg: e.pose.hdg, type: e.ac.type, cat: e.ac.cat }))
 	// (Nor one whose transponder address a moving one has: one address is one aircraft, law 5.)
 	const moving = new Set([...movers.values()].map((e) => e.ac.hex).filter(Boolean))
 	for (const p of clearOfLive((data?.parked ?? []).filter((p) => !movers.has(p.reg ?? p.hex) && !moving.has(p.hex)), live)) {
 		const id = p.reg ?? p.hex
-		items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked' })
+		const was = lastDrawn.get(id)
+		if (was && t - was.t < LEFT_S && Math.hypot(p.x - was.x, p.y - was.y) > PARKED_JUMP_M && !parkedIn.has(id)) parkedIn.set(id, t)
+		lastDrawn.delete(id)
+		const fade = parkedIn.has(id) ? Math.max(0, Math.min(1, (t - parkedIn.get(id)) / FADE_S)) : 1
+		if (fade >= 1) parkedIn.delete(id)
+		items.push({ id, parked: p, ac: { ...p, id, standGuessed: p.assumed, role: 'parked' }, x: p.x, y: p.y, z: 0, hdg: p.hdg, speed: 0, phase: 'parked', fade })
 	}
 	checkLaws(ts / 1000, list)
 
