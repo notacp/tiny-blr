@@ -913,13 +913,16 @@ The duration estimate above assumes it is billed while idle in memory, the worse
     without `grace` still works;
   - a hidden tab back within the grace; two pages waking it at once (one alarm chain); fifty viewers;
   - a write that fails, then the object stopped partway: no more than one extra ask, and aircraft again after it;
-  - broken stored state (a broken line for an aircraft that is heard, a delay that is not a number) and state a day old:
+  - broken stored state (a broken line for an aircraft that is heard, a delay that is not a number, memory entries that
+    are not records) and state a day old:
     live aircraft, none old, and a delay of at least 45 s.
 - **Review** (an independent read, 14 Dec): it found that the first version of this branch still carried an old line
   for an aircraft heard only in a later poll, and that its fresh delay was stepped up from 12 s (20 to 30 s after a
   short rest). Both are fixed above, and each has a case in `test/lifecycle.mjs` that fails without the fix. The
   figures in §10.4 are from after the fix (the first version's table was 25 to 35 s too kind to returns without the
   grace).
+- **Second review** (14 Dec, of `342d905`): the fixes hold; a stored memory entry that was not a record made every
+  poll after a rest throw, and the alarm retried, asking adsb.lol each time. Guarded, with a case.
 - **`vehicle-overlaps`** (a browser check in `npm test`): not run to the end. Another session's harness held its fixed
   ports (8893, 8894) both times.
 - **Replays** (`tools/replay.mjs`): default, `--hosted --page-every 15000 --kept 30000`, `--alarm-gap 100`, and

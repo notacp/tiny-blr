@@ -133,7 +133,7 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	assert.ok(r.counts.feedAsks <= clean.counts.feedAsks + 1, `asks ${r.counts.feedAsks}, ${clean.counts.feedAsks} when nothing failed`)
 	assert.ok(r.visits[0].at[180]?.live > 0, 'aircraft after the restart')
 	// (801753, VTIRO, is in the fixture: its broken line is met when it is heard.)
-	for (const state of [{ at: back - 20_000, tracks: [['801753', { at: back - 20_000, keep: { line: 'no', skips: 3 } }]], delay: { ms: 'x', gaps: [null, 'y'] } }, { at: back - 24 * 3600_000, parked: [], tracks: [], delay: { ms: 90_000, gaps: [] } }]) {
+	for (const state of [{ at: back - 20_000, tracks: [['801753', { at: back - 20_000, keep: { line: 'no', skips: 3 } }]], delay: { ms: 'x', gaps: [null, 'y'] } }, { at: back - 90_000, tracks: [['801753', null], ['80177e', { at: back - 90_000, keep: 'x' }]], delay: { ms: 50_000, gaps: [] } }, { at: back - 24 * 3600_000, parked: [], tracks: [], delay: { ms: 90_000, gaps: [] } }]) {
 		const s = storage()
 		s.kept.set('state', state)
 		const v = answers({ at: back, for: 2 * MIN })

@@ -821,9 +821,11 @@ export class World {
 			// The same for those remembered from before a restart, whenever each is next heard (VTIYJ, the object put away
 			// during a 15-minute rest and started afresh: drawn 21 km out where it was 12 minutes before, then across to
 			// where it was heard, in 95 s; VTIRO the same, heard only in the second poll after the rest).
+			// (An entry that is not a plain record, from broken storage, is left alone: ingest's own check passes it by.)
 			for (const m of this.memo?.values() ?? []) {
-				if (stillDrawn && m.keep?.line?.at?.(-1)?.[3] === 0) continue
-				if (m.keep) m.keep.line = m.keep.skips = undefined
+				if (typeof m?.keep !== 'object' || m.keep === null) continue
+				if (stillDrawn && m.keep.line?.at?.(-1)?.[3] === 0) continue
+				m.keep.line = m.keep.skips = undefined
 			}
 		}
 		if (this.hosted) this.followGaps(now)
