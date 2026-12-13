@@ -17,13 +17,14 @@
 // each aircraft as dark as its own height allows, overlaps keeping the darker rather than adding up. That picture is
 // blurred a little and laid on the ground before anything else, so that the buildings drawn after it still cover it.
 import * as THREE from './vendor/three.min.js'
-import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, carsFor, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
+import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, buildAircraft, buildTug, beaconOf, buildBridges, buildBuildings, buildMasts, buildService, SERVICE, vehicleShape, houseShape, treeKindShape, TREE_KINDS, personShape, lampPostShape, propeller, shapeOf, treeShape, TREE_CROWN } from './aircraft3d.js'
 import { propsFor } from './props.js'
 import { yardLamps } from './shared/layout.js'
 import { boundaries } from './boundaries.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare, giveWay } from './traffic.js'
+import { carsFor } from './parking.js'
 import { overlap } from './shared/footprint.js'
 import { serviceWays, turnAtLane } from './service.js'
 import { pace, reached, along, facing } from './pace.js'
@@ -741,7 +742,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		new THREE.PointsMaterial({ map: glow, color: '#ffe6b0', size: 16, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
 	)
 	scene.add(lampHeads)
-	const parked = carsFor(airport.parking ?? [])
+	const parked = carsFor(airport)
 	// One mesh for each kind of car (docs/MODELS.md §5); which kind a car is follows from where it stands.
 	const cars = CAR_KINDS.map((kind, k) => {
 		const mine = parked.filter((car) => carKind(car.x + car.y) === k)

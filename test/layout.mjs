@@ -28,20 +28,14 @@ assert.ok(frame)
 // Load the same vehicle pack the page would fetch in a browser.
 const fetch = globalThis.fetch
 globalThis.fetch = async (url) => ({ json: async () => JSON.parse(readFileSync(url)) })
-const { carsFor, storedVehicles } = await import('../public/aircraft3d.js')
+const { storedVehicles } = await import('../public/aircraft3d.js')
 globalThis.fetch = fetch
-const old = carsFor(airport.parking.map(({ poly }) => ({ poly })))
-const cars = carsFor(airport.parking)
-assert.equal(old.length - cars.length, 311)
-assert.deepEqual([...cars], old.filter(({ x, y }) => !inside([x, y], yard.poly)))
-// Test the bay centre since one of its two lines may extend outside the lot.
-const remaining = []
-for (let i = 0; i < old.bays.length; i += 2) {
-	const a = old.bays[i], b = old.bays[i + 1]
-	const centre = [0, 1].map((k) => (a[k] + a[k + 2] + b[k] + b[k + 2]) / 4)
-	if (!inside(centre, yard.poly)) remaining.push(a, b)
-}
-assert.deepEqual(cars.bays, remaining)
+// The ground-service yard keeps its own layout: no parked car and no bay line in it (public/parking.js).
+const { carsFor } = await import('../public/parking.js')
+const cars = carsFor(airport)
+assert.ok(cars.length > 3000)
+assert.deepEqual(cars.filter(({ x, y }) => inside([x, y], yard.poly)), [])
+assert.deepEqual(cars.bays.filter(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2], [(x1 + x2) / 2, (y1 + y2) / 2]].some((p) => inside(p, yard.poly))), [])
 
 // The installed X-Plane pack adds the roads and departure paths from the
 // working bays. Check the full parked models against those paths when present.
@@ -82,7 +76,7 @@ for (const crossing of [{ roads: [{ cls: 'primary', line }] }, { service: { road
 assert.deepEqual(boundaryRuns({}), [])
 assert.deepEqual(airport.barriers.map((b) => b.osm).sort(), [1389717032, 251882750, 252746837])
 assert.ok(boundaryRuns(airport).some((r) => r.kind === 'verge'))
-console.log('Layout OK, 311 yard cars removed, other lots unchanged, road openings clear.', xp ? 'Equipment clearance ' + clearance.toFixed(1) + ' m.' : 'No X-Plane pack.')
+console.log('Layout OK, no parked car or bay in the yard, road openings clear.', xp ? 'Equipment clearance ' + clearance.toFixed(1) + ' m.' : 'No X-Plane pack.')
 
 await import('./terminal-roads.mjs')
 

@@ -47,7 +47,7 @@ const CLEAR_M = 0.2
 /** Phases are picked from SLOT_S in steps this long (s). */
 const PHASE_STEP_S = 0.05
 /** Roads shorter than this (m) carry no traffic: stubs and car park aisles. */
-const MIN_ROAD_M = 120
+export const MIN_ROAD_M = 120
 /** Each lane stops this short (m) of its road's ends, where it would run across the road it meets. */
 const TRIM_M = 12
 /** Over a road's first and last metres a vehicle fades in and out (m), so that it does not jump from one end to the other. */
@@ -138,12 +138,9 @@ export function trafficFor(airport, near = () => true) {
 		if (!spec || road.line.length < 2) return
 		const mid = road.line[road.line.length >> 1]
 		if (!near(mid[0], mid[1])) return
-		const half = Math.max(LANE_MIN_M, (WIDTH[road.cls] ?? 6) / 4)
 		const airside = road.line.some(onApron)
 		for (const way of [1, -1]) {
-			// The road's line, driven one way, moved half a carriageway to the driver's left.
-			const pts = way > 0 ? road.line : [...road.line].reverse()
-			const line = trim(offset(pts, half), TRIM_M)
+			const line = laneLine(road, way)
 			const rnd = seeded(n * 7919 + (way > 0 ? 1 : 2))
 			// One speed for the lane: airside vehicles keep to a slower one, as on an apron.
 			const v = spec.speed * (airside ? 0.8 : 0.85 + rnd() * 0.3)
@@ -204,8 +201,17 @@ export function trafficFor(airport, near = () => true) {
 	return traffic
 }
 
+/**
+ * The line a vehicle drives along `road` one `way` (1 along its points, -1 back): the road's line moved half a
+ * carriageway to the driver's left, `TRIM_M` short of each end. Also what parked cars keep clear of (parking.js).
+ */
+export function laneLine(road, way) {
+	const half = Math.max(LANE_MIN_M, (WIDTH[road.cls] ?? 6) / 4)
+	return trim(offset(way > 0 ? road.line : [...road.line].reverse(), half), TRIM_M)
+}
+
 /** The rectangle (laws.js cornersOf's corners) of a vehicle `half` ([half length, half width], m) `s` m along lane `p`'s pace, facing as vehicleAt has it. */
-function rectAt(p, s, [a, b]) {
+export function rectAt(p, s, [a, b]) {
 	const [x, y] = along(p, s)
 	const f = facing(p, s, AHEAD_M)
 	const l = Math.hypot(f[0], f[1]) || 1

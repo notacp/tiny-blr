@@ -1526,47 +1526,6 @@ export function buildMasts(aprons) {
 	return { geometry: merge(parts.length ? parts : [[beam([0, 0, -50], [0, 0, -49], 0.1, 0.1), '#000000']]), heads }
 }
 
-const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
-/**
- * Parked cars filling the car parks in rows, as instance matrices and colours for one car shape: 4.4 m long, along
- * the car park's grain, with a lane between every two rows. The array's `bays` are the painted bay lines, as
- * [x1, y1, x2, y2] in map metres.
- */
-export function carsFor(parking) {
-	const out = []
-	const bays = []
-	parking.forEach((lot, n) => {
-		if (lot.use === 'ground-service') return
-		const ring = lot.poly
-		if (area(ring) < 300) return
-		const rnd = seeded(n * 104729 + 7)
-		const along = grain(ring)
-		const across = [-along[1], along[0]]
-		const c = ring.reduce((s, p) => [s[0] + p[0] / ring.length, s[1] + p[1] / ring.length], [0, 0])
-		const reach = Math.max(...ring.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1])))
-		const full = 0.55 + rnd() * 0.35
-		for (let v = -reach; v <= reach; v += 0) {
-			// Two rows nose to nose, then a lane.
-			for (const row of [0, 1]) {
-				const rv = v + row * 5
-				for (let u = -reach; u <= reach; u += 2.6) {
-					const x = c[0] + along[0] * u + across[0] * rv
-					const y = c[1] + along[1] * u + across[1] * rv
-					if (!inside(ring, x, y) || !inside(ring, x + across[0] * 2.4, y + across[1] * 2.4) || !inside(ring, x - across[0] * 2.4, y - across[1] * 2.4)) continue
-					// A painted bay for every place, filled or not: its lines either side, across the row.
-					const bay = (k) => [c[0] + along[0] * (u + k) + across[0] * (rv - 2.5), c[1] + along[1] * (u + k) + across[1] * (rv - 2.5), c[0] + along[0] * (u + k) + across[0] * (rv + 2.5), c[1] + along[1] * (u + k) + across[1] * (rv + 2.5)]
-					bays.push(bay(-1.3), bay(1.3))
-					if (rnd() > full) continue
-					out.push({ x, y, angle: Math.atan2(across[1], across[0]) + (row ? Math.PI : 0) + (rnd() - 0.5) * 0.06, colour: CAR_COLOURS[Math.floor(rnd() * CAR_COLOURS.length)] })
-				}
-			}
-			v += 17
-		}
-	})
-	out.bays = bays
-	return out
-}
-
 /** A tree one metre tall: a trunk and a round crown, coloured, to be scaled to each tree's height and spread. */
 export function treeShape() {
 	const crown = new THREE.IcosahedronGeometry(TREE_CROWN, 1)
