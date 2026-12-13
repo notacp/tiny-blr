@@ -13,6 +13,8 @@
 //   lane by stands 89 and 90, its fade set for when VT-IBB's line would first reach it. VT-IBB was then laid afresh to
 //   come back (§3) where it was heard, standing 43 m away facing it, 124 s sooner; the fade, not yet drawn, was kept,
 //   and the two were drawn overlapping for 32.5 s. A fade not yet begun is set again when the other comes sooner.
+// - VT-TYC (13 Dec hosted recording): its line ended while it still rolled at 6.6 m/s; joined again after that, the
+//   curve from there ran 43 m on and came back, drawn rolling backwards for 17 s. Here with made-up reports.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { World, VOBL_STAND_RULES } from '../src/world.mjs'
@@ -22,6 +24,7 @@ import { fadeAt, cameBack } from '../public/shared/skips.js'
 import { size } from '../public/shared/types.js'
 import { unit } from '../public/shared/geo.js'
 import { thin } from '../tools/harness/probe.mjs'
+import { at } from '../public/shared/line.js'
 
 const read = (f) => readFileSync(new URL(f, import.meta.url), 'utf8')
 const airport = JSON.parse(read('../tools/fixtures/airport.json'))
@@ -117,5 +120,21 @@ const f = field(airport)
 	// VT-NHM is faded out before VT-IBB comes back: from the page's frozen past (150 s behind, 3.5 s frozen) at the soonest.
 	assert.ok(nhm.skips.at(-1)[0] <= ibb.line.at(-1)[0] - 4000, `VT-NHM fades at ${(nhm.skips.at(-1)[0] - now) / 1000} s, VT-IBB is back at ${(ibb.line.at(-1)[0] - now) / 1000} s`)
 	assert.ok(nhm.skips.at(-1)[0] >= now - 150_000 + 3500, 'never in what the page has drawn')
+}
+// 5. A line ending while still rolling (6.6 m/s west), joined again after the page has held it there: held, then on.
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	Object.assign(world, { hosted: true, expectedGapMs: 30_000, lateMs: 45_000, delayMs: 150_000 })
+	const now = Date.UTC(2026, 11, 13, 10, 0)
+	const end = now - 195_000
+	const fix = (x, y, t, gs) => ({ x, y, t, gs, dir: 270, trk: 270, ground: true, z: 0, src: 'adsbLol' })
+	// Made-up reports along the taxiway south of Terminal 1: [x, y] in metres, as VT-TYC was heard.
+	const tr = { hex: 'aaaaa3', reg: 'VTTST', type: 'A20N', cat: 'A3', role: 'dep', heard: now - 90_000, firstGround: end - 40_000, fixes: [fix(1774, -702, end - 38_000, 5.6), fix(1532, -700, end, 6.6), fix(722, -693, now - 90_000, 8.5)], line: [[end - 38_000, 1774, -702, 0, -5.6, 0, 0], [end, 1532, -700, 0, -6.6, 0, 0]] }
+	tr.plan = { start: [now - 90_000, 722, -693, 0, -8.5, 0, 0], pts: [[now - 60_000, 467, -691, 0, -8.5, 0, 0]], phases: [[end - 38_000, 'taxi-out']], info: {} }
+	world.tracks.set(tr.hex, tr)
+	world.splice(tr, now)
+	let east = 0
+	for (let t = end; t < now - 100_000; t += 250) east = Math.max(east, (at(tr.line, t + 250).p[0] - at(tr.line, t).p[0]) / 0.25)
+	assert.ok(east < 0.05, `drawn rolling east, backwards, at ${east.toFixed(1)} m/s`)
 }
 console.log('laws cases: ok')

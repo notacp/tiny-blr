@@ -2008,6 +2008,11 @@ export class World {
 		// The line is cut at F, with the place and velocity it has there, and everything before is left as it is.
 		const here = at(tr.line, F)
 		const kept = tr.line.filter((q) => q[0] < F - 1 && q[0] > now - HISTORY_MS - (this.hosted ? this.delayMs + this.lateMs : 0))
+		// Cut after its line ended, it has been drawn held where the line ended (at() holds it there, at rest), though the
+		// last point may still carry a speed: that rest goes into the line, or the curve to F would run on past that place
+		// and come back (VT-TYC, its line ending at 6.6 m/s, drawn rolling 43 m on and 17 s backwards; 13 Dec recording).
+		const end = tr.line.at(-1)
+		if (end[0] < F - 1 && Math.hypot(end[4], end[5], end[6]) > 0) kept.push([end[0] + 1, end[1], end[2], end[3], 0, 0, 0, ...end.slice(7)])
 		kept.push(pin(here, F))
 		const begins = truth[0][0]
 		const hp = [here.p[0], here.p[1]]
