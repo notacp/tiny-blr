@@ -15,9 +15,9 @@ Why: `docs/LAUNCH.md` §8.2.
   never deployed can make the next production deploy lose the feed keys, as an assets-only build did on 12 Dec 2026.
 - **No Git-connected builds on `tiny-blr`.** Cloudflare Workers Builds was connected to this repository on 12 Dec
   2026. It builds with no Wrangler config (that is in `worker/`), so it makes an assets-only Worker with no API, no
-  Durable Object and no keys. A push to `main` deployed one and took the API down (13 Dec). **Until the owner
-  disconnects it (dashboard: `tiny-blr` → Settings → Builds), nothing may be pushed or merged to `main`.** Branch pushes
-  start builds too; so far they have failed without making a version.
+  Durable Object and no keys. A push to `main` deployed one and took the API down (13 Dec). The owner disconnected it on
+  13 Dec. A test branch push produced no build check or new version. If a build trigger reappears, pause pushes
+  and merges to `main` until the owner confirms the trigger is disconnected again.
 - **Previews go to the Worker `tiny-blr-preview` only.** It has its own name, its own Durable Object and no feed keys.
   It does not exist yet: creating or deploying it needs the owner's yes.
 - **Before deploying anything:** `cd worker && npx wrangler versions list` and look for versions you did not make.

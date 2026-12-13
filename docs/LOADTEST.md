@@ -1,8 +1,8 @@
 # A controlled load test: plan only (13 Dec 2026, not run)
 
 The capacity figures in `docs/LAUNCH.md` §6.3 are estimates: about 14 visitors watching all day, about 330 at once for
-an hour, and about 30 pages behind one address. Only one person has ever watched the deployed site. This plan checks
-those figures on Cloudflare itself, without spending the free day or touching production. **Nothing here has been
+an hour, and about 30 pages behind one address. Only one person has ever watched the deployed site. This plan measures request sharing and latency on a separate preview.
+It cannot establish sustained capacity with real aircraft from a short test with empty responses. **Nothing here has been
 run or created.** Each step marked *(owner)* needs the owner's yes.
 
 ## 1. What it must answer
@@ -30,10 +30,9 @@ What it cannot answer:
 - **No feeds are asked.** The preview runs with `FEEDS = ""` and no keys, so no position source is asked. adsb.lol's
   allowance and goodwill are not spent. The weather is still fetched, every 10 to 15 minutes. `/api/live` then answers
   with no aircraft, the same size every time.
-  - This does not weaken the test: the object's work grows with hours watched, not with viewers (LAUNCH.md §6.3), and
-    what grows with viewers is the Worker's path, which is the same.
-  - To also load the answer size, a later run can replay recorded traffic in the preview (an option to add; not
-    built).
+  - Empty responses exercise routing, polling and caching. They omit model work, response sizes and browser
+    rendering under real traffic. Keep those results separate. Before publishing a capacity estimate, repeat
+    with recorded aircraft and a populated board isolated from production. Use a separate daily budget.
 - **The same account's daily allowances are shared.** Worker requests (100,000), Durable Object requests (100,000)
   and duration (13,000 GB-s) are counted for the whole account, so the test has a budget (§4).
 
@@ -54,7 +53,7 @@ class_name = "Field"
 name = "PER_ADDRESS"
 namespace_id = "1002"          # not production's 1001: separate counters
   [env.preview.ratelimits.simple]
-  limit = 120                  # phase A; raised to 100000 for phases B and C (below), then back
+  limit = 120                  # phase A; raised to 100000 for phases B through D (below), then back
   period = 60
 ```
 
@@ -67,10 +66,10 @@ A generator that behaves as the page does (to be written as `tools/launch/loadge
 `tools/launch/visitors.mjs`):
 - Each simulated viewer asks `/api/airport` once, then `/api/live` every 15 s, with the page's own backoff
   (`public/shared/net.js`) and up to 2 s of chance in its start.
-- A tenth of them have Flights open (`/api/board` every 5 minutes).
+- A tenth have Flights open. Ask on opening and every 5 minutes with an empty hosted board, every 20 seconds with a populated one.
 - Node with keep-alive connections, from the owner's Mac, which must be on a wired or steady connection.
 - Alongside it, 3 real headless browsers on the page (Playwright), recording what a visitor sees: errors, the status
-  line, the newest report's age.
+  line and, only with recorded aircraft, the newest report’s age.
 
 | Phase | What | Viewers | Length | Worker requests (about) |
 |---|---|---|---|---|
@@ -79,7 +78,9 @@ A generator that behaves as the page does (to be written as `tools/launch/loadge
 | C | A burst: 100 arriving within 60 s, staying 5 minutes | 100 | 6 min | 2,200 |
 | D | The ceiling, only if A to C pass: 400 viewers | 400 | 3 min | 4,800 |
 
-All phases together: about **16,000 Worker requests (16% of the day)**. Durable Object requests: about 14 a minute
+Allow roughly **17,000–19,000 requests** including map requests, board polling and the three browsers.
+Count retries and all clients against the same budget. Phase D needs the same preview limit as B and C.
+Restore the original limit even on an early stop. Durable Object requests: about 14 a minute
 while watched, so about 500 over the 35 minutes, plus the fetches. Duration: at most about 20 minutes of the object
 active.
 
@@ -88,8 +89,9 @@ active.
 - **When:** soon after 05:30 IST (00:00 UTC, the reset), on a quiet weekday, so that a whole day's allowance is there
   and production's visitors are few. Run the usage report first (`node tools/usage/report.mjs`); start only if the
   account is under 10% for the day.
-- **Hard ceiling:** stop at 25,000 Worker requests counted by the generator, or 25% in the usage report, whichever
-  comes first. That leaves at least 75,000 for production that day.
+- **Hard ceiling.** Start with 25,000 minus the account’s requests already used today. Debit all test
+  requests locally before sending, including concurrent clients. Allow a margin for production and reporting
+  delay. Stop if the budget runs out or account usage reaches 25%. Pause on missing or stale usage figures.
 - **Stop at once if any of these happen:**
   - production's `node tools/deploy/verify.mjs` fails (run before, between phases and after);
   - 5xx answers are more than 1% in any minute;
@@ -117,10 +119,9 @@ active.
 | 2. Sharing | Durable Object requests a minute at 250 viewers no more than twice those at 25 |
 | 3. Speed and CPU | p95 under 300 ms and p99 under 1 s for `/api/live` from the Mac; CPU p99 under 10 ms; no 5xx |
 | 4. The limit | 25 viewers from one address: no 429. 40: 429s for that address only, `Retry-After: 60`, and the page's own backoff brings it back |
-| 5. The burst | All 100 have the map and a first answer within 10 s; no 5xx |
+| 5. The burst | Each of the 100 has the map and a first answer within 10 s of their own arrival; no 5xx |
 
-The results go in `docs/LAUNCH.md` §6.3 as measured figures, beside the estimates they confirm or correct. The visitor
-capacity is then restated from the measured requests per visitor.
+The results go in `docs/LAUNCH.md` §6.3 as measured figures, beside the estimates they confirm or correct. Label any extrapolation as an estimate and state which traffic was simulated.
 
 ## 7. Before it can run (all *owner*)
 
