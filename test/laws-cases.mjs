@@ -161,6 +161,15 @@ const f = field(airport)
 	const next = at(tr.line, F + 140_000).p
 	assert.ok(Math.hypot(next[0] + 1134, next[1] + 931) < 2, `not at its next report on time: ${next}`)
 }
+// 6b. Heard standing again and again in one place, the model remembers until when (the reports are merged into one fix).
+{
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	const t0 = Date.UTC(2026, 11, 13, 10, 0)
+	for (const [s, dx, gs] of [[0, 0, 0], [40, 1, 0.1], [120, 0, 0], [200, 2, 0]]) world.ingest([{ hex: 'aaaaa6', reg: 'VTTSW', type: 'A20N', cat: 'A3', ground: true, x: -1139 + dx, y: -831, gs, trk: 180, t: t0 + s * 1000, src: 'adsbLol' }], t0 + s * 1000 + 500)
+	const fixes = world.tracks.get('aaaaa6').fixes
+	assert.equal(fixes.length, 1, 'one fix for one place')
+	assert.equal(fixes[0].until, t0 + 200_000, 'until when it was heard standing there')
+}
 // 7. Rolling south from 09L's holding point when its take-off is learnt: it lines up through an entrance it can drive
 // into, not the nearest one (down the west link to the runway's end, a turn back of 155°), and is not faded out.
 {
