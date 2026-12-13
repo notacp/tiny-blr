@@ -592,9 +592,9 @@ Wrangler (`--secrets-file`), deleted at once, and never printed.
 
 ### 8.2 Why the keys went missing on 12 Dec, and the outage of 13 Dec
 
-**What happened.** Cloudflare **Workers Builds** (its Git integration) is connected to this GitHub repository for the
+**What happened.** Cloudflare **Workers Builds** (its Git integration) was connected to this GitHub repository for the
 `tiny-blr` Worker. It was connected on 12 Dec, between the deploy of 12:07 UTC (`1c30380`, no build) and 14:14 UTC
-(the first build); who connected it is in the account's audit log (§8.5). It builds on every push, with no Wrangler
+(the first build); who connected it is in the account's audit log (§8.5). It built on every push, with no Wrangler
 config: the configuration is in `worker/`, not at the root. So Wrangler makes an assets-only Worker: compatibility
 date `2026-12-08` (its own default), no script, no bindings and no secrets.
 1. **12 Dec, 14:17 UTC.** The PR #1 merge was pushed to `main` (`1c86403`). Build `8f4e2f91` uploaded version
@@ -607,7 +607,7 @@ date `2026-12-08` (its own default), no script, no bindings and no secrets.
    `e2eb7719` and **deployed** it to 100%. `/api/live` and `/api/health` answered 404, and the page loaded with no
    aircraft. Rolled back to `f6a5541b` at 08:52 with the owner's yes; all checks passed after.
 
-Pushes to other branches start builds too, but they failed without making a version (`7e6f560`, `dcdcaf3`, the first
+Pushes to other branches started builds too, but they failed without making a version (`7e6f560`, `dcdcaf3`, the first
 `deploy-checks` push).
 
 **Proof.**
@@ -617,11 +617,10 @@ Pushes to other branches start builds too, but they failed without making a vers
   only writes are our deploy, the two keys and the rollback.
 - An early guess, that another agent had uploaded them, was wrong.
 
-**The fix, so that it cannot happen again:**
-- **Disconnect Workers Builds from `tiny-blr`** (*owner*). In the dashboard: Workers & Pages → `tiny-blr` → Settings →
-  Builds → Disconnect. Until then, **a push to `main` deploys a broken Worker**: nothing may be pushed or merged to
-  `main`. It cannot be made to build properly instead: the build needs `data/` and the baked tiles, which are not in
-  the repository.
+**Release safeguards**
+- The owner disconnected Workers Builds on 13 Dec. A subsequent test branch received no build check
+  in three minutes and no new Worker version appeared. The tokens available could not read the setting
+  directly. Keep automatic builds off. A Git checkout lacks the local map data and baked tiles.
 - `worker/wrangler.toml` names the keys in `[secrets] required`. A deploy whose version would lack them now fails
   (Wrangler, API error 10057), instead of going live without them.
 - `tools/deploy/deploy.mjs` uploads the keys with each version (`--secrets-file`). A stray upload in between makes no
