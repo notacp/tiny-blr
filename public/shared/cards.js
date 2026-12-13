@@ -43,6 +43,8 @@ export const PHASE_SENTENCES = {
 	// What the page says before the model has given an aircraft a phase (public/app.js phaseAt).
 	'on the ground': () => 'On the ground.',
 	'in the air': () => 'Flying near the airport.',
+	// Fading out or in, where the model found no lawful way between where it was drawn and where it was heard (docs/LAWS.md §3).
+	lost: () => 'We lost track of it for a minute.',
 }
 /** Below this ground speed (m/s, about 110 km/h) a reported speed is not one an aircraft flies at. */
 const FLYING_MS = 30
@@ -212,7 +214,7 @@ export function flightCard(it, k) {
 	// Its turnaround at work: by the time since it parked (unknown: a while ago), not too near its pushback.
 	const parkedAt = p ? p.since : seen.onb
 	const servicing = phase === 'parked' && !(k.now - parkedAt < SERVICE_FROM_MS) && !(k.pushIn < SERVICE_UNTIL_S)
-	const sentence = PHASE_SENTENCES[phase] ?? PHASE_SENTENCES[flying ? 'in the air' : 'on the ground']
+	const sentence = it.fade < 1 ? PHASE_SENTENCES.lost : PHASE_SENTENCES[phase] ?? PHASE_SENTENCES[flying ? 'in the air' : 'on the ground']
 	const doing = sentence({ rw: ac.rw ?? k.rw, km: k.km, stand: ac.stand, since: since && hm(since), servicing, place: k.place, atHold: k.atHold, height: flying && height(it.z) })
 
 	const age = ac.aircraft?.built ? k.year - ac.aircraft.built : undefined

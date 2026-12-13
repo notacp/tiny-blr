@@ -22,6 +22,7 @@ const { World, VOBL_STAND_RULES, footprint, overlap } = await import(path.join(p
 const { makeMover } = await import(path.join(project, 'public/motion.js'))
 const { separate, clearOfLive } = await import(path.join(project, 'public/separation.js'))
 const { size } = await import(path.join(project, 'public/shared/types.js'))
+const { fadeAt, cameBack } = await import(path.join(project, 'public/shared/skips.js'))
 const fixtures = path.join(project, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
 const pollsAt = rest.indexOf('--polls')
@@ -70,6 +71,8 @@ for (const [k, v] of Object.entries(routes)) world.routes.set(k, v)
 const FPS = 30, DT = 1 / FPS
 let DELAY // s; what the model says it is (data.delay), which the hosted mode changes
 let aheadFrames = 0
+let fadedFrames = 0
+const fadedBy = new Map() // id -> frames faded out
 const movers = new Map()
 const series = new Map() // id -> [[t,x,y,z,hdg,phase,extra]]
 let data
@@ -117,7 +120,21 @@ while (pi < polls.length || now < polls.at(-1).now + 6000) {
 	const t = now / 1000 - DELAY
 	const ground = []
 	// Hosted, nothing is drawn before its line starts (public/app.js).
-	const list = [...movers.values()].filter((e) => !(world.hosted && t < e.ac.path[0][0]))
+	// A skip (docs/LAWS.md §3) is not drawn while faded out, and the aircraft is drawn afresh where it comes back, as the
+	// page does (public/app.js).
+	const list = []
+	for (const e of movers.values()) {
+		if (world.hosted && t < e.ac.path[0][0]) continue
+		const tv = t - (e.lag ?? 0)
+		if (cameBack(e.ac.skips, e.drawnAt, tv)) Object.assign(e, { mover: makeMover(), rate: undefined, lag: undefined, tau: undefined, backed: undefined, yieldTo: undefined, lastPos: undefined })
+		e.drawnAt = tv
+		const fade = fadeAt(e.ac.skips, tv)
+		if (fade < 1) {
+			fadedFrames += 1 - fade
+			fadedBy.set(e.ac.id, (fadedBy.get(e.ac.id) ?? 0) + 1 - fade)
+		}
+		if (fade > 0) list.push(e)
+	}
 	for (const e of list) e.id = e.ac.id
 	if (!rest.includes('--no-separate')) separate(list, t, DT, phaseAt)
 	for (const e of list) {
@@ -193,9 +210,10 @@ for (const [id, s] of series) {
 const r = (v, d = 1) => Number(v.toFixed(d))
 console.log(JSON.stringify({
 	aircraft: series.size,
-	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0), overlap_seconds: r(overlapFrames / FPS, 0), seconds_backing_off: r(backingFrames / FPS, 0), seconds_ahead_of_report: r(aheadFrames / FPS, 0), delay_s: DELAY },
+	ground: { seconds: r(G.frames / FPS, 0), speed_p50: r(pct(G.v, 0.5)), speed_p95: r(pct(G.v, 0.95)), accel_p95: r(pct(G.acc, 0.95), 2), accel_p99: r(pct(G.acc, 0.99), 2), accel_max: r(pct(G.acc, 1), 1), yaw_p99: r(pct(G.yaw, 0.99)), yaw_max: r(pct(G.yaw, 1)), lateral_g_p99: r(pct(G.lat, 0.99), 2), frame_speed_steps: G.steps, pivots_on_the_spot_frames: G.pivots, frames_backwards: G.back, seconds_over_25kt: r(G.fast / FPS, 0), overlap_seconds: r(overlapFrames / FPS, 0), seconds_backing_off: r(backingFrames / FPS, 0), seconds_ahead_of_report: r(aheadFrames / FPS, 0), seconds_faded_out: r(fadedFrames / FPS, 0), delay_s: DELAY },
 	air: { seconds: r(A.frames / FPS, 0), yaw_p99: r(pct(A.yaw, 0.99)), yaw_max: r(pct(A.yaw, 1)), accel_p99: r(pct(A.acc, 0.99), 1), speed_jumps: A.jumps },
 }, null, 1))
+if (rest.includes('--worst')) console.log([...fadedBy].sort((a, b) => b[1] - a[1]).map(([id, n]) => `${id} faded out ${r(n / FPS, 0)} s`).join('\n'))
 if (rest.includes('--worst')) console.log([...overlapping].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, n]) => `${k} overlap ${r(n / FPS, 0)} s`).join('\n'))
 if (rest.includes('--worst')) console.log([...bad].sort((a, b) => b[1] - a[1]).slice(0, 400).map(([k, n]) => k + ' x' + n).join('\n'))
 const di = rest.indexOf('--dump')
