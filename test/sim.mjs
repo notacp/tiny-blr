@@ -365,6 +365,14 @@ assert.ok(!world2.parked.has('HSTQB'), 'gone from its stand')
 	assert.ok(list[0].pose.p[0] > 400 && list[1].pose.p[0] < -300, `both went on their way (${list.map((e) => e.pose.p[0].toFixed(0)).join(', ')})`)
 }
 
+// A page opened before an aircraft's line begins draws it facing the way the line first goes, not north (VT-NHR, drawn
+// facing north on 09L for 80 s, then swung to 100°, 13 Dec hosted recording).
+{
+	const { makeMover } = await import('../public/motion.js')
+	const ac = { path: [[100, 560, -975, 0, 0, 0, 0], [110, 560, -975, 0, 0, 0, 0], [140, 860, -1027, 0, 10, -1.7, 0]] }
+	const hdg = makeMover().step(ac, 20, 0, { wheelbase: 12 }).hdg
+	assert.ok(Math.abs(hdg - 100) < 2, `drawn facing ${hdg.toFixed(0)}° before its line begins`)
+}
 // Catching up after a wait, it is never drawn faster than law 3 allows for taxiing (VT-IMR, its line at 53 km/h, was
 // drawn catching up at 62 km/h on the 13 Dec hosted recording).
 {

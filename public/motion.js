@@ -69,6 +69,12 @@ export function makeMover() {
 					const was = at(ac.path, t - back, 1).p
 					way = [pos[0] - was[0], pos[1] - was[1]]
 				}
+				// No past to go by (its line not yet begun): the way its line first goes, rather than north (VT-NHR, drawn on
+				// 09L facing north for 80 s of a page opened before its line began, then swung to 100°; 13 Dec recording).
+				for (let ahead = 16; Math.hypot(way[0], way[1]) <= 1 && ahead <= 300; ahead += 8) {
+					const soon = at(ac.path, t + ahead, 1).p
+					way = [soon[0] - pos[0], soon[1] - pos[1]]
+				}
 			}
 			if (Math.hypot(way[0], way[1]) > 1) {
 				const want = Math.atan2(way[0], way[1]) / D
