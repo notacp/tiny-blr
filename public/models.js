@@ -99,6 +99,8 @@ const SERVICE_FROM = [-12, 45]
 const MARSHAL_FROM_M = 250
 const MARSHAL_AFTER_MS = 60_000
 const MARSHAL_AHEAD_M = 14
+/** A marshaller is kept clear of as a square this far (m) either way of where they stand. */
+const MARSHAL_CLEAR_M = 0.6
 /** A turnaround's vehicles are all in place this long after it parks (ms); until then the picture keeps changing. */
 /**
  * Along the service roads (service.js) they hold this speed (m/s), pulling away, slowing for bends and braking to a
@@ -1782,7 +1784,9 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				}
 				// On its way in, each waits short of any other aircraft's way, as road traffic does (traffic.js giveWay), behind
 				// those of its turnaround that came before it, and for other turnarounds' vehicles.
-				const others = !placed.length ? [] : [...crewLast.filter((o) => o.own !== it.id && Math.hypot(o.rect.o[0] - stood.x, o.rect.o[1] - stood.y) < 450), ...bridgeFeet.filter((r) => Math.hypot(r.o[0] - stood.x, r.o[1] - stood.y) < 450)]
+				// And for a marshaller still standing out ahead of a nose (VT-IZD's ground power unit, come from a nearer depot,
+				// drove through the marshaller at stand 72A).
+				const others = !placed.length ? [] : [...crewLast.filter((o) => o.own !== it.id && Math.hypot(o.rect.o[0] - stood.x, o.rect.o[1] - stood.y) < 450), ...bridgeFeet.filter((r) => Math.hypot(r.o[0] - stood.x, r.o[1] - stood.y) < 450), ...marshalSpots.filter((q) => Math.hypot(q[0] - stood.x, q[1] - stood.y) < 450).map((q) => ({ o: q, f: [1, 0], r: [0, 1], a: MARSHAL_CLEAR_M, b: MARSHAL_CLEAR_M }))]
 				// On its way off, each waits for other aircraft and for other turnarounds' vehicles.
 
 				for (const v of placed) {
