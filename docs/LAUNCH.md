@@ -274,6 +274,10 @@ A cold model has no history to restore safely:
 So after a rest the wait stays about one delay (1.5 to 2 minutes). What changed is that the wait starts sooner, and
 the page says honestly what it is waiting for. A rest of under 10 minutes keeps the same watch, as before.
 
+(14 Dec: §10 found that the stored track memory did draw lines across a rest after the object was put away, and that
+a carried-over delay made returns slower than a first start. Both are fixed, and a short, capped grace after the last
+viewer keeps the aircraft for a viewer who comes back within 5 minutes.)
+
 ## 5. Visitors at once, simulated (`tools/launch/visitors.mjs`)
 
 What runs:
@@ -690,6 +694,12 @@ node tools/launch/startup.mjs --port 8930 --mobile --slow --for 240 --shot /tmp/
 # The page's loops in a browser: hidden tab, panel toggles, a first failure.
 FAIL=1 node tools/launch/hosted.mjs 8932 &
 node tools/launch/loops.mjs --port 8932
+# The object through rests (§10): before/after by idle time, on the fixture or a local recording with a plan.
+ROOT=../tiny-blr node tools/launch/lifecycle.mjs --evict 140              # another checkout, grace off
+node tools/launch/lifecycle.mjs --evict 140 --grace 300                   # this one, off and with 5 minutes
+# The page after a rest, in a browser: the real object, watched 2 min, left IDLE s, then the visitor.
+MODE=return IDLE=300 IDLE_GRACE_MS=300000 node tools/launch/hosted.mjs 8941 &
+node tools/launch/startup.mjs --port 8941 --mobile --slow --full --for 170
 # The real limiter, locally (only /api/health is asked, so no feed is woken):
 cd worker && npx wrangler dev --port 8941 --local
 for i in $(seq 125); do curl -s -o /dev/null -w '%{http_code}\n' localhost:8941/api/health; done | sort | uniq -c
@@ -701,3 +711,235 @@ Last run, 12 Dec 2026, on `launch-prep`:
 - **`loops.mjs`:** all checks ok.
 - **`wrangler dev`:** 120 × 200 then 429, with `Retry-After: 60` and `no-store`; POST 405, unknown 404, HEAD 200.
 - **`wrangler deploy --dry-run`:** 822 KiB, `env.PER_ADDRESS (120 requests/60s)`.
+
+## 10. The first real aircraft after a rest (14 Dec 2026, branch `claude/first-aircraft`)
+
+The question: how soon does a visitor see real aircraft, especially when nobody has visited for a while, and can that
+be made sooner without inventing anything? Baseline `da3e45c`. Nothing was deployed and no feed was asked: everything
+below is offline, on recordings, at their own times.
+
+### 10.1 What happens on the first ask after a rest
+
+1. `index.html` asks `/api/live` before any code loads (§4). The Worker (`worker/api.mjs`) has no kept answer, so it
+   asks the object.
+2. **The object.** If it was put away (Cloudflare: 70 to 140 s after its last request or alarm), the constructor runs
+   and `load()` reads seven keys: `state`, `learned`, `standFixes`, `routes`, `identities`, `lol`, `watch`.
+   `World.restore` takes back:
+   - parked aircraft, each until its own end (at most 16 h);
+   - a memory of each track (role, phases, line), for 6 h, used only if the same aircraft is heard again within 20 min;
+   - events, runway use (under 30 min), and the hosted delay.
+
+   Positions (fixes) are never stored, so no track can be drawn until it is heard again.
+3. **The wake.** `fetch` sees a rest, starts the watch afresh if the rest was over 10 min, and sets an alarm for now.
+   It answers at once, from the World as it is, before that alarm's poll. The Worker keeps that answer 2 s.
+4. **The first alarm** asks adsb.lol, if its pace and count allow, and FlyItalyADSB. It takes the reports in, then
+   lays lines over the following 100 ms alarms (3 route searches each).
+5. **The page's next ask** (15 s later) gets the new lines. Each line starts at the time its report was heard.
+6. **Drawing.** The page draws `delay + kept/1000 + 15` s behind: at least 90 s. An aircraft appears when the time
+   drawn reaches its line's start, so about `delay + 45 s − the report's age` after the first poll.
+
+**Two waits, overlapping.** The page's own download comes first: the map was usable at 10.7 to 13.3 s on the desktop
+and 57 to 58 s on the slow phone (§10.4). The history wait, about 90 s after a rest, runs at the same time because of
+the early ask. On a slow phone the downloads hide most of it; on a desktop it is most of the wait.
+
+### 10.2 Three faults found on the way (all before this branch)
+
+1. **Old lines carried across a rest, once the object had been put away.** `World.ingest` restored a remembered track's
+   line from storage without the rule it applies to tracks still in memory: after a rest, only a ground line a page may
+   still be drawing is kept. After a 15-minute rest, VTIYJ was drawn where it had been 12 minutes before, 21 km out,
+   then moved to where it was now heard in 95 s. Every "first aircraft at 15 s" after a 5 or 15-minute rest in the
+   baseline column below is this fault.
+2. **A carried-over delay made returns slower than a first start.** `World.restore` took back the delay and its last
+   gaps after any rest. Six old gaps, one of them 90 s, and an intake clock 15 minutes old let the delay jump at once
+   to 126 s. It reached the 150 s ceiling within three minutes. Visitors returning after 15 min to 4.5 h waited 49 to
+   106 s for a first aircraft, against 15 to 57 s once fixed.
+3. **The answer made at the moment of waking held every old line.** The object was still in memory (a rest of one to
+   about three minutes), and that answer was built before the wake's poll. Ten aircraft were held where they had
+   been 4 to 6 minutes before, for up to 15 s, under "Aircraft are on the map."
+
+### 10.3 What changed
+
+- `src/world.mjs` `ingest`: a remembered line restored after a rest follows the same rule as one held in memory. One
+  shared condition, `stillDrawn`.
+- `src/world.mjs` `restore`: the delay and its gaps are taken back only while a page may still be drawing from before
+  the rest (`delay + lateMs`), and only if they are numbers. Otherwise the delay is found afresh, as on a first start.
+  How the delay is computed is unchanged.
+- `worker/field.mjs` `fetch`: the answer made as it wakes after a rest leaves out lines that end before the time the
+  page draws, until the wake's poll is taken in.
+- `worker/field.mjs`: **a grace after the last viewer**, `IDLE_GRACE_MS` (`wrangler.toml`: 5 minutes).
+  - The same alarms, the same pace (`src/pace.mjs`) and the same adsb.lol count keep going after the last page asks.
+  - At most 100 adsb.lol grace asks per UTC day, a tenth of the keyed allowance.
+  - None once only adsb.lol's reserve (20%) is left.
+  - A count from an earlier UTC day counts as 0; a clock that steps back holds no grace open.
+  - Its end is an ordinary rest.
+  - `/api/health` shows `adsbLol.grace` (today's grace asks) and `adsbLol.graceMs`.
+- `tools/launch/lifecycle.mjs`: the object's whole life, simulated (§10.7).
+- `tools/launch/hosted.mjs`: `MODE=return` serves the real object to the browser after a first viewer and a rest.
+- `test/lifecycle.mjs`: in `npm test`.
+
+Not changed:
+- the page;
+- how the delay is computed;
+- interpolation and the movement rules;
+- the request limit, the deploy scripts, and the meaning of every API field.
+
+Nothing is extrapolated over the time nobody watched, no line already drawn is rewritten, and every report keeps the
+time it was heard.
+
+### 10.4 Measured
+
+**The simulation** (`tools/launch/lifecycle.mjs`):
+- the real `Field` and `World` in Node, with storage that keeps its alarm;
+- the object put away after 140 s idle (also run at 70 s: the same figures);
+- the Worker's shared answer, and a page asking every 15 s and drawing as `app.js` draws;
+- adsb.lol answered from the owner's local recording (`data/positions.ndjson`, not committed), in stretches with a
+  report every 6 s and no holes, at the recording's own times;
+- one sample per case, deterministic.
+
+A viewer watches 2 minutes, leaves, and comes back after the idle time; times are seconds from the return's first ask.
+- "Warm": another viewer has watched for 10 minutes.
+- "First": nothing stored.
+- In each cell: first live aircraft / first moving, then live aircraft at 15, 30, 60, 90 and 180 s, then the delay
+  in seconds at the end of the visit.
+
+| Idle | Baseline `da3e45c` | This branch, grace off | This branch, grace 5 min (shipped setting) |
+|---|---|---|---|
+| warm | 0 / 0 · 12 13 13 11 12 · 107 | the same | the same |
+| first start | 15 / 58 · 1 2 11 11 13 · 60 | the same | the same |
+| 1 min (still in memory) | 0 / 0 · 10 9 13 10 10 · 75 | the same | 0 / 0 · 10 10 13 10 10 · 74 |
+| 5 min | 15 / 36 · 2 2 2 4 11 · 91 (the 2 at 15 s are fault 1) | 27 / 57 · 0 1 9 11 13 · 47 | **0 / 0 · 9 9 8 7 11** · 95 |
+| 15 min | 15 / 15 · 2 2 2 4 7 · 132 (fault 1) | 32 / 51 · 0 0 6 7 11 · 60 | the same as grace off |
+| 30 min | 49 / 105 · 0 0 0 2 10 · 131 | **15 / 61** · 3 3 5 9 10 · 60 | the same |
+| 60 min | 106 / 107 · 0 0 0 0 10 · 150 | **57 / 57** · 0 0 9 8 11 · 59 | the same |
+| 4.5 h | 85 / 90 · 0 0 0 2 9 · 150 | **36 / 43** · 0 0 9 9 9 · 60 | the same |
+| 16.8 h (overnight) | 32 / 49 · 0 0 13 13 15 · 56 | the same | the same |
+
+- **Parked aircraft**: none in these stretches.
+- **Empty feed** (a quiet airport): no aircraft and no false ones in any case. The page says "Gathering" or "No
+  aircraft".
+- **Aircraft drawn but last heard over 150 s before the time drawn**: warm viewing has 6 to 9 of them, and so do the
+  1-minute return and the 5-minute return with grace. This is the hosted model holding an aircraft where it was last
+  heard (World.prune), the same on both sides. It is not counted as live.
+
+**In the browser** (`MODE=return`, `startup.mjs`): the same recorded instant (return 30 Nov 05:18 UTC after a 5-minute
+rest), headless Chrome, software WebGL, one run each. Times are seconds from navigation.
+
+| Case | Map usable | First aircraft drawn | First moving | Moving after map usable |
+|---|---|---|---|---|
+| Desktop, grace off | 10.7 | 27.4 | 57.3 | 46.6 |
+| Desktop, grace 5 min | 13.3 | 5.5 | 5.5 | **0** |
+| Phone, slow, grace off | 57.4 | 51.3 | 75.6 | 18.2 |
+| Phone, slow, grace 5 min | 58.3 | 52.0 | 52.0 | **0** |
+
+- **Errors and requests**: 0 page errors. 14 `/api/live` asks in each 170 s phone run, with grace on or off.
+- **Panel, desktop, grace off**: it said "No aircraft on the map just now." at 5.7 s, then counted down "Catching up…".
+  §10.6 says why.
+- **Panel, grace on**: "· 10 aircraft moving" from the first answer.
+- **Map times**: the map-usable time differs by up to 2.6 s between runs of the same page, which is noise.
+
+**What is left of the wait.** A return within the grace has no wait beyond the page's own download. Any other return,
+or a first start, waits for the history: about `delay + 45 s` after the first poll, less the report's age. In these
+cases that was 15 to 57 s to the first aircraft and 43 to 61 s to one moving. On a slow phone most of it hides behind
+the download.
+
+### 10.5 Options compared
+
+| Option | Helps | Costs | Taken |
+|---|---|---|---|
+| Do nothing | – | – | No: faults 1 to 3 |
+| Restore recent history, bounded | Returns within the display window (90 to 195 s after the last poll) | Nothing new: the memory and the delay are already stored | **Yes, as the bound** in 10.3 |
+| Grace of 5 min after the last viewer | Returns within 5 min: aircraft at 0 s instead of 27 s | Per grace, measured: 5 adsb.lol asks, 46 alarms, 46 rows written (290 kB) while busy; 1 ask and 1 alarm on an empty feed | **Yes**, capped and switchable |
+| A slow rolling buffer all day | Needs reports within the display window at the return | See below | No |
+
+**Why not store positions.** A report older than the display window can only be drawn by crossing the time nobody
+watched. Within the window, the stored ground lines already cover it (fault 1's rule). Storing fixes would add writes
+for no visible gain.
+
+**Why not a buffer.**
+- **adsb.lol**: the buffer helps only if its newest report falls within about 90 s of a return. That means asking
+  every 90 s or less, round the clock: at least 960 adsb.lol asks a day, which is the whole keyed allowance of 1,000.
+- **FlyItalyADSB** at its 20 s pace fits its 300,000 a month (4,320 a day), but it hears no ground traffic at BLR.
+- **Either way**, it keeps the object as busy as round-the-clock watching: about 20,000 object requests and 6,000 to
+  7,500 GB-s a day, 46 to 58% of the free plan's duration (§6.3). That is spent for visitors who may not come.
+
+### 10.6 Costs and limits of the grace
+
+| | Per grace (5 min) | A day: no visitors | A day: 24 visits of 5 min (simulated, empty feed) | A day: watched round the clock | 100 at once |
+|---|---|---|---|---|---|
+| adsb.lol asks | 5 busy, 1 quiet (measured) | 0 | 48 → 72 (+24; 22 counted on the new UTC day) | 361 → 361 (no grace while watched) | as one viewer, plus at most one grace after the last leaves |
+| Object alarms | +46 busy, +1 quiet | 0 | 72 → 96 | unchanged | unchanged |
+| Rows written | +46 busy | 0 | 312 → 336 | unchanged | unchanged |
+| Worker requests | 0 (no page asks) | 0 | 0 | 0 | 0 |
+
+- **Ceilings.** At most 100 adsb.lol grace asks a day, that is about 20 busy graces. The grace can only make the
+  object poll at times it otherwise would not, so with it the object can never cost more than round-the-clock watching
+  (the §6.3 figures: 46 to 58% of the free plan's duration, about 20% of its requests). Twenty busy graces are about
+  920 alarms and 920 rows (under 1% of each daily allowance). Their duration is estimated at 525 GB-s (4%), from §6.3's
+  measured 35 to 42 s active per watched minute. That is an estimate scaled from measurement, not measured for the
+  grace itself.
+- **Resets.** adsb.lol's count, and with it the grace count, start again at 00:00 UTC (05:30 IST), as do Cloudflare's
+  daily allowances.
+- **When an allowance runs out.**
+  - adsb.lol: the grace stops at 80% of the count. At 100% adsb.lol is not asked and the panel says so (unchanged).
+  - A 429 or a 403: the source rests as before (`feeds.positions`), and its rest holds through the grace. A grace
+    while adsb.lol rests still asks FlyItalyADSB every 20 s, at most 15 times; that is far inside its 300,000 a month.
+  - Both feeds down: the grace asks nothing useful, and ends after 5 minutes.
+- **Visitors.** The upstream asks do not grow with viewers: fifty viewers leaving together cause the same asks as one
+  (`test/lifecycle.mjs`).
+- **A quiet airport.** At the still pace (one ask every 240 s) the object is put away between grace polls and started
+  afresh by each alarm. A return then is drawn like a short rest, not seamlessly. That is honest, and it only happens
+  when nothing moves.
+
+**Assumptions not checked against Cloudflare:**
+- whether this object, with no WebSockets, counts as hibernatable between alarms (billed or not while idle);
+- whether alarm retries count twice.
+
+The duration estimate above assumes it is billed while idle in memory, the worse case.
+
+### 10.7 Tests and checks (14 Dec 2026)
+
+- `npm test`: all pass, including `test/lifecycle.mjs`. One browser check (`vehicle-overlaps`) printed its "skipped: no
+  Playwright browser" line before `node_modules` was linked into this worktree.
+- `test/lifecycle.mjs`, on the committed fixture. Run against `da3e45c` (`ROOT=`), it fails its first case: VTIRO
+  drawn from 250 s before the return. It checks:
+  - put away during a 4-minute rest: no line from before the rest, and the delay of a first start;
+  - kept in memory through the same rest: the waking answer holds no old line, and none remains a minute on;
+  - with the grace: live and moving at 0 s; without it, nothing moving by 30 s;
+  - the grace stops on its own; at 0 nothing is asked once the page stops;
+  - the count: 100 grace asks a day, none from the reserve, yesterday's count is today's 0, an older stored count
+    without `grace` still works;
+  - a hidden tab back within the grace; two pages waking it at once (one alarm chain); fifty viewers;
+  - a write that fails, then the object stopped partway: no more than one extra ask, and aircraft again after it;
+  - broken stored state, and state a day old: a first start.
+- **Replays** (`tools/replay.mjs`): default, `--hosted --page-every 15000 --kept 30000`, `--alarm-gap 100`, and
+  hosted with the ground thinned to 30 s. All byte for byte as at `da3e45c`.
+- **Laws harness** (`node test/laws.mjs`): fails, with the same 29 broken rows on `da3e45c` and on this branch, line for line
+  (most in `npm start` mode, which the hosted changes do not reach; 6 in hosted). This branch adds none and removes
+  none; the rows are the movement session's (docs/LAWS.md §8).
+
+### 10.8 Switch and rollback
+
+- **Off:** set `IDLE_GRACE_MS = "0"` in `worker/wrangler.toml` and deploy through `tools/deploy/deploy.mjs` (the
+  owner's yes, §8.1). The object then rests a minute after the last ask, as before. The fixes in §10.3 stay: they
+  change only what is restored and the waking answer.
+- **Whole branch:** `npx wrangler rollback <previous version>` (§8.4); the stored data is kept.
+- **Stored data:** nothing to migrate or undo. The only stored addition is `lol.grace`, a number that older code
+  ignores.
+
+### 10.9 Left, and whose
+
+- **Movement / laws session (World, not changed here):**
+  - After a rest while the object is still in memory, the first report after it records a gap as long as the rest
+    (`addFix` keeps gaps under 10 minutes). That pushes the delay up for the returning viewer.
+  - Tracks not heard again after such a rest are laid again where they were last heard, until pruned (about 45 s
+    here).
+  - In warm viewing, aircraft last heard 5 to 11 minutes before, two of them in the air, are still drawn where they
+    were last heard.
+- **Frontend (Phase 1):** after a rest under 10 minutes the watch is kept, so `watching` is earlier than the time drawn
+  and the page says "No aircraft on the map just now." during the wait instead of "Gathering positions". No new field
+  is needed; `field.mjs` could start the watch afresh on any rest longer than the display window, if the Phase 1 work
+  prefers that.
+- **The first answer after a cold start carries `delay` 12** (`World` `DELAY_MS`, before the first poll). The page
+  draws 57 s behind and then slows to about 90 s (unchanged, as before).
+- **Owner:** whether 5 minutes is the right grace. There are no visitor figures yet; the 11 Dec note behind
+  `WATCH_GAP_MS` (a watch restarted three times in 12 minutes) suggests returns within a few minutes are common.

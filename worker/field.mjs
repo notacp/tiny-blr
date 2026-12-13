@@ -9,7 +9,7 @@ import { World } from '../src/world.mjs'
 import * as feeds from '../src/feeds.mjs'
 import { slim } from '../src/live.mjs'
 import { lolGap } from '../src/pace.mjs'
-import { EVERY, IDLE_MS, AIRCRAFT_FILE_MS, FLOOR_MS, KEYS } from '../src/config.mjs'
+import { EVERY, IDLE_MS, AIRCRAFT_FILE_MS, FLOOR_MS, KEYS, ADSB_LOL_RESERVE } from '../src/config.mjs'
 import airport from './build/airport.json'
 import authored from '../authored/vobl-stands.json'
 
@@ -38,6 +38,18 @@ const PACE_MS = { flyItaly: 20_000 }
  * and the viewer coming back is the same watch. (On 11 Dec it was started afresh three times in 12 minutes so.)
  */
 const WATCH_GAP_MS = 10 * 60_000
+/**
+ * After the last page asks, the sources go on being asked for this long, in ms, at the same pace, by the same alarms,
+ * from the same count (docs/LAUNCH.md §10): a viewer back within it (a tab hidden for a few minutes, a page reloaded)
+ * finds the aircraft already drawn, not a map that fills only a delay later. Set by IDLE_GRACE_MS (wrangler.toml); 0
+ * turns it off, and the object rests a minute after the last ask, as before.
+ */
+const GRACE_MS = 0
+/**
+ * adsb.lol asks made in that time, at most, each UTC day: a tenth of the keyed allowance, so that viewers keep the rest.
+ * None is made once only the reserve (ADSB_LOL_RESERVE) of the day's count is left.
+ */
+const GRACE_ASKS_PER_DAY = 100
 /** Each alarm's CPU is noted (under wrangler dev, where the clock moves while code runs) this many at most. */
 const NOTED = 20_000
 /** Polls kept by record(), the newest: at one about every 13 s, about 7 hours. */
@@ -61,6 +73,7 @@ export class Field extends DurableObject {
 		this.feeds = (env.FEEDS ?? 'adsbLol,flyItaly').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
 		this.keys = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env[k.name] || undefined]))
 		this.perDay = this.keys.adsbLol ? 1000 : 500
+		this.graceMs = Math.max(0, Number(env.IDLE_GRACE_MS ?? GRACE_MS) || 0)
 		this.status = {}
 		this.lastAsked = 0
 		this.watching = 0
@@ -107,9 +120,22 @@ export class Field extends DurableObject {
 		if (a.length < NOTED) a.push(ms)
 	}
 
-	watched(now) {
-		// (The Worker asks at most every KEPT_MS, and a page every 15 s after that.)
+	/** Whether a page has asked lately. (The Worker asks at most every KEPT_MS, and a page every 15 s after that.) */
+	viewed(now) {
 		return now - this.lastAsked < Math.max(IDLE_MS, KEPT_MS + 30_000)
+	}
+
+	/**
+	 * Whether the sources are asked: while a page asks, and for the grace after (GRACE_MS) while that day's grace asks
+	 * and adsb.lol's count outside its reserve last. Its end is a rest like any other.
+	 */
+	watched(now) {
+		if (this.viewed(now)) return true
+		// (A count kept from an earlier UTC day is today's 0; a clock that has stepped back holds no grace open.)
+		const lol = this.lol
+		const today = lol.day === new Date(now).toISOString().slice(0, 10)
+		const since = now - this.lastAsked
+		return since >= 0 && since < this.graceMs && (today ? (lol.grace ?? 0) : 0) < GRACE_ASKS_PER_DAY && (today ? lol.n : 0) < this.perDay * (1 - ADSB_LOL_RESERVE)
 	}
 
 	async fetch(req) {
@@ -129,7 +155,17 @@ export class Field extends DurableObject {
 			if (woken || (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now)
 			// (`hosted`: the page fetches less often; `kept`: the longest the Worker hands this out, which the page draws
 			// further behind by; public/app.js.)
-			if (!this.live || now - this.live.at > LIVE_MS) this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, hosted: true, kept: KEPT_MS, ...slim(this.world.snapshot(now)) }) }
+			if (woken || !this.live || now - this.live.at > LIVE_MS) {
+				const snap = slim(this.world.snapshot(now))
+				// Woken after a rest, nothing has been taken in since it began: a line ending before the time the page draws
+				// would only hold an aircraft where it was before the rest, old, not live (docs/LAUNCH.md §10). Left out until
+				// the wake's poll is taken in, an alarm later.
+				if (woken && now - (this.world.tookIn ?? now) > 60_000) {
+					const drawn = (now - this.world.delayMs - this.world.lateMs) / 1000
+					snap.aircraft = snap.aircraft.filter((a) => a.path?.at(-1)?.[0] >= drawn)
+				}
+				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, hosted: true, kept: KEPT_MS, ...snap }) }
+			}
 			// How long the Worker may hand this answer out (worker/index.mjs): until the next poll is taken in, at most 30 s,
 			// at least LIVE_MS.
 			const until = Math.max(now + LIVE_MS, Math.min((this.nextPoll || now) + 1000, now + KEPT_MS))
@@ -138,7 +174,7 @@ export class Field extends DurableObject {
 		if (url.pathname === '/board') return Response.json(this.world.board(now))
 		// Counts only: what it follows, how the feeds answer, how many alarms and fetches it has had, and each kind of
 		// alarm's time (ms; under wrangler dev only, where the clock moves while code runs).
-		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n, of: this.perDay }, count: this.count, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])) })
+		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n, of: this.perDay, grace: this.lol.grace ?? 0, graceMs: this.graceMs }, count: this.count, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])) })
 		return new Response('', { status: 404 })
 	}
 
@@ -228,7 +264,7 @@ export class Field extends DurableObject {
 		const lol = this.lol
 		const day = new Date(now).toISOString().slice(0, 10)
 		if (lol.day !== day) {
-			Object.assign(lol, { day, n: 0, until: 0 })
+			Object.assign(lol, { day, n: 0, until: 0, grace: 0 })
 			// One line a day: whether the keys are there (never what they are).
 			console.log(JSON.stringify({ day, adsbLolKey: !!this.keys.adsbLol, flyItalyKey: !!this.keys.flyItaly, feeds: this.feeds }))
 		}
@@ -237,6 +273,7 @@ export class Field extends DurableObject {
 		// (Its count is kept at once: an object started afresh must not forget what it has used today.)
 		if (got.asked.includes('adsbLol')) {
 			lol.n++
+			if (!this.viewed(now)) lol.grace = (lol.grace ?? 0) + 1
 			await this.ctx.storage.put('lol', lol)
 		}
 		return got
