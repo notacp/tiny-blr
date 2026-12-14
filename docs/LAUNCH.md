@@ -901,7 +901,8 @@ The duration estimate above assumes it is billed while idle in memory, the worse
 
 ### 10.7 Tests and checks (14 Dec 2026)
 
-- `npm test`: every file passes, including `test/lifecycle.mjs`, except `vehicle-overlaps`: see the end of this list.
+- `npm test`: every file passes, including `test/lifecycle.mjs`, except `vehicle-overlaps`, which fails the same on
+  `da3e45c` (below).
 - `test/lifecycle.mjs`, on the committed fixture. Run against `da3e45c` (`ROOT=`), it fails its first case: VTIRO
   drawn from 250 s before the return. It checks:
   - put away during a 4-minute rest: no line from before the rest, the delay of a first start and never below 45 s;
@@ -923,11 +924,14 @@ The duration estimate above assumes it is billed while idle in memory, the worse
   grace).
 - **Second review** (14 Dec, of `342d905`): the fixes hold; a stored memory entry that was not a record made every
   poll after a rest throw, and the alarm retried, asking adsb.lol each time. Guarded, with a case.
-- **`vehicle-overlaps`** (a browser check in `npm test`): not run to the end. Another session's harness held its fixed
-  ports (8893, 8894) both times.
+- **`vehicle-overlaps`** (a browser check in `npm test`), on `87c85e0`: fails, as it does on `da3e45c`, with the same
+  figures (`positions`, aircraft × airside service vehicle 303 s, 2 pairs, mostly an apron bus). It was skipped before
+  in this worktree for want of a browser, so `npm test` does not pass on `main` either. Not this branch's; the page's
+  vehicles (docs/LAWS.md law 7).
 - **Replays** (`tools/replay.mjs`): default, `--hosted --page-every 15000 --kept 30000`, `--alarm-gap 100`, and
   hosted with the ground thinned to 30 s. All byte for byte as at `da3e45c`.
-- **Laws harness** (`node test/laws.mjs`): fails, with the same 29 broken rows on `da3e45c` and on this branch, line for line
+- **Laws harness** (`node test/laws.mjs`, run on `5c51e81` and again on `87c85e0`): fails, with the same 29 broken rows on
+  `da3e45c` and on this branch, line for line
   (most in `npm start` mode, which the hosted changes do not reach; 6 in hosted). This branch adds none and removes
   none; the rows are the movement session's (docs/LAWS.md §8).
 
