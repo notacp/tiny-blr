@@ -5,6 +5,8 @@
 // count, and does not grow with viewers. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { lifecycle, readPolls, storage } from '../tools/launch/lifecycle.mjs'
+import { at } from '../public/shared/line.js'
+import { fadeAt } from '../public/shared/skips.js'
 
 const polls = readPolls(new URL('../tools/fixtures/positions.ndjson', import.meta.url).pathname)
 const T = (hms) => Date.parse(`2026-11-30T${hms}Z`)
@@ -162,6 +164,27 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 		assert.ok(v.seen.some(([, d]) => d.aircraft.some((ac) => ac.hex === '801753')), `${label}: VTIRO drawn`)
 		for (const [, d] of v.seen.slice(1)) assert.ok(d.delay >= 45, `${label}: delay ${d.delay} s`)
 	}
+}
+
+
+// The Worker prunes (World.updateNext): its last piece is nearly always a replan, which returned before pruning, so an
+// aircraft quiet in the air was never faded or let go. On the 04:37 stretch, watched on for 4 minutes after the
+// recording ends (the feed then answers with nothing: coverage interrupted), VTCIE was drawn hanging 9.8 km up, VTNHL
+// 3 km up, 4 to 7 minutes after they were last heard. Nothing is drawn in the air more than a minute after it was heard.
+{
+	const a = T('04:37:10')
+	const v = answers({ at: a, for: 9 * MIN })
+	const r = await lifecycle({ polls, visits: [v], start: a, end: a + v.for, env: off })
+	const bad = []
+	for (const [c, d] of v.seen) {
+		const t = d.now / 1000 - (d.delay + 45)
+		for (const ac of d.aircraft) {
+			if (!ac.path?.length || t < ac.path[0][0] || fadeAt(ac.skips, t) === 0) continue
+			if (at(ac.path, t, 1).p[2] > 1 && t * 1000 - ac.heard > MIN) bad.push(`${ac.id} ${Math.round(t - ac.heard / 1000)} s at ${new Date(c).toISOString()}`)
+		}
+	}
+	assert.deepEqual(bad, [], 'drawn in the air long after it was last heard')
+	assert.equal(r.visits[0].falseLive, 0)
 }
 
 console.log('lifecycle: ok')

@@ -1232,14 +1232,19 @@ export class World {
 			this.replanDue.delete(tr)
 			this.replan(tr, now)
 			this.lastPiece = 'replan'
-			return this.waiting()
-		}
-		for (const tr of this.deferred) {
-			this.deferred.delete(tr)
-			if (!live(tr)) continue
-			this.update(tr, now)
-			this.lastPiece = 'update'
 			break
+		}
+		// (A replan done, the last piece is often that one: then all is up to date, and it is pruned below. Returning from
+		// it as before, the Worker almost never pruned: VTCIE, quiet in the air, was drawn hanging 9.8 km up for 4 minutes
+		// after its coast, never faded, on the positions fixture through the real object.)
+		if (this.lastPiece !== 'replan') {
+			for (const tr of this.deferred) {
+				this.deferred.delete(tr)
+				if (!live(tr)) continue
+				this.update(tr, now)
+				this.lastPiece = 'update'
+				break
+			}
 		}
 		const left = this.waiting()
 		if (!left) {
