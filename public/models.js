@@ -874,9 +874,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// (tools/ground/plots.py): instanced meshes per kind and per patch of ground, so that a patch out of view is not
 	// drawn at all. Those standing where the baked tiles show them (`on`) are kept apart from the rest (`off`): over
 	// the tiles the first are drawn into the depth buffer only, or not at all from far out. They are made by
-	// `baked()`, once the page knows where the tiles reach.
-	const { trees: treeList, lamps: postList } = propsFor(airport)
-	const houseList = airport.ground?.plots?.houses ?? []
+	// `baked()`, once the page knows where the tiles reach and the ground pictures have come (the mapped trees and the
+	// houses are in them; app.js).
 	const pair = () => ({ on: new THREE.Group(), off: new THREE.Group() })
 	const trees = pair()
 	const lampPosts = pair()
@@ -908,6 +907,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		}
 	}
 	const placeProps = (on) => {
+		const { trees: treeList, lamps: postList } = propsFor(airport)
+		const houseList = airport.ground?.plots?.houses ?? []
 		const m = new THREE.Matrix4()
 		const q = new THREE.Quaternion()
 		const c = new THREE.Color()
@@ -2042,7 +2043,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			return (thingsCache = out)
 		},
-		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
+		stats: () => ({ docked: docks.filter((d) => d.face).length, reaching: docks.filter((d) => Math.hypot(d.cur[0] - d.end[0], d.cur[1] - d.end[1]) > 0.5).length, kinds: [...kinds.values()].filter((k) => k.ready).length, building: queue.length, scenery: [trees, lampPosts, houses].reduce((n, g) => n + g.on.children.length + g.off.children.length, 0), shown: shownCount, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, renders }),
 	}
 }
 

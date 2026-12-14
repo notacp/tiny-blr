@@ -262,47 +262,53 @@ const INTRO_MAX_MS = 9000
 /** How many zoom levels above the first view's tiles are loaded from the start (each twice as sharp). */
 const PRELOAD_LEVELS = 2
 
+/** The first view's tiles, at its scale, and those of PRELOAD_LEVELS closer levels round its middle: per zoom level n, the keys of the tiles the sets have. */
+function firstTiles() {
+	const m = tiles.manifest
+	const levels = []
+	const b = view.bounds(80)
+	const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+	for (let n = 0; n <= PRELOAD_LEVELS; n++) {
+		const scale = view.scale * 2 ** n * dpr
+		let z = 0
+		while (z + 1 < m.tiles.length && m.ppm / 2 ** (z + 1) >= scale) z++
+		const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
+		// The whole view at the first level; around its middle at the closer ones.
+		const half = 2 ** -n
+		const box = [c[0] + (b[0] - c[0]) * half, c[1] + (b[1] - c[1]) * half, c[0] + (b[2] - c[0]) * half, c[1] + (b[3] - c[1]) * half]
+		const corners = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]
+		const vx = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
+		const vy = corners.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
+		for (let i = Math.floor(Math.min(...vx) / mx); i <= Math.floor(Math.max(...vx) / mx); i++)
+			for (let j = Math.floor(Math.min(...vy) / my); j <= Math.floor(Math.max(...vy) / my); j++) {
+				const key = `${z}/${i}_${j}`
+				if (tiles.sets.some((t) => t.have.has(key))) (levels[n] ??= []).push(key)
+			}
+	}
+	return levels
+}
+
 /**
- * Keeps the intro (an aircraft over the clouds) up while the first view's tiles at its scale are fetched and decoded
- * (a couple of zoom levels closer follow, after it), and the 3D layer builds the aircraft in view; then lets it fade.
+ * Keeps the intro (an aircraft over the clouds) up while the ground pictures come (`ground`: they are in the first
+ * view, beyond the tiles' edge and as houses and trees there), the first view's tiles at its scale are fetched and
+ * decoded (`first`: their keys by level, and `ready`; asked for before the 3D layer was built, so that they download
+ * while it builds; a couple of zoom levels closer follow, after it), and the 3D layer builds the aircraft in view; then
+ * lets it fade. INTRO_MAX_MS counts from when the ground pictures are in, as it did when they came before all else.
  */
-async function introUntilReady() {
+async function introUntilReady(first, ground) {
 	const intro = $('intro')
 	if (!intro) return
 	const t0 = performance.now()
 	const step = (text) => ($('intro-step').textContent = text)
+	await ground
 	const deadline = new Promise((r) => setTimeout(r, INTRO_MAX_MS))
 	const tilesReady = (async () => {
-		// The tile sets' manifests first.
-		for (let k = 0; k < 40 && !tiles.manifest; k++) await new Promise((r) => setTimeout(r, 100))
-		const m = tiles.manifest
-		if (!m) return
+		if (!first) return
 		step('Painting the ground…')
-		/** Per zoom level n, the tiles to load: the intro waits for the first view's own (n = 0) only. */
-		const levels = []
-		const b = view.bounds(80)
-		const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
-		for (let n = 0; n <= PRELOAD_LEVELS; n++) {
-			const scale = view.scale * 2 ** n * dpr
-			let z = 0
-			while (z + 1 < m.tiles.length && m.ppm / 2 ** (z + 1) >= scale) z++
-			const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
-			// The whole view at the first level; around its middle at the closer ones.
-			const half = 2 ** -n
-			const box = [c[0] + (b[0] - c[0]) * half, c[1] + (b[1] - c[1]) * half, c[0] + (b[2] - c[0]) * half, c[1] + (b[3] - c[1]) * half]
-			const corners = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]
-			const vx = corners.map((p) => p[0] * view.r[0] + p[1] * view.r[1])
-			const vy = corners.map((p) => p[0] * view.u[0] + p[1] * view.u[1])
-			for (let i = Math.floor(Math.min(...vx) / mx); i <= Math.floor(Math.max(...vx) / mx); i++)
-				for (let j = Math.floor(Math.min(...vy) / my); j <= Math.floor(Math.max(...vy) / my); j++) {
-					const key = `${z}/${i}_${j}`
-					if (tiles.sets.some((t) => t.have.has(key))) (levels[n] ??= []).push(key)
-				}
-		}
-		await Promise.all((levels[0] ?? []).map((key) => tiles.layer?.load(key)))
+		await first.ready
 		// The closer levels are not waited for (they load from here on, while the intro fades): on a slow phone they were
 		// about 2.3 of its 14 MB before the map could be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
-		for (const key of new Set(levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
+		for (const key of new Set(first.levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
 	})()
 	const modelsReady = (async () => {
 		for (let k = 0; k < 90; k++) {
@@ -1632,28 +1638,43 @@ try {
 	airport = prepare(await res.json())
 	// The credit for what the X-Plane layout gave the map, when it did (src/xplane.mjs).
 	if (airport.xplane) $('credit-more').append(document.createElement('br'), 'Stands and service roads ', Object.assign(document.createElement('a'), { href: 'https://gateway.x-plane.com/', target: '_blank', rel: 'noopener', textContent: 'X-Plane Scenery Gateway' }), ' (GPL)')
-	airport.ground = await groundRequest
+	// The tile sets' manifests (asked for as the page loaded) say which tiles there are for the first view. Without
+	// them in 4 s the page starts on the painted map; the tiles show when they come.
+	await Promise.race([tiles.settled, new Promise((r) => setTimeout(r, 4000))])
+	resize()
+	sky()
+	home()
+	// The first view's tiles are asked for now, and the 3D layer is built while they and the ground pictures download
+	// (it used to wait for the ground pictures, and the tiles for it). Its houses and mapped trees, which are in the
+	// ground pictures, are made when those come (models.js baked), and the map painted again with them.
+	const first = !bake && tilesOn() ? { levels: firstTiles() } : undefined
+	if (first) first.ready = Promise.all((first.levels[0] ?? []).map((key) => tiles.layer.load(key)))
+	const groundReady = groundRequest.then((g) => {
+		airport.ground = { ...g, field: airport.ground?.field }
+		baseDrawn = vectorDrawn = undefined
+	})
 	$('intro-step').textContent = 'Building the terminals…'
+	// The painted map alone (baking, or no tiles): the infield's colours too, before anything is drawn, as before.
 	if (bake || !tilesOn()) {
+		await groundReady
 		airport.ground.field = await loadField().catch((err) => {
 			if (bake) throw err
 			console.warn('Using the base infield colours', err)
 		})
 	}
 	if (params.get('flat') !== '1') models = createModels($('models'), airport, { bake, clouds: params.get('clouds') !== '0', turnarounds: params.get('turnaround') === '1', outline: +(params.get('outline') ?? 1), probe: params.get('probe') === '1' ? { render: false } : undefined })
-	// Once it is known where the baked tiles reach, the 3D layer makes its trees and houses (apart, those they show).
-	// `?grade=0.5` fixes how much of the scene grade the live models take (docs/BLEND.md); none in the bake.
+	// Once it is known where the baked tiles reach, and the ground pictures have come, the 3D layer makes its trees and
+	// houses (apart, those the tiles show). `?grade=0.5` fixes how much of the scene grade the live models take
+	// (docs/BLEND.md); none in the bake.
 	if (bake || params.has('grade')) models?.grade(bake ? 0 : Number(params.get('grade')))
-	tiles.settled.then(() => models?.baked((x, y) => !!tiles.layer?.has(x, y)))
+	Promise.all([tiles.settled, groundReady]).then(() => models?.baked((x, y) => !!tiles.layer?.has(x, y)))
 	resize()
-	sky()
-	home()
 	if (bake) {
 		document.body.append(Object.assign(document.createElement('style'), { textContent: '.card, #msg, #live, #intro { display: none !important }' }))
 		window.tiny = { view, airport, models, tileRange, bakeTile, maskTile, joinTiles, block, unblock, drift, matchColour, featherSeam, TILE_M }
 		throw 'baking'
 	}
-	introUntilReady()
+	introUntilReady(first, groundReady)
 	setInterval(() => {
 		sky()
 		renderHud()
