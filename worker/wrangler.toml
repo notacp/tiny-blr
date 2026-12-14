@@ -42,9 +42,13 @@ required = ["ADSB_LOL_KEY", "FLYITALYADSB_KEY"]
 # FEEDS: which position sources are asked (src/config.mjs FLOOR_MS names them): adsb.fi does not answer Cloudflare.
 # Their keys are secrets: npx wrangler secret put ADSB_LOL_KEY, and FLYITALYADSB_KEY. A source with no key that needs
 # one (FlyItalyADSB) is left out, and the panel says so.
+# IDLE_GRACE_MS: after the last page asks, the sources go on being asked this long (ms) at the same pace, at most 100
+# adsb.lol asks a UTC day and never from its reserve (worker/field.mjs GRACE_MS; docs/LAUNCH.md §10), so that a viewer
+# back within it sees aircraft at once. "0" turns it off: the object rests a minute after the last ask, as before.
 [vars]
 UA_CONTACT = ""
 FEEDS = "adsbLol,flyItaly"
+IDLE_GRACE_MS = "300000"
 
 # Cloudflare's own record of each turn (CPU time, outcome), for the test deployment (docs/HOSTING.md §7.9).
 [observability]

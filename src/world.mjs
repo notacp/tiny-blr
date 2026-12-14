@@ -808,14 +808,24 @@ export class World {
 		// Nothing was taken in for a while (the server rests when no page is open): what was being drawn is stale, and
 		// every aircraft starts afresh from where it is now heard.
 		const rested = this.tookIn && now - this.tookIn > 60_000
+		// A hosted viewer can still be watching the previous poll. Keep
+		// its ground line until the entire display delay has elapsed.
+		const stillDrawn = this.hosted && now - this.tookIn <= this.delayMs + this.lateMs
 		if (rested) {
 			for (const tr of this.tracks.values()) {
-				// A hosted viewer can still be watching the previous poll. Keep
-				// its ground line until the entire display delay has elapsed.
-				if (this.hosted && tr.fixes.at(-1)?.ground && now - this.tookIn <= this.delayMs + this.lateMs) continue
+				if (stillDrawn && tr.fixes.at(-1)?.ground) continue
 				tr.line = undefined
 				// (A line laid afresh has no skips of the old one's.)
 				tr.skips = undefined
+			}
+			// The same for those remembered from before a restart, whenever each is next heard (VTIYJ, the object put away
+			// during a 15-minute rest and started afresh: drawn 21 km out where it was 12 minutes before, then across to
+			// where it was heard, in 95 s; VTIRO the same, heard only in the second poll after the rest).
+			// (An entry that is not a plain record, from broken storage, is left alone: ingest's own check passes it by.)
+			for (const m of this.memo?.values() ?? []) {
+				if (typeof m?.keep !== 'object' || m.keep === null) continue
+				if (stillDrawn && m.keep.line?.at?.(-1)?.[3] === 0) continue
+				m.keep.line = m.keep.skips = undefined
 			}
 		}
 		if (this.hosted) this.followGaps(now)
@@ -2624,7 +2634,15 @@ export class World {
 		this.seenTaxi = d.seenTaxi ?? this.seenTaxi
 		this.events = d.events ?? []
 		if (now - d.at < 30 * MIN) this.rwUse = d.rwUse ?? {}
-		if (this.hosted && d.delay) Object.assign(this, { delayMs: d.delay.ms, gaps: d.delay.gaps ?? [], tookIn: d.at })
+		// The delay is carried over only while a page may still be drawing from before (as ground lines are, ingest()):
+		// after a longer rest it is found afresh from the reports, as on a first start. (Carried over a 15-minute rest,
+		// six old gaps, one of 90 s, put it straight to 126 s, and the returning visitor waited half as long again.)
+		// (Found afresh before tookIn is set: taken whole, as on a first start, not stepped from DELAY_MS.)
+		if (this.hosted && d.delay) {
+			if (Number.isFinite(d.delay.ms) && now - d.at <= d.delay.ms + this.lateMs) Object.assign(this, { delayMs: d.delay.ms, gaps: Array.isArray(d.delay.gaps) ? d.delay.gaps.filter(Number.isFinite) : [] })
+			else this.followGaps(now)
+			this.tookIn = d.at
+		}
 	}
 
 	// What the page is sent

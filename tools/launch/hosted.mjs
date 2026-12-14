@@ -7,6 +7,9 @@
 //      cold: the model is woken by the first /api/live, as after a rest: nothing heard before that moment.
 //      quiet: woken, and the feeds answer with no aircraft.
 //      down: woken, and every position source fails (the panel's "not coming in").
+//      return: the real object (worker/field.mjs, tools/launch/lifecycle.mjs) watched by one page for 2 minutes, left
+//      IDLE s (default 300), then asked by the visitor at AT; put away after EVICT s idle (default 140); IDLE_GRACE_MS
+//      as wrangler.toml's (default 0: off). POLLS=file: the recording (default the fixture); AT then an ISO time.
 // FAIL=n: the first n /api/live answers are 503, as when the object is not answering. LIMIT=n: the first n are 429
 // (Retry-After 5). LATENCY=ms: every /api/ answer is held this long first.
 // AT=s: where in the recording the first visitor arrives (default 3700).
@@ -25,6 +28,15 @@ let fail = +(process.env.FAIL ?? 0)
 let limit = +(process.env.LIMIT ?? 0)
 const { World, VOBL_STAND_RULES, VOBL_DOCKING } = await import(path.join(root, 'src/world.mjs'))
 const { slim } = await import(path.join(root, 'src/live.mjs'))
+/** MODE=return: the object itself, already through its first viewer and rest, answering /api/live, /api/board, /api/health. */
+const object = mode === 'return' ? await (async () => {
+	const { lifecycle, readPolls } = await import(path.join(here, 'tools/launch/lifecycle.mjs'))
+	const recording = readPolls(process.env.POLLS ?? path.join(here, 'tools/fixtures/positions.ndjson'))
+	const back = /^\d+$/.test(process.env.AT ?? '') ? recording[0].now + +process.env.AT * 1000 : Date.parse(process.env.AT ?? '2026-11-30T03:43:10Z')
+	const away = +(process.env.IDLE ?? 300) * 1000
+	const first = { at: back - away - 120_000, for: 120_000 }
+	return lifecycle({ polls: recording, visits: [first], start: first.at, end: back, evictMs: +(process.env.EVICT ?? 140) * 1000, env: { IDLE_GRACE_MS: process.env.IDLE_GRACE_MS ?? '0' }, handoff: true })
+})() : undefined
 const fixtures = path.join(here, 'tools/fixtures')
 const airport = JSON.parse(readFileSync(path.join(fixtures, 'airport.json'), 'utf8'))
 airport.dockingGuidance = VOBL_DOCKING
@@ -57,6 +69,11 @@ http
 		}
 		if (url.pathname.startsWith('/api/') && latency) await new Promise((r) => setTimeout(r, latency))
 		if (url.pathname === '/api/airport') return counts.airport++, send(200, airport, { 'Cache-Control': 'public, max-age=3600' })
+		if (object && url.pathname.startsWith('/api/')) {
+			counts[url.pathname.slice(5)] = (counts[url.pathname.slice(5)] ?? 0) + 1
+			const r = await object.serve(new Request(`https://tiny-blr.test${url.pathname}`, { headers: { 'cf-connecting-ip': '198.51.100.1' } }))
+			return send(r.status, await r.text())
+		}
 		if (url.pathname === '/api/live') {
 			counts.live++
 			if (limit-- > 0) return counts.limited++, send(429, { error: 'Too many requests.' }, { 'Retry-After': '5' })
@@ -84,4 +101,4 @@ http
 			send(404, 'no')
 		}
 	})
-	.listen(port, () => console.log(`hosted page (${mode}) of ${root} at http://localhost:${port}`))
+	.listen(port, () => console.error(`hosted page (${mode}) of ${root} at http://localhost:${port}`))
