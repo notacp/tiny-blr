@@ -222,6 +222,8 @@ async function measure(context, phone, label) {
 		requestsBeforeMap: before.length,
 		kbAll: Math.round(got.reduce((s, r) => s + r.bytes, 0) / 1024),
 		phases,
+		// Every /api/live answer: when it finished (ms from navigation), as the page's poller saw it, and its size (kB).
+		live: got.filter((r) => new URL(r.url).pathname === '/api/live').map((r) => [Math.round(r.at), Math.round(r.bytes / 1024)]),
 		heapMB: heap && Math.round(heap / 1e6),
 		errors,
 	}
