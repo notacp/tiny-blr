@@ -183,34 +183,64 @@ export const beaconOf = (name) => new THREE.Vector3(...VEHICLES[name].beacon)
 
 /** One geometry from several, each painted one colour (as a vertex colour), keeping uv where there is one. */
 function merge(parts) {
-	const pos = []
-	const nor = []
-	const col = []
-	const uvs = []
-	const idx = []
-	const c = new THREE.Color()
-	for (const [g, colour] of parts) {
-		c.setStyle(colour)
-		const base = pos.length / 3
-		const p = g.getAttribute('position')
-		const n = g.getAttribute('normal')
-		const u = g.getAttribute('uv')
-		for (let i = 0; i < p.count; i++) {
-			pos.push(p.getX(i), p.getY(i), p.getZ(i))
-			nor.push(n.getX(i), n.getY(i), n.getZ(i))
-			col.push(c.r, c.g, c.b)
-			uvs.push(u ? u.getX(i) : 0, u ? u.getY(i) : 0)
-		}
-		const index = g.getIndex()
-		if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i))
-		else for (let i = 0; i < p.count; i++) idx.push(base + i)
+	return mergeAll(parts)
+}
+
+/**
+ * `attr`'s values for vertex i on, `size` a vertex, into `out` from `at`: copied whole where they lie plainly in its
+ * array, else one by one as getX..getZ give them (the same values either way).
+ */
+function copy(attr, size, out, at) {
+	if (!attr.isInterleavedBufferAttribute && !attr.normalized && attr.itemSize === size) return out.set(attr.array.subarray(0, attr.count * size), at)
+	const get = [attr.getX, attr.getY, attr.getZ].slice(0, size)
+	for (let i = 0; i < attr.count; i++) for (let k = 0; k < size; k++) out[at + i * size + k] = get[k].call(attr, i)
+}
+
+/**
+ * merge, and mergeColoured: one geometry from [geometry, colour] parts, in order; a part with a colour is painted it and
+ * keeps its uv, one without keeps its own colours and gets uv 0. Written into arrays of the full size at once: the
+ * buildings alone are hundreds of thousands of vertices, built when the page starts (tools/launch/speed.mjs).
+ */
+function mergeAll(parts) {
+	let vertices = 0
+	let indices = 0
+	for (const [g] of parts) {
+		const n = g.getAttribute('position').count
+		vertices += n
+		indices += g.getIndex()?.count ?? n
 	}
+	const pos = new Float32Array(vertices * 3)
+	const nor = new Float32Array(vertices * 3)
+	const col = new Float32Array(vertices * 3)
+	const uvs = new Float32Array(vertices * 2)
+	const idx = new Array(indices)
+	const c = new THREE.Color()
+	let base = 0
+	let k = 0
+	let wide = false
+	for (const [g, colour] of parts) {
+		const p = g.getAttribute('position')
+		copy(p, 3, pos, base * 3)
+		copy(g.getAttribute('normal'), 3, nor, base * 3)
+		if (colour) {
+			c.setStyle(colour)
+			for (let i = 0; i < p.count; i++) col.set([c.r, c.g, c.b], (base + i) * 3)
+			const u = g.getAttribute('uv')
+			if (u) copy(u, 2, uvs, base * 2)
+		} else copy(g.getAttribute('color'), 3, col, base * 3)
+		const index = g.getIndex()
+		if (index) for (let i = 0; i < index.count; i++) idx[k++] = base + index.getX(i)
+		else for (let i = 0; i < p.count; i++) idx[k++] = base + i
+		base += p.count
+	}
+	// (setIndex makes 32-bit indices when any is 65535 or more, else 16-bit, as it always has.)
+	for (let i = idx.length - 1; i >= 0 && !wide; i--) wide = idx[i] >= 65535
 	const g = new THREE.BufferGeometry()
 	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
 	g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
 	g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
 	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
-	g.setIndex(idx)
+	g.setIndex(new (wide ? THREE.Uint32BufferAttribute : THREE.Uint16BufferAttribute)(idx, 1))
 	g.computeBoundingSphere()
 	return g
 }
@@ -1679,41 +1709,9 @@ function statue(parts) {
 	parts.push([drum(...at(0, 0, 0).slice(0, 2), 27.6, 29.6, 1.5, 1.7), bronze])
 }
 
-/** Like merge, but a part given no colour keeps the colours it carries. */
+/** Like merge, but a part given no colour keeps the colours it carries (laid in after the others). */
 function mergeColoured(parts) {
-	const plain = parts.filter(([, c]) => c)
-	const own = parts.filter(([, c]) => !c)
-	const m = merge(plain.length ? plain : [[new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3)).setAttribute('normal', new THREE.Float32BufferAttribute([], 3)), '#000000']])
-	if (!own.length) return m
-	// Lay the self-coloured parts in after the others.
-	const pos = [...m.getAttribute('position').array]
-	const nor = [...m.getAttribute('normal').array]
-	const col = [...m.getAttribute('color').array]
-	const uvs = [...m.getAttribute('uv').array]
-	const idx = [...m.getIndex().array]
-	for (const [g] of own) {
-		const base = pos.length / 3
-		const p = g.getAttribute('position')
-		const n = g.getAttribute('normal')
-		const c = g.getAttribute('color')
-		for (let i = 0; i < p.count; i++) {
-			pos.push(p.getX(i), p.getY(i), p.getZ(i))
-			nor.push(n.getX(i), n.getY(i), n.getZ(i))
-			col.push(c.getX(i), c.getY(i), c.getZ(i))
-			uvs.push(0, 0)
-		}
-		const index = g.getIndex()
-		if (index) for (let i = 0; i < index.count; i++) idx.push(base + index.getX(i))
-		else for (let i = 0; i < p.count; i++) idx.push(base + i)
-	}
-	const g = new THREE.BufferGeometry()
-	g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-	g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
-	g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
-	g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
-	g.setIndex(idx)
-	g.computeBoundingSphere()
-	return g
+	return mergeAll([...parts.filter(([, c]) => c), ...parts.filter(([, c]) => !c)])
 }
 
 /** Floodlight masts round the aprons: a tall pole every so often along each apron's edge, with its lamp head. */
