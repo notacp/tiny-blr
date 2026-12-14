@@ -94,4 +94,25 @@ function hosted(file, id) {
 	const near = Math.min(...s.filter((q) => q.t >= ground.t / 1000 - 1).map((q) => Math.hypot(q.p[0] - ground.x, q.p[1] - ground.y)))
 	assert.ok(near < 15, `VT-YAV comes no nearer than ${near.toFixed(0)} m to where it was heard on the taxiway`)
 }
+// 3. VT-ILY rolling to the holding point (positions fixture, 30 Nov 04:28): heard 10.7 m ahead of where it was drawn,
+// 0.1 s after the time its line was re-laid from, it was joined to that place in 0.8 s and stopped dead (13 m/s from
+// 3.2 m/s). A join on the ground covers its way no faster than a steady change of speed between the two.
+{
+	const polls = read('../tools/fixtures/positions.ndjson').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	Object.assign(world, { hosted: true, expectedGapMs: 30_000, lateMs: 45_000 })
+	const from = Date.parse('2026-11-30T04:27:55Z')
+	let worst = 0
+	for (const { now, reports } of polls.filter((p) => p.now >= from && p.now <= from + 120_000)) {
+		world.ingest(reports, now)
+		const line = [...world.tracks.values()].find((t) => t.reg === 'VTILY')?.line ?? []
+		for (let i = 1; i < line.length; i++) {
+			const [a, b] = [line[i - 1], line[i]]
+			if (a[3] > 0.5 || b[3] > 0.5 || b[0] - a[0] < 50) continue
+			const avg = Math.hypot(b[1] - a[1], b[2] - a[2]) / ((b[0] - a[0]) / 1000)
+			if (avg < 25) worst = Math.max(worst, avg - Math.max(Math.hypot(a[4], a[5]), Math.hypot(b[4], b[5])))
+		}
+	}
+	assert.ok(worst < 1, `VT-ILY's line runs ${worst.toFixed(1)} m/s faster than at either end of a stretch on the ground`)
+}
 console.log('ok')

@@ -812,6 +812,17 @@ export class World {
 		// its ground line until the entire display delay has elapsed.
 		const stillDrawn = this.hosted && now - this.tookIn <= this.delayMs + this.lateMs
 		if (rested) {
+			// Gaps between reports that span the rest are the server's pause, not the feed's pace (addFix): whenever each
+			// aircraft is next heard, in this poll or a later one. (In memory through a 5-minute rest, VTIBW, 80192c and
+			// VTYBG each added a gap of about 300 s, and 80192c, heard only in the second poll after, 398 s: the delay rose
+			// from 53 to 86 s, where the same return to an object put away starts at 45 s.)
+			this.restFrom = this.tookIn
+			// No page is drawing from before the rest: the delay is found afresh, whole, as on a first start or a restore
+			// after the same rest (restore()), not stepped from the old gaps (61 to 135 s at once after 15 minutes).
+			if (this.hosted && !stillDrawn) {
+				this.gaps = []
+				this.tookIn = undefined
+			}
 			for (const tr of this.tracks.values()) {
 				if (stillDrawn && tr.fixes.at(-1)?.ground) continue
 				tr.line = undefined
@@ -911,7 +922,7 @@ export class World {
 			const most = (CLIMB_MAX_MS * (f.t - last.t)) / 1000
 			if (Math.abs(f.z - last.z) > most) f.z = last.z + Math.sign(f.z - last.z) * most
 		}
-		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN) {
+		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN && !(last.t <= this.restFrom)) {
 			this.gaps.push(f.t - last.t)
 			if (this.gaps.length > 200) this.gaps.shift()
 		}
@@ -1232,14 +1243,19 @@ export class World {
 			this.replanDue.delete(tr)
 			this.replan(tr, now)
 			this.lastPiece = 'replan'
-			return this.waiting()
-		}
-		for (const tr of this.deferred) {
-			this.deferred.delete(tr)
-			if (!live(tr)) continue
-			this.update(tr, now)
-			this.lastPiece = 'update'
 			break
+		}
+		// (A replan done, the last piece is often that one: then all is up to date, and it is pruned below. Returning from
+		// it as before, the Worker almost never pruned: VTCIE, quiet in the air, was drawn hanging 9.8 km up for 4 minutes
+		// after its coast, never faded, on the positions fixture through the real object.)
+		if (this.lastPiece !== 'replan') {
+			for (const tr of this.deferred) {
+				this.deferred.delete(tr)
+				if (!live(tr)) continue
+				this.update(tr, now)
+				this.lastPiece = 'update'
+				break
+			}
 		}
 		const left = this.waiting()
 		if (!left) {
@@ -2251,6 +2267,10 @@ export class World {
 			// (Still coming up from behind, the truth is waited for along its road, below, not met at once.)
 			if (ahead !== undefined && ahead - F < 2500 && !behind(T(Math.max(begins, F)))) {
 				J = Math.max(ahead, F + 800)
+				// No sooner than a steady change of speed, from its own to the truth's there, covers the way: the truth can
+				// still be up to 20 m ahead. (VTILY, 30 Nov 04:28, rolling at 3.2 m/s to the holding point: re-planned with F
+				// 0.1 s before it was heard 10.7 m ahead, it covered them in 0.8 s and stopped dead.)
+				for (let k = 0; k < 3; k++) J = Math.max(J, F + (2000 * dist(T(J).p, hp)) / Math.max(here.v + T(J).v, 1))
 				if (overshoots(T(J).p, J - F) && T(J).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
 			}
 			else if (ahead !== undefined) {

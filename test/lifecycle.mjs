@@ -4,7 +4,10 @@
 // grace after the last page keeps the aircraft for a viewer back within it, stops on its own, is off at 0, keeps to its
 // count, and does not grow with viewers. Run with `npm test`.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { lifecycle, readPolls, storage } from '../tools/launch/lifecycle.mjs'
+import { at } from '../public/shared/line.js'
+import { fadeAt } from '../public/shared/skips.js'
 
 const polls = readPolls(new URL('../tools/fixtures/positions.ndjson', import.meta.url).pathname)
 const T = (hms) => Date.parse(`2026-11-30T${hms}Z`)
@@ -161,6 +164,59 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 		assert.ok(b.visits[0].firstLive !== undefined && b.visits[0].staleHeld === 0, `${label}: live aircraft, none old`)
 		assert.ok(v.seen.some(([, d]) => d.aircraft.some((ac) => ac.hex === '801753')), `${label}: VTIRO drawn`)
 		for (const [, d] of v.seen.slice(1)) assert.ok(d.delay >= 45, `${label}: delay ${d.delay} s`)
+	}
+}
+
+
+// The Worker prunes (World.updateNext): its last piece is nearly always a replan, which returned before pruning, so an
+// aircraft quiet in the air was never faded or let go. On the 04:37 stretch, watched on for 4 minutes after the
+// recording ends (the feed then answers with nothing: coverage interrupted), VTCIE was drawn hanging 9.8 km up, VTNHL
+// 3 km up, 4 to 7 minutes after they were last heard. Nothing is drawn in the air more than a minute after it was heard.
+{
+	const a = T('04:37:10')
+	const v = answers({ at: a, for: 9 * MIN })
+	const r = await lifecycle({ polls, visits: [v], start: a, end: a + v.for, env: off })
+	const bad = []
+	for (const [c, d] of v.seen) {
+		const t = d.now / 1000 - (d.delay + 45)
+		for (const ac of d.aircraft) {
+			if (!ac.path?.length || t < ac.path[0][0] || fadeAt(ac.skips, t) === 0) continue
+			if (at(ac.path, t, 1).p[2] > 1 && t * 1000 - ac.heard > MIN) bad.push(`${ac.id} ${Math.round(t - ac.heard / 1000)} s at ${new Date(c).toISOString()}`)
+		}
+	}
+	assert.deepEqual(bad, [], 'drawn in the air long after it was last heard')
+	assert.equal(r.visits[0].falseLive, 0)
+}
+
+// A rest is not a gap in the feed (World.addFix, ingest): kept in memory through 5 minutes away, the reports heard after
+// it are not counted as gaps of 5 minutes (VTIBW, 80192c, VTYBG about 300 s each, and 80192c, heard only in the second
+// poll after the rest, 398 s), and the delay is found afresh as on a first start, not stepped from the old gaps.
+{
+	const { World } = await import('../src/world.mjs')
+	const airport = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url), 'utf8'))
+	// Polls about every 45 s, as the Worker's pace asks adsb.lol.
+	const paced = []
+	for (const p of polls) if (!paced.length || p.now - paced.at(-1).now >= 45_000) paced.push(p)
+	const hosted = () => Object.assign(new World(structuredClone(airport)), { hosted: true, lateMs: 45_000 })
+	const leave = T('03:36:50')
+	for (const away of [3, 5, 7]) {
+		const back = leave + away * MIN
+		const until = back + 2 * MIN
+		const w = hosted()
+		let delayBack
+		// (After the return, every poll recorded: the stretch ends at 03:44:06.)
+		for (const p of polls) {
+			if (p.now > leave && p.now < back) continue
+			if (p.now <= leave && !paced.includes(p)) continue
+			if (p.now > until) break
+			w.ingest(p.reports, p.now)
+			delayBack ??= p.now >= back ? w.delayMs : undefined
+		}
+		const fresh = hosted()
+		const first = paced.find((p) => p.now >= back)
+		fresh.ingest(first.reports, first.now)
+		assert.ok(Math.max(...w.gaps) < away * MIN - 30_000, `${away} min away: a gap of ${Math.round(Math.max(...w.gaps) / 1000)} s counted`)
+		assert.equal(delayBack, fresh.delayMs, `${away} min away: delay on return ${delayBack / 1000} s, a first start ${fresh.delayMs / 1000} s`)
 	}
 }
 
