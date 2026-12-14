@@ -1133,6 +1133,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	/** Every turnaround vehicle drawn last frame, and this frame so far: { own: its aircraft's id, rect, coming: on its way in, standing: at work }. */
 	let crewLast = []
 	let crewNow = []
+	/** The depots a turnaround vehicle has set out from this frame: one at a time, as crewLast cannot yet show it. */
+	let leftDepots = new Set()
 	let bridgeFeet = []
 	/** Whether a turnaround vehicle was last drawn driving away or held back (the picture is then moving). */
 	let crewMoving = false
@@ -1766,7 +1768,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						leave.stand = at(round) - leave.run
 						drives.set(key, (drive = { ...pace([...pts, ...stand], { cruise: SERVICE_MS }), run, preX: pre[0], leave, depot: way?.[0].join() }))
 					}
-					// Not yet out while where it would come out is taken: it comes out once that has moved on.
+					// Not yet out while where it would come out is taken, or about to be: it comes out once that has moved on.
 					if (due < 1 && !leaving.has(it.id)) {
 						const g = facing(drive, 0, SERVICE_AHEAD_M)
 						const start = crewRect(kind.crewBox[c], stood, ...along(drive, 0), Math.atan2(-g[1], g[0]))
@@ -1774,10 +1776,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 						// both directions. A returning vehicle clears it before the
 						// next one sets out. Never recall a truck already on the road.
 						const returning = (!hold || hold.queued) && drive.depot && crewLast.some((o) => o.returning === drive.depot)
-						if (returning || crewLast.some((o) => !(o.own === it.id && o.c === c) && overlap([start], [o.rect], -CREW_GAP_M))) {
+						// (Nor in the same frame as another from the same depot: VT-IZD's belt loader and bus came out together at
+						// one waiting place, each then waiting on the other on top of it for 11 s.)
+						if (returning || (drive.depot && leftDepots.has(drive.depot) && !(hold && !hold.queued)) || crewLast.some((o) => !(o.own === it.id && o.c === c) && overlap([start], o.next ? [o.rect, o.next] : [o.rect], -CREW_GAP_M))) {
 							holds.set(id, { ...hold, queued: true, lag: (hold?.lag ?? 0) + dtB, rate: 0 })
 							return
 						}
+						if (drive.depot) leftDepots.add(drive.depot)
 					}
 					// The bus, its stay over, drives off (and is gone at the far end of its way).
 					const stay = SERVICE_STAY_S[name] === undefined || due < drive.total ? -1 : due - drive.total - SERVICE_STAY_S[name]
@@ -1896,7 +1901,18 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 					if (v.off > 0 || v.back !== undefined || v.due >= v.drive.total) continue
 					// A delay changes progress along the route, never queue priority. If the
 					// lead truck stops, a later truck must still wait behind it.
-					const ahead = [...rects.filter((o) => o.c !== v.c && (o.standing || SERVICE_DUE_S[o.c] < SERVICE_DUE_S[v.c])).map((o) => o.rect), ...others]
+					// And behind one of its turnaround due after it that is ahead of it going its way: it may not drive into it
+					// from behind (VT-YBM's ground power unit and bus came round the nose and along the lane beside it into its
+					// baggage train, standing there to let them by; positions fixture, 30 Nov 04:29:50). Only one going its way,
+					// which, looking only ahead, never waits for it: the two cannot wait on each other.
+					const mine = rects.find((o) => o.c === v.c)?.rect
+					const sameWay = (o) => {
+						if (!mine || o.rect.f[0] * mine.f[0] + o.rect.f[1] * mine.f[1] <= 0.5) return false
+						// (Ahead of it along both their ways, so never each ahead of the other.)
+						const d = [o.rect.o[0] - mine.o[0], o.rect.o[1] - mine.o[1]]
+						return d[0] * mine.f[0] + d[1] * mine.f[1] > 1 && d[0] * o.rect.f[0] + d[1] * o.rect.f[1] > 1
+					}
+					const ahead = [...rects.filter((o) => o.c !== v.c && (o.standing || SERVICE_DUE_S[o.c] < SERVICE_DUE_S[v.c] || sameWay(o))).map((o) => o.rect), ...others]
 					holds.set(v.id, { ...v.hold, queued: false, ...waitFor(v.drive, reached(v.drive, Math.max(0, v.due)), stood, kind.crewBox[v.c], it.id, v.hold, dtB, ahead, v.id) })
 				}
 				// Gone from its stand with nothing of its turnaround left there: it is forgotten.
@@ -1928,6 +1944,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			crewMoving = movingNow
 			crewLast = crewNow
 			crewNow = []
+			leftDepots = new Set()
 			drawnBefore = new Set(items.map((it) => it.id))
 			if (stoodAt.size > 600) stoodAt.clear()
 			for (const k of kinds.values()) if (k.ready) {
