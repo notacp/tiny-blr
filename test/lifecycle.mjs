@@ -4,6 +4,7 @@
 // grace after the last page keeps the aircraft for a viewer back within it, stops on its own, is off at 0, keeps to its
 // count, and does not grow with viewers. Run with `npm test`.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { lifecycle, readPolls, storage } from '../tools/launch/lifecycle.mjs'
 import { at } from '../public/shared/line.js'
 import { fadeAt } from '../public/shared/skips.js'
@@ -185,6 +186,38 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	}
 	assert.deepEqual(bad, [], 'drawn in the air long after it was last heard')
 	assert.equal(r.visits[0].falseLive, 0)
+}
+
+// A rest is not a gap in the feed (World.addFix, ingest): kept in memory through 5 minutes away, the reports heard after
+// it are not counted as gaps of 5 minutes (VTIBW, 80192c, VTYBG about 300 s each, and 80192c, heard only in the second
+// poll after the rest, 398 s), and the delay is found afresh as on a first start, not stepped from the old gaps.
+{
+	const { World } = await import('../src/world.mjs')
+	const airport = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url), 'utf8'))
+	// Polls about every 45 s, as the Worker's pace asks adsb.lol.
+	const paced = []
+	for (const p of polls) if (!paced.length || p.now - paced.at(-1).now >= 45_000) paced.push(p)
+	const hosted = () => Object.assign(new World(structuredClone(airport)), { hosted: true, lateMs: 45_000 })
+	const leave = T('03:36:50')
+	for (const away of [3, 5, 7]) {
+		const back = leave + away * MIN
+		const until = back + 2 * MIN
+		const w = hosted()
+		let delayBack
+		// (After the return, every poll recorded: the stretch ends at 03:44:06.)
+		for (const p of polls) {
+			if (p.now > leave && p.now < back) continue
+			if (p.now <= leave && !paced.includes(p)) continue
+			if (p.now > until) break
+			w.ingest(p.reports, p.now)
+			delayBack ??= p.now >= back ? w.delayMs : undefined
+		}
+		const fresh = hosted()
+		const first = paced.find((p) => p.now >= back)
+		fresh.ingest(first.reports, first.now)
+		assert.ok(Math.max(...w.gaps) < away * MIN - 30_000, `${away} min away: a gap of ${Math.round(Math.max(...w.gaps) / 1000)} s counted`)
+		assert.equal(delayBack, fresh.delayMs, `${away} min away: delay on return ${delayBack / 1000} s, a first start ${fresh.delayMs / 1000} s`)
+	}
 }
 
 console.log('lifecycle: ok')

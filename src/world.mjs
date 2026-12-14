@@ -812,6 +812,17 @@ export class World {
 		// its ground line until the entire display delay has elapsed.
 		const stillDrawn = this.hosted && now - this.tookIn <= this.delayMs + this.lateMs
 		if (rested) {
+			// Gaps between reports that span the rest are the server's pause, not the feed's pace (addFix): whenever each
+			// aircraft is next heard, in this poll or a later one. (In memory through a 5-minute rest, VTIBW, 80192c and
+			// VTYBG each added a gap of about 300 s, and 80192c, heard only in the second poll after, 398 s: the delay rose
+			// from 53 to 86 s, where the same return to an object put away starts at 45 s.)
+			this.restFrom = this.tookIn
+			// No page is drawing from before the rest: the delay is found afresh, whole, as on a first start or a restore
+			// after the same rest (restore()), not stepped from the old gaps (61 to 135 s at once after 15 minutes).
+			if (this.hosted && !stillDrawn) {
+				this.gaps = []
+				this.tookIn = undefined
+			}
 			for (const tr of this.tracks.values()) {
 				if (stillDrawn && tr.fixes.at(-1)?.ground) continue
 				tr.line = undefined
@@ -911,7 +922,7 @@ export class World {
 			const most = (CLIMB_MAX_MS * (f.t - last.t)) / 1000
 			if (Math.abs(f.z - last.z) > most) f.z = last.z + Math.sign(f.z - last.z) * most
 		}
-		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN) {
+		if (last && f.ground && last.ground && f.t - last.t < 10 * MIN && !(last.t <= this.restFrom)) {
 			this.gaps.push(f.t - last.t)
 			if (this.gaps.length > 200) this.gaps.shift()
 		}
