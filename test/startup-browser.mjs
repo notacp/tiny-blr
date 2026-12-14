@@ -49,10 +49,11 @@ async function open(device, { ground, noGl, reduced, query = '' } = {}) {
 	})
 	await page.route('**/ground/**', async (route) => {
 		if (ground === 'missing') return route.fulfill({ status: 404 })
+		if (ground === 'stalled' && route.request().url().endsWith('/trees.json')) return
 		if (ground === 'slow') await new Promise((r) => setTimeout(r, HOLD_MS))
 		return route.continue()
 	})
-	await page.goto(`http://localhost:${port}/${query}`)
+	await page.goto(`http://localhost:${port}/${query}`, { waitUntil: 'domcontentloaded' })
 	return { page, context, errors }
 }
 const marks = (page) => page.evaluate(() => window.__marks)
@@ -79,6 +80,15 @@ try {
 		await page.waitForTimeout(500)
 		assert.deepEqual(errors, [])
 		done.push(`${phone ? 'phone' : 'desktop'}, ground held ${HOLD_MS} ms: models at ${Math.round(m.models)} ms, ground at ${Math.round(m.ground)} ms, intro gone at ${Math.round(m.gone)} ms`)
+		await context.close()
+	}
+	// A stalled scenery request must not keep aircraft hidden under the intro.
+	{
+		const { page, context, errors } = await open(PHONE, { ground: 'stalled' })
+		await until(page, () => window.__marks.gone !== undefined && window.tiny.items.length > 0, 30_000)
+		assert.equal((await marks(page)).ground, undefined)
+		assert.deepEqual(errors, [])
+		done.push('phone, trees download stalled: intro cleared and aircraft appeared')
 		await context.close()
 	}
 	// No ground pictures at all: the map starts, and the 3D layer still places its trees and lamps.

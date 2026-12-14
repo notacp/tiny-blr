@@ -5,7 +5,7 @@
 //   and once they come the same trees as a page that had them from the start;
 // - the layouts are those of the committed fixture's digest when this was written (a change to the layouts themselves
 //   updates LAYOUT_DIGEST; a change only to their speed must not).
-// Run with node test/startup.mjs (not yet in npm test: package.json is another session's).
+// Run with node test/startup.mjs or npm test.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'

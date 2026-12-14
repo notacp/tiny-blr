@@ -299,18 +299,18 @@ function firstTiles() {
  * view, beyond the tiles' edge and as houses and trees there), the first view's tiles at its scale are fetched and
  * decoded (`first`: their keys by level, and `ready`; asked for before the 3D layer was built, so that they download
  * while it builds; a couple of zoom levels closer follow, after it), and the 3D layer builds the aircraft in view; then
- * lets it fade. INTRO_MAX_MS counts from when the ground pictures are in, as it did when they came before all else.
+ * lets it fade. Once the tiled view can draw, a stalled ground download must not keep the intro up indefinitely.
  */
 async function introUntilReady(first, ground) {
 	const intro = $('intro')
 	if (!intro) return
 	const t0 = performance.now()
 	const step = (text) => ($('intro-step').textContent = text)
-	await ground
 	const deadline = new Promise((r) => setTimeout(r, INTRO_MAX_MS))
 	const tilesReady = (async () => {
 		if (!first) return
 		step('Painting the ground…')
+		await ground
 		await first.ready
 		// The closer levels are not waited for (they load from here on, while the intro fades): on a slow phone they were
 		// about 2.3 of its 14 MB before the map could be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
