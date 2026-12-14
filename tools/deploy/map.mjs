@@ -3,6 +3,7 @@
 // (data/stand-fixes.json), and the stands with docking guidance. Written to worker/build/airport.json (not committed).
 // usage: node tools/deploy/map.mjs
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { owner, verifier } from '../insights/key.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -17,6 +18,7 @@ airport.dockingGuidance = VOBL_DOCKING
 const seed = path.join(root, 'data/learned-routes.json')
 if (existsSync(seed)) airport.taxiHistory = JSON.parse(readFileSync(seed, 'utf8'))
 mkdirSync(path.join(root, 'worker/build'), { recursive: true })
+writeFileSync(path.join(root, 'worker/build/owner.json'), JSON.stringify({ verifier: verifier(owner()) }))
 const out = JSON.stringify(airport)
 writeFileSync(path.join(root, 'worker/build/airport.json'), out)
 console.log(`worker/build/airport.json: ${(out.length / 1024).toFixed(0)} KB; X-Plane: ${x.named} stands named, ${x.moved} moved; ${moved} calibrated`)

@@ -60,6 +60,12 @@ const TILE_M = [TILE_PX / BAKE_PPM, TILE_PX / (BAKE_PPM * TILT)]
 /** The bake's sun: a fixed morning, so that every tile is lit alike (30 Nov 2026, 10:30 IST). */
 const BAKE_AT = Date.UTC(2026, 10, 30, 5, 0)
 
+let countVisit
+// A missing or blocked analytics module must never prevent the airport from loading.
+if (location.hostname === 'tiny-blr.notacp.workers.dev') {
+	import('./shared/measure.js').then(({ measure }) => { countVisit = measure() }).catch(() => {})
+}
+
 const $ = (id) => document.getElementById(id)
 // A faint grain over ground and models alike, so that they share one surface (docs/BLEND.md §3.4): one small picture
 // repeated, fixed to the map. It is a layer of the page's own, moved only when the view moves: it asks for no frames.
@@ -1156,6 +1162,7 @@ $('visit-show').onclick = () => {
 	select(plane.id)
 	visitPoint(plane.x, plane.y, 2, plane.z)
 	follow = true
+	countVisit?.('follow')
 	renderCard()
 	$('close').focus({ preventScroll: true })
 }
@@ -1174,6 +1181,8 @@ function renderHud() {
 	const ageS = okAt ? Math.round((Date.now() - okAt) / 1000) : undefined
 	const linkText = linkLine({ failures: livePoll.failures, status: livePoll.last?.status, error: livePoll.last?.error, retryS: Math.ceil((livePoll.dueAt - Date.now()) / 1000), ageS })
 	const linkKey = linkText && `link:${livePoll.last?.status === 429 ? 'limited' : data ? 'lost' : 'none'}`
+	const ready = !$('intro') || $('intro').classList.contains('gone')
+	if (ready) countVisit?.('ready')
 	if (!data) {
 		setText('live-line', linkText ? undefined : 'Asking for the latest positions…')
 		$('live-line').classList.add('wait')
@@ -1187,7 +1196,13 @@ function renderHud() {
 	if (livePoll.failures && ageS > behind + STALE_S && movers.size) movers.clear()
 	// Just woken, the server has heard nothing from as far back as the page draws: no line has begun yet, so the map is
 	// empty until the drawn time reaches the first (ms).
-	const flights = activeFlights(items, inArea).length
+	const active = activeFlights(items, inArea)
+	const flights = active.length
+	if (ready && countVisit) {
+		const onScreen = active.filter(({ hit }) => hit && hit.x >= 0 && hit.y >= 0 && hit.x < W && hit.y < H)
+		if (onScreen.length) countVisit('flight')
+		if (onScreen.some(it => it.speed > 1)) countVisit('moving')
+	}
 	const r = data.runways
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
 	const parked = items.filter((it) => it.parked || it.phase === 'parked').length
@@ -1436,6 +1451,7 @@ function showThing(kind) {
 	renderCard()
 }
 function select(id) {
+	if (id && id !== selected) countVisit?.('action')
 	thing = undefined
 	if (id !== selected) {
 		follow = false
@@ -1451,6 +1467,7 @@ function select(id) {
 $('close').onclick = () => select(undefined)
 $('follow').onclick = () => {
 	follow = !follow
+	if (follow) countVisit?.('follow')
 	renderCard()
 }
 $('more-d').ontoggle = keepHeight
@@ -1665,6 +1682,7 @@ try {
 	window.tiny = { view, airport, get data() { return data }, get items() { return items }, get faded() { return faded }, get laws() { return laws.broken }, get models() { return models }, get tiles() { return tiles.layer }, select, showThing, pickThing, zoomAt, touch }
 } catch (e) {
 	if (e !== 'baking') {
+		countVisit?.('failure')
 		dead = true
 		$('intro')?.remove()
 		livePoll.stop()

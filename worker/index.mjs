@@ -1,6 +1,7 @@
-// Tiny BLR on Cloudflare (docs/HOSTING.md §4.1): the page and tiles as static files, the four /api/ routes from the
-// one Durable Object that holds the airport (field.mjs), each asker held to a limit first (api.mjs). Nothing here
-// writes; errors carry no paths.
+// Tiny BLR on Cloudflare (docs/HOSTING.md §4.1): the page and tiles as static files, the flight API routes from the
+// one Durable Object that holds the airport (field.mjs), each asker held to a limit first (api.mjs). Anonymous visit counts use a separate object.
+import { insights } from './insights.mjs'
+import owner from './build/owner.json'
 import airport from './build/airport.json'
 import { createApi } from './api.mjs'
 export { Field } from './field.mjs'
@@ -19,7 +20,9 @@ const api = createApi({ airport: JSON.stringify(publicAirport) })
 
 export default {
 	async fetch(req, env) {
-		if (new URL(req.url).pathname.startsWith('/api/')) return api.fetch(req, env)
+		const path = new URL(req.url).pathname
+		if (path === '/api/visit' || path === '/api/insights') return insights(req, env, owner.verifier)
+		if (path.startsWith('/api/')) return api.fetch(req, env)
 		// (Only a path with no static file comes here: wrangler.toml run_worker_first is /api/* alone.)
 		if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('', { status: 405 })
 		return env.ASSETS.fetch(req)

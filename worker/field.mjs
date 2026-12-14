@@ -4,6 +4,7 @@
 // date and re-plans them (World.updateNext) until a budget of route searches is spent, and, all done, looks up routes
 // and who aircraft are and fetches the weather when due. Only when the budget runs out first does another alarm
 // follow, PIECE_MS later, to go on.
+import { Counts, STORE } from './insights.mjs'
 import { DurableObject } from 'cloudflare:workers'
 import { World } from '../src/world.mjs'
 import * as feeds from '../src/feeds.mjs'
@@ -61,6 +62,10 @@ const known = (v) => (v && !v.none ? v : null)
 export class Field extends DurableObject {
 	constructor(ctx, env) {
 		super(ctx, env)
+		if (ctx.id?.equals(env.FIELD.idFromName(STORE))) {
+			this.counts = new Counts(ctx.storage)
+			return
+		}
 		this.world = new World(structuredClone(airport), {}, rules)
 		this.world.deferred = new Set()
 		// The hosted page (docs/POSITIONS.md §3.2): drawn further behind, only between heard places. The gap to expect
@@ -143,6 +148,7 @@ export class Field extends DurableObject {
 	}
 
 	async fetch(req) {
+		if (this.counts) return this.counts.fetch(req)
 		await this.ready
 		const url = new URL(req.url)
 		const now = Date.now()
@@ -186,6 +192,7 @@ export class Field extends DurableObject {
 	}
 
 	async alarm(info) {
+		if (this.counts) return this.counts.alarm()
 		await this.ready
 		const now = Date.now()
 		const w = this.world

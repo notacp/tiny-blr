@@ -34,6 +34,10 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 	#hud { top: 12px; left: 12px; width: 300px; padding: 12px 14px; max-height: calc(100vh - 44px); overflow: auto; }
 	h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; flex: 1; }
 	h1 { white-space: nowrap; }
+	#brand { flex: 1; }
+	#watchers { display: flex; align-items: center; gap: 4px; color: var(--soft); font-size: 11px; font-weight: 500; white-space: nowrap; line-height: 1.3; margin-top: 2px; }
+	#watchers svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; }
+	@media (max-width: 355px) { #watchers { font-size: 10px; gap: 2px; } }
 	#hud-bar { display: flex; align-items: center; gap: 8px; }
 	#hud-bar .chev { display: none; }
 	.lead { margin: 6px 0 8px; }
@@ -179,7 +183,11 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 <div id="stage"><canvas id="base"></canvas><canvas id="tiles"></canvas><canvas id="over"></canvas><canvas id="models"></canvas><div id="grain"></div><canvas id="live"></canvas></div>
 
 <div id="hud" class="card">
-	<header id="hud-bar"><h1>Tiny BLR</h1><button id="flight-status" aria-controls="visit" aria-expanded="false" title="Flight status">Connecting</button><span id="clock"></span><span class="chev" aria-hidden="true">▾</span></header>
+	<header id="hud-bar"><div id="brand"><h1>Tiny BLR</h1>
+		<span id="watchers" hidden title="Estimated from visible tabs in the past minute, including this one">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 7M18 14q4 1 4 6"/></svg>
+			<span id="watcher-count"></span>
+		</span></div><button id="flight-status" aria-controls="visit" aria-expanded="false" title="Flight status">Connecting</button><span id="clock"></span><span class="chev" aria-hidden="true">▾</span></header>
 	<div id="hud-body">
 		<p id="welcome" class="lead">A small live model of Bengaluru airport. The aircraft are real. Click one to see where it’s going.</p>
 		<p id="live-line" class="line"></p>
@@ -197,7 +205,11 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 				<div id="rows"></div>
 			</div>
 		</details>
-		<details id="d-data" class="fold"><summary>About the data</summary><div id="about"></div></details>
+		<details id="d-data" class="fold"><summary>About the data</summary><div id="about"></div>
+			<div id="privacy" hidden>
+				<label><input type="checkbox" id="count-visits"> Share anonymous visit counts</label>
+				<p>The watching count estimates visible tabs in the last minute. Each visible tab checks in once per minute. We count views, country, referral category, screen size group, load times, actions, errors and time until you leave. We keep totals for up to seven days. Your browser remembers today’s date to estimate daily browsers and saves your choice. No tracking ID. Changes take full effect on reload.</p>
+			</div></details>
 		<details id="d-credits" class="fold"><summary>Credits</summary>
 			<div id="credit-full">
 				<p>Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL</a>
