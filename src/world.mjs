@@ -2267,6 +2267,10 @@ export class World {
 			// (Still coming up from behind, the truth is waited for along its road, below, not met at once.)
 			if (ahead !== undefined && ahead - F < 2500 && !behind(T(Math.max(begins, F)))) {
 				J = Math.max(ahead, F + 800)
+				// No sooner than a steady change of speed, from its own to the truth's there, covers the way: the truth can
+				// still be up to 20 m ahead. (VTILY, 30 Nov 04:28, rolling at 3.2 m/s to the holding point: re-planned with F
+				// 0.1 s before it was heard 10.7 m ahead, it covered them in 0.8 s and stopped dead.)
+				for (let k = 0; k < 3; k++) J = Math.max(J, F + (2000 * dist(T(J).p, hp)) / Math.max(here.v + T(J).v, 1))
 				if (overshoots(T(J).p, J - F) && T(J).v < here.v) return this.wait(tr, kept, here, F, said, 1.2)
 			}
 			else if (ahead !== undefined) {
