@@ -5,6 +5,7 @@
 import { ROAD_WIDTH } from './shared/layout.js'
 import { T2 } from './shared/landmarks.js'
 import { TREE_KINDS } from './aircraft3d.js'
+import { insideOf } from './polygon.js'
 /** Terminal 2's garden: more palms and rain trees. */
 const GARDEN_KINDS = [
 	{ kind: 'palm', share: 0.45 },
@@ -45,17 +46,7 @@ function seeded(seed) {
 		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 	}
 }
-const inside = (poly, x, y) => {
-	let hit = false
-	for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-		const [xi, yi] = poly[i]
-		const [xj, yj] = poly[j]
-		if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit
-	}
-	return hit
-}
 const boxOf = (pts) => pts.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity])
-
 /** Airside ground is marked on a grid of this cell size (m): a runway's strip each side (m), a taxiway's clear way (m). */
 const CELL_M = 20
 const RUNWAY_STRIP_M = 140
@@ -69,7 +60,7 @@ const APPROACH_CLEAR_M = 900
  */
 function blockedBy(airport) {
 	const cells = new Set()
-	const cell = (x, y) => `${Math.floor(x / CELL_M)},${Math.floor(y / CELL_M)}`
+	const cell = (x, y) => Math.floor(x / CELL_M) * 100_000 + Math.floor(y / CELL_M)
 	const along = (line, reach) => {
 		for (let i = 1; i < line.length; i++) {
 			const [a, c] = [line[i - 1], line[i]]
@@ -89,19 +80,65 @@ function blockedBy(airport) {
 	for (const t of airport.taxiways) along(t.line, (t.width ?? 23) / 2 + TAXIWAY_CLEAR_M)
 	for (const ap of airport.aprons) {
 		const box = boxOf(ap.poly)
-		for (let x = box[0]; x <= box[2]; x += CELL_M / 2) for (let y = box[1]; y <= box[3]; y += CELL_M / 2) if (inside(ap.poly, x, y)) cells.add(cell(x, y))
+		const on = insideOf(ap.poly)
+		for (let x = box[0]; x <= box[2]; x += CELL_M / 2) for (let y = box[1]; y <= box[3]; y += CELL_M / 2) if (on(x, y)) cells.add(cell(x, y))
 	}
-	const polys = [...airport.buildings.map((b) => b.poly), ...airport.parking.map((p) => p.poly), ...airport.cover.filter((c) => c.kind === 'water').map((c) => c.poly)].map((poly) => ({ poly, box: boxOf(poly) }))
-	return (x, y, pad = 0) => cells.has(cell(x, y)) || polys.some(({ poly, box }) => x > box[0] - pad && x < box[2] + pad && y > box[1] - pad && y < box[3] + pad && inside(poly, x, y))
+	const polys = [...airport.buildings.map((b) => b.poly), ...airport.parking.map((p) => p.poly), ...airport.cover.filter((c) => c.kind === 'water').map((c) => c.poly)].map((poly) => ({ box: boxOf(poly), on: insideOf(poly) }))
+	// Each polygon listed in the squares of POLY_CELL_M its box, grown by PAD_MAX_M, touches: only those of the square a
+	// point is in can hold it. A wider pad than that tries them all.
+	const near = new Map()
+	const square = (x, y) => Math.floor(x / POLY_CELL_M) * 100_000 + Math.floor(y / POLY_CELL_M)
+	for (const p of polys)
+		for (let i = Math.floor((p.box[0] - PAD_MAX_M) / POLY_CELL_M); i <= Math.floor((p.box[2] + PAD_MAX_M) / POLY_CELL_M); i++)
+			for (let j = Math.floor((p.box[1] - PAD_MAX_M) / POLY_CELL_M); j <= Math.floor((p.box[3] + PAD_MAX_M) / POLY_CELL_M); j++) (near.get(i * 100_000 + j) ?? near.set(i * 100_000 + j, []).get(i * 100_000 + j)).push(p)
+	const none = []
+	return (x, y, pad = 0) => cells.has(cell(x, y)) || (pad <= PAD_MAX_M ? near.get(square(x, y)) ?? none : polys).some(({ on, box }) => x > box[0] - pad && x < box[2] + pad && y > box[1] - pad && y < box[3] + pad && on(x, y))
 }
+/** blockedBy's polygons are found by squares of this size (m), for pads up to this (m). */
+const POLY_CELL_M = 64
+const PAD_MAX_M = 3
 
+/** Per map: what is placed from the map alone, and the trees once the mapped ones are known (by their list). */
 const cache = new WeakMap()
+const done = new WeakMap()
 /**
  * The trees and lamp posts round `airport`: { trees: [{ x, y, h: height m, r: crown radius m, tone: 0..1 }],
- * lamps: [{ x, y, hdg: the way the arm points, degrees }] }. Worked out once per map.
+ * lamps: [{ x, y, hdg: the way the arm points, degrees }] }. Worked out once per map, and the trees again when the
+ * ground pictures' mapped trees (`airport.ground.trees`) come or change: the page starts before they have loaded
+ * (app.js). The lamps come from the map alone, so they are the same before and after.
  */
 export function propsFor(airport) {
-	if (cache.has(airport)) return cache.get(airport)
+	const mapped = airport.ground?.trees
+	const was = done.get(airport)
+	if (was && was.mapped === mapped) return was.out
+	const { trees: placed, lamps, blocked, near, kindOf } = cache.get(airport) ?? cache.set(airport, place(airport)).get(airport)
+	// Where the canopy height map has found the trees themselves (tools/ground/trees.py): outside the fence they
+	// replace the scatter above; inside it the placed trees stay wherever the canopy map shows none within
+	// MAPPED_NEAR_M (its picture is some years old: what was planted since is not in it). The shortest mapped trees
+	// are left out beyond TREES_MAX in all.
+	let trees = placed
+	if (mapped?.length) {
+		const fence = (airport.airfield ?? []).map(insideOf)
+		const within = (x, y) => fence.some((on) => on(x, y))
+		const cells = new Set(mapped.map((t) => Math.floor(t[0] / MAPPED_NEAR_M) * 100_000 + Math.floor(t[1] / MAPPED_NEAR_M)))
+		const seen = (x, y) => [-1, 0, 1].some((a) => [-1, 0, 1].some((b) => cells.has((Math.floor(x / MAPPED_NEAR_M) + a) * 100_000 + Math.floor(y / MAPPED_NEAR_M) + b)))
+		trees = placed.filter((t) => within(t.x, t.y) && !seen(t.x, t.y))
+		const rnd = seeded(4711)
+		for (const [x, y, h, r] of mapped) {
+			if (trees.length >= TREES_MAX) break
+			if (!near(x, y) || blocked(x, y, 1)) continue
+			const kind = kindOf(rnd, false)
+			// (The canopy map also sees masts and roofs' edges as tall canopy: nothing here is drawn above TREE_MAX_M.)
+			trees.push({ x, y, h: Math.min(h, TREE_MAX_M), r: Math.min(r, TREE_MAX_M * 0.45), tone: rnd(), kind })
+		}
+	}
+	const out = { trees, lamps }
+	done.set(airport, { mapped, out })
+	return out
+}
+
+/** The trees and lamps placed from the map alone (no mapped trees), with the tests propsFor goes on to use. */
+function place(airport) {
 	const blocked = blockedBy(airport)
 	const b = airport.box
 	const near = (x, y) => x > b[0] - REACH_M && x < b[2] + REACH_M && y > b[1] - REACH_M && y < b[3] + REACH_M
@@ -189,35 +226,12 @@ export function propsFor(airport) {
 		const rnd = seeded(n * 104729 + 3)
 		const per = c.kind === 'wood' ? TREE_WOOD_M2 : TREE_GREEN_M2
 		const count = Math.min(4000, Math.round(((box[2] - box[0]) * (box[3] - box[1])) / per))
+		const on = insideOf(c.poly)
 		for (let k = 0; k < count; k++) {
 			const x = box[0] + rnd() * (box[2] - box[0])
 			const y = box[1] + rnd() * (box[3] - box[1])
-			if (inside(c.poly, x, y) && !blocked(x, y, 3) && near(x, y)) tree(rnd, x, y)
+			if (on(x, y) && !blocked(x, y, 3) && near(x, y)) tree(rnd, x, y)
 		}
 	})
-	// Where the canopy height map has found the trees themselves (tools/ground/trees.py): outside the fence they
-	// replace the scatter above; inside it the placed trees stay wherever the canopy map shows none within
-	// MAPPED_NEAR_M (its picture is some years old: what was planted since is not in it). The shortest mapped trees
-	// are left out beyond TREES_MAX in all.
-	const mapped = airport.ground?.trees
-	if (mapped?.length) {
-		const fence = airport.airfield ?? []
-		const within = (x, y) => fence.some((poly) => inside(poly, x, y))
-		const cells = new Set(mapped.map((t) => `${Math.floor(t[0] / MAPPED_NEAR_M)},${Math.floor(t[1] / MAPPED_NEAR_M)}`))
-		const seen = (x, y) => [-1, 0, 1].some((a) => [-1, 0, 1].some((b) => cells.has(`${Math.floor(x / MAPPED_NEAR_M) + a},${Math.floor(y / MAPPED_NEAR_M) + b}`)))
-		const placed = trees.filter((t) => within(t.x, t.y) && !seen(t.x, t.y))
-		const rnd = seeded(4711)
-		trees.length = 0
-		trees.push(...placed)
-		for (const [x, y, h, r] of mapped) {
-			if (trees.length >= TREES_MAX) break
-			if (!near(x, y) || blocked(x, y, 1)) continue
-			const kind = kindOf(rnd, false)
-			// (The canopy map also sees masts and roofs' edges as tall canopy: nothing here is drawn above TREE_MAX_M.)
-			trees.push({ x, y, h: Math.min(h, TREE_MAX_M), r: Math.min(r, TREE_MAX_M * 0.45), tone: rnd(), kind })
-		}
-	}
-	const out = { trees, lamps }
-	cache.set(airport, out)
-	return out
+	return { trees, lamps, blocked, near, kindOf }
 }
