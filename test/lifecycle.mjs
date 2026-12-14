@@ -28,6 +28,10 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	const v = answers({ at: again, for: 110_000 })
 	const r = await lifecycle({ polls, visits: [short, v], start: short.at, end: v.at + v.for, evictMs: 70_000, env: off })
 	assert.equal(r.counts.evictions, 1, 'put away during the rest')
+	const wake = v.seen[0][1]
+	assert.equal(wake.watching, short.at, 'short break preserves the history panel')
+	assert.equal(wake.gatheringSince, again, 'new display window starts at wake')
+	assert.deepEqual(r.visits[1].said[0], [0, 'gathering'], 'waiting for positions is not a quiet airport')
 	for (const [c, d] of v.seen) for (const ac of d.aircraft) assert.ok(!ac.path || ac.path[0][0] * 1000 >= again - 70_000, `${ac.id} drawn from ${Math.round((again - ac.path[0][0] * 1000) / 1000)} s before the return, at ${new Date(c).toISOString()}`)
 	const fresh = await lifecycle({ polls, visits: [{ at: again, for: 110_000 }], start: again, end: again + 110_000, env: off })
 	assert.ok(r.visits[1].delayEnd <= fresh.visits[0].delayEnd + 5, `delay after the rest ${r.visits[1].delayEnd} s, first start ${fresh.visits[0].delayEnd} s`)
@@ -97,6 +101,21 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	assert.equal(spent.on, spent.off, 'none once 100 grace asks are used today')
 	assert.equal(reserve.on, reserve.off, 'none from the reserve')
 	assert.ok(yesterday.on > yesterday.off, "yesterday's count is today's 0")
+}
+
+// Eight minutes away exceeds the grace but keeps the history panel. A restart during the wait
+// must neither forget the wake nor prolong it. A genuinely quiet airport eventually says so.
+{
+	const at = first.at + first.for + 8 * MIN
+	const v = answers({ at, for: 4 * MIN })
+	const r = await lifecycle({ polls, visits: [first, v], start: first.at, end: at + v.for, env: on, empty: true, restarts: [at + 10_000] })
+	assert.equal(r.counts.restarts, 1)
+	assert.ok(v.seen.length > 2)
+	for (const [, d] of v.seen) {
+		assert.equal(d.watching, first.at)
+		assert.equal(d.gatheringSince, at)
+	}
+	assert.deepEqual(r.visits[1].said.map(([, state]) => state), ['gathering', 'none'])
 }
 
 // A hidden tab back within the grace: drawn at once when shown again. Two pages waking it at the same moment start

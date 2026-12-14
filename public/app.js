@@ -1192,7 +1192,7 @@ function renderHud() {
 	const fresh = (u) => (u && data.now - u.at < 45 * 60_000 ? u.id : undefined)
 	const parked = items.filter((it) => it.parked || it.phase === 'parked').length
 	const waitS = behind > 15 && !flights ? nextFlight(movers.values(), drawn / 1000, inArea, fadeAt) : undefined
-	const gathering = !flights && !waitS && data.watching > drawn
+	const gathering = !flights && !waitS && (data.gatheringSince ?? data.watching) > drawn
 	const none = !flights && !parked && !waitS && !gathering
 	const line = gathering ? 'Gathering flight positions…' : liveLine({ arr: fresh(r.arr), dep: fresh(r.dep), dir: r.dir, moving: flights, parked, waitS, none })
 	$('live-line').classList.toggle('wait', !!(waitS || gathering))

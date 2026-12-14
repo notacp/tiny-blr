@@ -110,6 +110,7 @@ export class Field extends DurableObject {
 		// started afresh carries on the same watch.
 		this.watching = watch?.since ?? 0
 		this.lastAsked = watch?.asked ?? 0
+		this.gatheringSince = watch?.gatheringSince ?? this.watching
 		if (state) w.restore(state, Date.now())
 		this.stale = !!state
 	}
@@ -150,11 +151,14 @@ export class Field extends DurableObject {
 			// A page asking wakes the alarms if they rest, and asks the sources at once (as their paces allow).
 			const woken = !this.watched(now)
 			if (woken) {
+				// A short break can keep the same watch in the history panel. The display still needs
+				// new positions until its clock catches up to this wake, even if the watch is older.
+				this.gatheringSince = now
 				if (!this.watching || now - this.lastAsked > WATCH_GAP_MS) this.watching = now
 				this.nextPoll = 0
 			}
 			this.lastAsked = now
-			if (woken) await this.ctx.storage.put('watch', { since: this.watching, asked: now })
+			if (woken) await this.ctx.storage.put('watch', { since: this.watching, gatheringSince: this.gatheringSince, asked: now })
 			if (woken || (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(now)
 			// (`hosted`: the page fetches less often; `kept`: the longest the Worker hands this out, which the page draws
 			// further behind by; public/app.js.)
@@ -167,7 +171,7 @@ export class Field extends DurableObject {
 					const drawn = (now - this.world.delayMs - this.world.lateMs) / 1000
 					snap.aircraft = snap.aircraft.filter((a) => a.path?.at(-1)?.[0] >= drawn)
 				}
-				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, hosted: true, kept: KEPT_MS, ...snap }) }
+				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, gatheringSince: this.gatheringSince, hosted: true, kept: KEPT_MS, ...snap }) }
 			}
 			// How long the Worker may hand this answer out (worker/index.mjs): until the next poll is taken in, at most 30 s,
 			// at least LIVE_MS.
@@ -244,7 +248,7 @@ export class Field extends DurableObject {
 		if (resting) this.stale = true
 		if (resting || now - this.savedAt > SAVE_MS) {
 			this.savedAt = now
-			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, asked: this.lastAsked } })
+			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, gatheringSince: this.gatheringSince, asked: this.lastAsked } })
 		}
 		if (resting) return
 		const next = w.waiting() ? now + PIECE_MS : this.nextPoll

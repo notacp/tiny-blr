@@ -233,7 +233,7 @@ function look(pg, clock) {
 	// The page's own word on the live line (public/app.js renderHud), from the same answer.
 	const drawn = (d.now + clock - pg.gotAt) - pg.shown * 1000
 	const first = starts.length ? Math.min(...starts) * 1000 : undefined
-	const word = first > drawn && !items ? 'catching' : !starts.length && !items && d.watching > drawn ? 'gathering' : !items ? 'none' : 'live'
+	const word = first > drawn && !items ? 'catching' : !starts.length && !items && (d.gatheringSince ?? d.watching) > drawn ? 'gathering' : !items ? 'none' : 'live'
 	if (o.said.at(-1)?.[1] !== word) o.said.push([s, word])
 	if (word === 'none') o.saidNone++
 	if (held) o.staleHeld++

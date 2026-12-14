@@ -926,8 +926,8 @@ The duration estimate above assumes it is billed while idle in memory, the worse
   poll after a rest throw, and the alarm retried, asking adsb.lol each time. Guarded, with a case.
 - **`vehicle-overlaps`** (a browser check in `npm test`), on `87c85e0`: fails, as it does on `da3e45c`, with the same
   figures (`positions`, aircraft × airside service vehicle 303 s, 2 pairs, mostly an apron bus). It was skipped before
-  in this worktree for want of a browser, so `npm test` does not pass on `main` either. Not this branch's; the page's
-  vehicles (docs/LAWS.md law 7).
+  in this worktree for want of a browser, so those results only cover that checkout. The combined suite passed with the local
+  X-Plane airport layout installed. See docs/LAWS.md law 7.
 - **Replays** (`tools/replay.mjs`): default, `--hosted --page-every 15000 --kept 30000`, `--alarm-gap 100`, and
   hosted with the ground thinned to 30 s. All byte for byte as at `da3e45c`.
 - **Laws harness** (`node test/laws.mjs`, run on `5c51e81` and again on `87c85e0`): fails, with the same 29 broken rows on
@@ -935,14 +935,20 @@ The duration estimate above assumes it is billed while idle in memory, the worse
   (most in `npm start` mode, which the hosted changes do not reach; 6 in hosted). This branch adds none and removes
   none; the rows are the movement session's (docs/LAWS.md §8).
 
+**Return after a short rest (integration check, 14 Dec).** The history panel retains the original watch for
+up to ten minutes. The Worker separately records `gatheringSince` on wake. Until the displayed time reaches
+that timestamp, a page without a visible flight or a known countdown says “Gathering flight positions”.
+Earlier responses fall back to `watching`. With five minutes of grace and recorded traffic starting at
+05:10:59.672 UTC on 30 Nov, returns after 7, 8 and 9 minutes all showed gathering before the countdown.
+The lifecycle test also checks a restart during that wait and the eventual quiet state on an empty feed.
+
 ### 10.8 Switch and rollback
 
 - **Off:** set `IDLE_GRACE_MS = "0"` in `worker/wrangler.toml` and deploy through `tools/deploy/deploy.mjs` (the
   owner's yes, §8.1). The object then rests a minute after the last ask, as before. The fixes in §10.3 stay: they
   change only what is restored and the waking answer.
 - **Whole branch:** `npx wrangler rollback <previous version>` (§8.4); the stored data is kept.
-- **Stored data:** nothing to migrate or undo. The only stored addition is `lol.grace`, a number that older code
-  ignores.
+- **Stored data:** nothing to migrate or undo. Older code ignores the additional `lol.grace` and `watch.gatheringSince` fields.
 
 ### 10.9 Left, and whose
 
@@ -953,10 +959,6 @@ The duration estimate above assumes it is billed while idle in memory, the worse
     here).
   - In warm viewing, aircraft last heard 5 to 11 minutes before, two of them in the air, are still drawn where they
     were last heard.
-- **Frontend (Phase 1):** after a rest under 10 minutes the watch is kept, so `watching` is earlier than the time drawn
-  and the page says "No aircraft on the map just now." during the wait instead of "Gathering positions". No new field
-  is needed; `field.mjs` could start the watch afresh on any rest longer than the display window, if the Phase 1 work
-  prefers that.
 - **The first answer after a cold start carries `delay` 12** (`World` `DELAY_MS`, before the first poll). The page
   draws 57 s behind, below the hosted least, and then slows to about 90 s (unchanged, as before). It makes a first start
   look faster than a return, which now starts at 45 s. The movement session should decide whether a hosted World
