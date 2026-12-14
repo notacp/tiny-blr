@@ -206,4 +206,15 @@ const f = field(airport)
 	assert.ok(!tr.skips?.length, `faded out from ${(tr.skips?.[0]?.[0] - F) / 1000} s`)
 	assert.ok(tr.phases.some(([, p]) => p === 'lined up') && tr.phases.some(([, p]) => p === 'take-off'), JSON.stringify(tr.phases))
 }
+// 8. VT-IFZ (npm start, standard recording, 30 Nov 04:39:08): rolling west at 9 m/s, drawn 4 m south of the middle of
+// its taxiway, heard turning north up a link. Every join was led square onto the taxiway's nearest node beside it,
+// none could be driven, and it was faded out for 2 s with its departing vehicles. A node at its side is passed by.
+{
+	const polls = readFileSync(new URL('../tools/fixtures/positions.ndjson', import.meta.url), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+	const world = new World(structuredClone(airport), {}, VOBL_STAND_RULES)
+	for (const p of polls) if (p.now <= Date.parse('2026-11-30T04:39:21Z')) world.ingest(p.reports, p.now)
+	const tr = [...world.tracks.values()].find((t) => t.reg === 'VTIFZ')
+	assert.ok(tr?.line?.length, 'VT-IFZ is drawn')
+	assert.ok(!tr.skips?.length, `VT-IFZ faded out: ${JSON.stringify(tr.skips)}`)
+}
 console.log('laws cases: ok')

@@ -1835,7 +1835,13 @@ export class World {
 		const mid = this.g.points(r.path)
 		// Neither end should double back to pick up a node it has already passed.
 		// (Nor one a few metres from the next, whose corner could not be rounded.)
-		while (mid.length > 1 && (dist(mid[0], mid[1]) < 3 || dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0)) mid.shift()
+		// Nor step sideways onto a node a few metres to its side, drawn as it is a little off the middle of the taxiway:
+		// VTIFZ, rolling west at 9 m/s 4 m south of a node on the taxiway it was on (positions fixture, 30 Nov 04:39:08),
+		// was led square onto it, no join could be driven, and it faded out for 2 s with its departing vehicles.
+		// Only for the local planner. Skipping that node with the hosted planner's delayed joins made VT-BXG
+		// and VT-YBD overlap for a second in the hosted positions replay at 04:40:45.
+		const aside = (p) => !this.hosted && dir && dist(p, here) < 12 && dist(p, here) > 0.5 && dot([p[0] - here[0], p[1] - here[1]], dir) < 0.7 * dist(p, here)
+		while (mid.length > 1 && (dist(mid[0], mid[1]) < 3 || dot([mid[1][0] - mid[0][0], mid[1][1] - mid[0][1]], [mid[0][0] - here[0], mid[0][1] - here[1]]) < 0 || aside(mid[0]))) mid.shift()
 		this.noHairpin(here, mid)
 		while (mid.length > 1 && dot([target[0] - mid.at(-1)[0], target[1] - mid.at(-1)[1]], [mid.at(-1)[0] - mid.at(-2)[0], mid.at(-1)[1] - mid.at(-2)[1]]) < 0) mid.pop()
 		const pts = this.turnFirst(lead(fillet(thin([here, ...mid, target]), 30)), dir)
