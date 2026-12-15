@@ -296,3 +296,94 @@ wingtip device leaning out past the wing's tip (the wing now stops short by its 
 E295, E75L, the business jets; up to 1.5 m of span too much before), a swept T-tail reaching behind the tail
 (moved forward: the CRJs and business jets, up to 1.3 m of length), and a nose propeller's spinner ahead of the nose
 (C208, PC12, HT40; 0.4 m).
+
+## 7. Paint, doors, windows and the cockpit's glazing (15 Dec 2026)
+
+The owner asked for the aircraft to be painted as the real ones are, and said the cockpits looked wrong (two dark
+wedges with stripes across the nose). What changed, all in `public/aircraft3d.js` (`liveryTexture`), `types.js`
+(the airlines) and `airframes.js` (each type's `detail`):
+
+- **Everything on the fuselage is now placed as a side view has it**, in metres back from the nose and up from the
+  ground, and carried onto the fuselage's own surface through the sections it is lofted through. Before, the paint
+  was laid out in the texture's own terms (a share of the way round), which is why windows, doors and glazing sat
+  wrong wherever the fuselage tapers.
+- **Doors and cabin windows from the makers' drawings** (`tools/models/details.py`, which reads the same side views
+  as `audit.py` and lays them over the aircraft the same way): the vector pages draw every door, exit and window.
+  Traced into `detail` for A20N, A320, A21N, A321, A332, A333, B737, B738, B739, B752, B763, B772, B77L, B77W, B744
+  (the 747's two decks are two rows). Where the wing stands in front of the windows in the drawing, the row is
+  carried through at its own pitch. The 737NG sheets draw no cabin windows and the picture pages (737 MAX, 787, A350)
+  cannot be read this way: those get a row at 0.53 m between their doors; B38M takes the B738's doors, lifted to its
+  own cabin. A door wholly below the windows is a hold door and is painted on the right side only.
+- **The cockpit's panes, by family** (`GLASS`): A320, 737, 757/767, 777, 787, 747, A330/A340, A350 (with its black
+  surround). Corners are the drawing's own where the drawing has them (`details.py TYPE nose` prints the lines;
+  `details.py TYPE picture out.png` shows a picture page under a metre grid). Boeing's general-dimension sheets leave
+  out the windscreen and sometimes the third window: those panes are set between the drawn ones and the nose's slope,
+  checked against photographs. A pane's height becomes an angle round its own drawing's fuselage, so it lies the same
+  way round a sister type. Any other type (ATR, E-jets, business jets) takes the A320's, sized by its fuselage: not
+  measured.
+- **The four airlines that are 82 % of the traffic**, from photographs of the real aircraft (looked at for where
+  each colour begins and ends; nothing traced): IndiGo's dark belly rising to the fin under a pale blue band, and its
+  three-colour fin; Air India's red tail cone behind gold and purple bands, red flash over the wing and banded fin;
+  Air India Express's turquoise rear fuselage, orange tail cone and patterned fin; Akasa's orange sweep across the
+  rear fuselage behind a purple band. Titles are at the real place and size, in a plain face.
+  **No logo or wordmark is drawn**: the dotted aircraft and the arched frame that stood on two fins are gone from
+  those two airlines.
+- Every other airline: the fuselage no longer takes a wedge of the fin's colour over the tail (most real ones are
+  white there); `sweep: [crown, keel]` in `types.js` puts one back where an airline has it.
+
+- **One band of glass, as Tiny SFO's reads** (the owner pointed at it; its look was studied on the live page, nothing
+  of it copied). Its cockpit is one compact dark visor over the nose with hairline posts. Ours had each pane
+  outlined in the body's colour, which with the gaps between panes broke the glazing into dashes at map scale. Now
+  the panes are joined into one dark band and only a 3 cm post is drawn between each pane and the next and down the
+  middle of the windscreen. The panes stay where the drawings put them.
+- The dark line along the top of every fuselage is gone: the texture's smoothing was taking in the empty canvas past
+  the band's edge; the crown's first rows are now repeated there.
+
+- **Second round, against photographs and published colours** (`types.js`):
+  - Colours. Air India's red, gold and aubergine and IndiGo's pale blue are sampled from sunlit photographs; Air India
+    Express's orange (#FF6423) and Akasa's (#FF6300) are the published brand values (brandcolorcode.com: a third
+    party's listing, not the airlines' own). Akasa's published purple (#5C0FD9) is far bluer than its paint in every
+    photograph, so the paint's (#4b2e91) is used. Hazy or backlit photographs give dull colours: only sunlit ones
+    were sampled.
+  - Air India's cowls have gold intake lips (`lip`). Air India Express's name is painted as the aircraft has it, a
+    small "AIR INDIA" over a large "express". A title now begins behind the first cabin door.
+  - **The ATR** (7 % of all movements, IndiGo's and Fly91's): its own glazing (`GLASS.ATR`, from photographs: ATR
+    publishes no drawing), and IndiGo's scheme as its ATRs carry it (white nose, the blue beginning under the title).
+  - **Fly91's ICAO code is GOA**, not FLG as the table had it: its aircraft were painted plain grey and their cards
+    had no airline. `src/world.mjs` tested for `FLG` too when it guesses a flight's terminal; with the owner's yes
+    it now tests for `GOA` (`tools/replay.mjs` is unchanged by it: the same figures before and after).
+  - Other airlines seen at Bengaluru, each checked against one photograph for where its colours sit: Star Air, Blue
+    Dart, Singapore, Emirates, Qantas, Oman Air, UPS (added), Thai, Etihad, Ethiopian, Air France, British Airways,
+    Lufthansa, KLM, FedEx. New in an airline's entry: `fin`, `finBands`, `cheat`, `sweeps`, `bellyAt`, `line`.
+    Approximations, not copies: bands and blocks of the right colours in the right places.
+  - **Third round.** The rest of the table against a photograph each: SpiceJet, Alliance Air, Qatar, Cathay Pacific,
+    Malaysia, Gulf Air, Kuwait, SriLankan, Air Arabia, Scoot, Batik Air, VietJet, Thai AirAsia, Japan Airlines,
+    Turkish. From memory only (no usable photograph found on Wikimedia Commons): flydubai, Virgin Atlantic, Saudia.
+    Several of the photographs found were special schemes (Gulf Air, Turkish, VietJet): the standard scheme is
+    painted, as remembered.
+  - India's flag where the four main airlines paint it (`flag`). Air India's sharklets are gold on the face a
+    photograph shows (the outboard one; the inboard is painted the same, unseen). Akasa's lower winglet blade is
+    purple (`wingletLow`). Air India Express's turquoise is a band behind the rear door, not the whole rear fuselage.
+  - **Seen at the airport** (the real map and its tiles, the fixture recording at 4500 s, old paint and new side by
+    side at 4, 5, 8, 16 and 22 px/m and once by night: `docs/reference/liveries-airport-before-after.jpg`). Draw
+    calls and triangles are the same before and after in every view (the opening view 79 calls and 987,464 triangles
+    both ways: close to the 1 M budget, and not from this work).
+    - What reads from above: the cockpit's band, the fins and tail cones, the cowls, and a side-on aircraft's whole
+      side (the 747 on stand 119).
+    - **Titles on aircraft parked nose-in read worse than before.** The view is from the south and the Terminal 1
+      stands point north and south, so only the roof and a sliver of each side is seen; a title where the real
+      aircraft has it (across the windows) is squeezed to about a quarter of its height there, where the old one near
+      the roof read plainly. The owner was shown both and chose the real place (15 Dec 2026). To raise them again:
+      each airline's `titleZ` in `types.js`.
+  - Winglets of two colours (`wingletIn`: a skin 1.5 cm proud of the blade's inboard face). Of the four main
+    airlines only Air India's differ: gold outboard, red inboard (one photograph of each face). IndiGo's, Akasa's
+    upper blades and Air India Express's are one colour on both faces.
+  - Left out for good, having seen the airport: registrations and lettering on cowls. A registration is 0.3 m tall,
+    2 to 7 pixels at the closest zooms, and would need a texture for each aircraft where a kind now shares one.
+  - Sheet, every airline in the table: `docs/reference/liveries-airlines.jpg`.
+
+Checks: `npm test` ok (IndiGo keeps its blue `#1b2a8a`, which `test/cards.mjs` pins). A model still builds in 10 to 15 ms (texture included) and is one draw call; the
+texture is the size it was (2048 × 1024). Before and after: `docs/reference/liveries-before-after.jpg`.
+
+Not done: registrations (a texture is shared by every aircraft of a kind), the ATR's own glazing, a nacelle's
+lettering, winglets coloured differently inside and out.

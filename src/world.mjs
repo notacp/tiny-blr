@@ -714,7 +714,7 @@ export class World {
 		const last = tr.fixes.at(-1)
 		// With no gate from the airport: international flights and the Air India group use Terminal 2, the rest Terminal 1.
 		const rt = this.routes.get(tr.callsign)
-		const guess = rt?.abroad || ['AIC', 'AXB', 'SDG'].includes((tr.callsign ?? '').slice(0, 3)) || !/^(IGO|AKJ|SEJ|LLR|FLG)/.test(tr.callsign ?? 'IGO') ? 'Terminal 2' : 'Terminal 1'
+		const guess = rt?.abroad || ['AIC', 'AXB', 'SDG'].includes((tr.callsign ?? '').slice(0, 3)) || !/^(IGO|AKJ|SEJ|LLR|GOA)/.test(tr.callsign ?? 'IGO') ? 'Terminal 2' : 'Terminal 1'
 		const want = f?.terminal?.replace(/^T/, 'Terminal ') ?? guess
 		const anchor = this.terminals.find((t) => t.name === want)?.at ?? this.terminals[0]?.at ?? [last.x, last.y]
 		const free = open.filter(likely).sort((a, b) => dist(a.pos, anchor) - dist(b.pos, anchor)).slice(0, 45).filter(ok).slice(0, 14)
