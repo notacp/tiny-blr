@@ -220,4 +220,28 @@ const answers = (v) => Object.assign(v, { seen: [], onAnswer: (d, c) => v.seen.p
 	}
 }
 
+// A rest adsb.lol asked for (a 429 over its allowance, as on 15 Dec 2026, when it lasted to the end of the UTC day) is
+// kept with its reason: an object started afresh during it does not ask, and says it rests and until when (IST), where
+// before it said nothing and looked as if it had simply not been asked yet. And the day's allowance is the setting's
+// (ADSB_LOL_PER_DAY) when there is one, the pace with it.
+{
+	const store = storage()
+	store.kept.set('lol', { day: '2026-11-30', n: 501, last: T('03:30:00'), until: T('23:59:59'), why: 'api.adsb.lol answered 429' })
+	const v = answers({ at: first.at, for: 2 * MIN })
+	await lifecycle({ polls, visits: [v], start: v.at, end: v.at + v.for, store, env: off })
+	const f = v.seen.at(-1)[1].feeds.adsbLol
+	assert.equal(f.ok, false, 'a resting source is not ok')
+	assert.equal(f.why, 'resting until 05:29 IST')
+	assert.match(f.error, /answered 429; resting until 05:29 IST/)
+	assert.equal(store.kept.get('lol').n, 501, 'not asked while it rests')
+	const less = answers({ at: first.at, for: 4 * MIN })
+	const full = answers({ at: first.at, for: 4 * MIN })
+	await lifecycle({ polls, visits: [less], start: less.at, end: less.at + less.for, env: { ...off, ADSB_LOL_PER_DAY: '480' } })
+	await lifecycle({ polls, visits: [full], start: full.at, end: full.at + full.for, env: off })
+	const [a, b] = [less, full].map((x) => x.seen.at(-1)[1].feeds.adsbLol)
+	assert.equal(a.of, 480)
+	assert.equal(b.of, 1000)
+	assert.ok(a.ok && a.gap > b.gap, `a smaller allowance is asked less often: every ${a.gap} ms against ${b.gap} ms`)
+}
+
 console.log('lifecycle: ok')

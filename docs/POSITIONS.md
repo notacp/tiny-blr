@@ -89,6 +89,22 @@ watched round the clock, and say how many all-day viewers the 100,000 then leave
   an hourly limit) with one short deployed test, which needs the owner's yes.
 - When an allowance is spent the page says so ("adsb.lol's allowance for today is used; back at 05:30 IST") and
   keeps drawing what the other source gives.
+- **15 Dec 2026: cut off at 500.** The hosted object stopped asking adsb.lol at about 08:56 UTC, at its 502nd ask
+  of the day, and did not ask again that day; only adsb.lol reports aircraft on the ground, so the page showed
+  none. What is known: the last landing recorded was at 08:55 UTC; the pace puts ask 502 between 08:40 and 09:13 UTC
+  (it would have been about 640 by the 12:05 UTC deploy, which is therefore not the cause); the object rests only
+  after a 403 (an hour) or a 429 (its Retry-After, obeyed in full), and the rest outlasted an hour. adsb.lol's own
+  pages (adsb.lol/docs/open-data/api) say: 500 a day with no key or with an "anonymous" key from adsb.lol/mmb,
+  1,000 with an "adhoc" key from its request form, and over the allowance a 429 whose Retry-After runs to the end
+  of the day's bucket (00:00 UTC). So adsb.lol allowed this key 500 that day, while the object paced for 1,000 and
+  had spent half of that by 09:00 UTC. Not known: why 500 (the key may be an anonymous one; on 14 Dec it seems to
+  have answered past 500). The rest showed nowhere: the answer is kept only in memory and the object had been
+  started afresh.
+  - The allowance is now a setting, `ADSB_LOL_PER_DAY` (`worker/wrangler.toml`, 480 until the key's allowance is
+    known), which the pace spreads over the whole day: about every 1.5 to 2.5 minutes by day, not every 45 to 75 s.
+  - A rest is kept with its reason and said on the panel and in `/api/health` (`feeds.adsbLol`: `ok: false`,
+    "resting until HH:MM IST"; `adsbLol.restUntil`), also by an object started afresh (`test/lifecycle.mjs`).
+  - `/api/health` says whether a key is set (`adsbLol.key`); the deploy check reads that, not the allowance.
 
 ### 3.5 Routes: adsbdb
 

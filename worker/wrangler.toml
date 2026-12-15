@@ -49,6 +49,9 @@ required = ["ADSB_LOL_KEY", "FLYITALYADSB_KEY"]
 UA_CONTACT = ""
 FEEDS = "adsbLol,flyItaly"
 IDLE_GRACE_MS = "300000"
+# adsb.lol's asks a day, paced over the whole UTC day (src/pace.mjs). Its key was cut off at 500 on 15 Dec 2026 (an
+# adhoc key allows 1,000): 480 leaves a margin until the key's allowance is known. Remove to go back to 1,000.
+ADSB_LOL_PER_DAY = "480"
 
 # Cloudflare's own record of each turn (CPU time, outcome), for the test deployment (docs/HOSTING.md §7.9).
 [observability]

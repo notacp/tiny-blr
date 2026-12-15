@@ -28,7 +28,8 @@ export function checkHealth(h) {
 		check(true, '/api/health answers JSON'),
 		check(h.worker?.limiter === 'on', `request limit on (${h.worker?.limiter ?? 'not reported'})`),
 		check(!h.worker?.limiterErrors, `request limit not failing (${h.worker?.limiterErrors ?? 0} errors)`),
-		check(h.adsbLol?.of === 1000, `adsb.lol key in use (${h.adsbLol?.of ?? '?'} asks a day; 500 means no key)`),
+		// (`key`: said by the Worker since 15 Dec 2026; before that, 1,000 asks a day was the only sign of a key.)
+		check(h.adsbLol?.key ?? h.adsbLol?.of === 1000, `adsb.lol key in use (${h.adsbLol?.of ?? '?'} asks a day)`),
 		check(feeds.adsbLol?.ok === true, 'adsb.lol answering'),
 		check(feeds.flyItaly?.ok === true && !feeds.flyItaly?.off, `FlyItalyADSB answering${feeds.flyItaly?.why ? ` (${feeds.flyItaly.why})` : ''}`),
 	]

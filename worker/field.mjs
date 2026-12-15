@@ -77,7 +77,11 @@ export class Field extends DurableObject {
 		// Which sources are asked (FEEDS, wrangler.toml) and their keys, from the Worker's own settings.
 		this.feeds = (env.FEEDS ?? 'adsbLol,flyItaly').split(',').map((n) => n.trim()).filter((n) => n in FLOOR_MS)
 		this.keys = Object.fromEntries(Object.entries(KEYS).map(([n, k]) => [n, env[k.name] || undefined]))
-		this.perDay = this.keys.adsbLol ? 1000 : 500
+		// adsb.lol's asks a day: what its key is known to allow (ADSB_LOL_PER_DAY, wrangler.toml) when that is set, else
+		// 1,000 with a key (an adhoc key's allowance) and 500 without. On 15 Dec 2026 it answered 429 at the 501st ask
+		// with a key set, and the rest it asked for lasted to the end of the UTC day (docs/POSITIONS.md §3.4).
+		const allowed = Number(env.ADSB_LOL_PER_DAY)
+		this.perDay = allowed > 0 ? Math.floor(allowed) : this.keys.adsbLol ? 1000 : 500
 		this.graceMs = Math.max(0, Number(env.IDLE_GRACE_MS ?? GRACE_MS) || 0)
 		this.status = {}
 		this.lastAsked = 0
@@ -187,7 +191,7 @@ export class Field extends DurableObject {
 		if (url.pathname === '/board') return Response.json(this.world.board(now))
 		// Counts only: what it follows, how the feeds answer, how many alarms and fetches it has had, and each kind of
 		// alarm's time (ms; under wrangler dev only, where the clock moves while code runs).
-		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n, of: this.perDay, grace: this.lol.grace ?? 0, graceMs: this.graceMs }, count: this.count, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])) })
+		if (url.pathname === '/health') return Response.json({ adsbLol: { day: this.lol.day, asked: this.lol.n, of: this.perDay, key: !!this.keys.adsbLol, restUntil: (this.lol.until ?? 0) > now ? this.lol.until : undefined, grace: this.lol.grace ?? 0, graceMs: this.graceMs }, count: this.count, feeds: this.status, tracks: this.world.tracks.size, parked: this.world.parked.size, flights: this.world.flights.size, alarmMs: Object.fromEntries(Object.entries(this.cpu).map(([k, a]) => [k, summary(a)])) })
 		return new Response('', { status: 404 })
 	}
 
@@ -280,7 +284,7 @@ export class Field extends DurableObject {
 		const lol = this.lol
 		const day = new Date(now).toISOString().slice(0, 10)
 		if (lol.day !== day) {
-			Object.assign(lol, { day, n: 0, until: 0, grace: 0 })
+			Object.assign(lol, { day, n: 0, until: 0, grace: 0, why: undefined })
 			// One line a day: whether the keys are there (never what they are).
 			console.log(JSON.stringify({ day, adsbLolKey: !!this.keys.adsbLol, flyItalyKey: !!this.keys.flyItaly, feeds: this.feeds }))
 		}
@@ -290,6 +294,8 @@ export class Field extends DurableObject {
 		if (got.asked.includes('adsbLol')) {
 			lol.n++
 			if (!this.viewed(now)) lol.grace = (lol.grace ?? 0) + 1
+			// Why it rests, kept with the rest: an object started afresh has forgotten the answer but must still say so.
+			lol.why = (lol.until ?? 0) > now ? this.status.adsbLol?.error : undefined
 			await this.ctx.storage.put('lol', lol)
 		}
 		return got
@@ -329,6 +335,12 @@ export class Field extends DurableObject {
 		if (this.feeds.includes('adsbLol')) {
 			this.world.expectedGapMs = lolGap(now, lol.n, true, this.perDay)
 			this.status.adsbLol = { ...this.status.adsbLol, ...(lol.n < this.perDay ? { asked: lol.n, of: this.perDay, gap } : { ok: false, spent: true, error: 'today’s allowance is used; back at 05:30 IST' }) }
+			// Resting because adsb.lol said so (a 429's Retry-After, or an hour after a 403): said on the panel and in
+			// /health with the time it ends (IST), so that a rest is never mistaken for a source that answers.
+			if ((lol.until ?? 0) > now) {
+				const why = `resting until ${new Date(lol.until + 5.5 * 3600_000).toISOString().slice(11, 16)} IST`
+				this.status.adsbLol = { ...this.status.adsbLol, ok: false, at: this.status.adsbLol?.at ?? now, why, error: `${lol.why ?? 'adsb.lol asked to be left alone'}; ${why}` }
+			}
 		}
 		// The next poll: when the first source is due again.
 		const due = this.feeds.filter((n) => !(KEYS[n]?.needed && !this.keys[n])).map((n) => {
