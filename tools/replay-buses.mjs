@@ -4,11 +4,12 @@
 //   reversing: frames where a moving bus goes backwards against the way it faces;
 //   jumps: frames where a bus moves farther than its fastest (src/buses.mjs FASTEST) allows;
 //   redrawn: frames where what a page had already drawn is moved by a later answer (the line changed behind it);
-//   overlapping: bus-seconds two buses are drawn closer than a bus's length, both fully in; standing: of those, with
+//   overlapping: bus-seconds two buses are drawn on each other (their rectangles overlap), both fully in; standing: of those, with
 //   both standing (passing through each other is the rest).
 // And, for choosing DELAY_S, how late reports reach us and how far apart they come, and how many legs had to be
 // driven later than reported (the bus already stood beyond its last report when the next came).
-// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted]
+// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s]
+// --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
 // --hosted: the page as hosted: answers up to 30 s old, fetched every 15 s, drawn that much further behind.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -16,12 +17,20 @@ import { fileURLToPath } from 'node:url'
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const rest = process.argv.slice(2)
 const { Buses, DELAY_S } = await import(path.join(project, 'src/buses.mjs'))
-const { busAt } = await import(path.join(project, 'public/traffic.js'))
+const { busAt, SIZE } = await import(path.join(project, 'public/traffic.js'))
+const { overlap } = await import(path.join(project, 'public/shared/footprint.js'))
+/** A drawn bus's rectangle, as public/shared/footprint.js has them. */
+const rect = (q) => {
+	const h = (q.hdg * Math.PI) / 180
+	const f = [Math.sin(h), Math.cos(h)]
+	return { o: [q.x, q.y], f, r: [f[1], -f[0]], a: SIZE.bus[0], b: SIZE.bus[1] }
+}
 const { toXY } = await import(path.join(project, 'public/shared/geo.js'))
 const { BBOX } = await import(path.join(project, 'src/config.mjs'))
 const airport = JSON.parse(readFileSync(path.join(project, 'tools/fixtures/airport.json'), 'utf8'))
 const file = rest.includes('--file') ? rest[rest.indexOf('--file') + 1] : path.join(project, 'data/buses.ndjson')
 const hosted = rest.includes('--hosted')
+const DELAY = rest.includes('--delay') ? +rest[rest.indexOf('--delay') + 1] : DELAY_S
 
 /** Farther than this (m) from every road's middle is off the road: the widest road's lane and a bus's half width, and some. */
 const OFF_ROAD_M = 9
@@ -78,7 +87,7 @@ const offRoad = (x, y) => {
 	return d > OFF_ROAD_M
 }
 
-const buses = new Buses(airport.roads)
+const buses = new Buses(airport.roads, { delay: DELAY })
 const t0 = pulls[0].t
 const t1 = pulls.at(-1).t
 let next = 0
@@ -88,7 +97,7 @@ const out = { frames: 0, off_road: 0, reversing: 0, jumps: 0, redrawn: 0, overla
 const worst = []
 /** Each bus's last drawn place: { T (its clock), x, y, hdg }. */
 const drawn = new Map()
-for (let now = t0; now <= t1 + (DELAY_S + KEPT_S + FETCH_S + 60) * 1000; now += FRAME_S * 1000) {
+for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FRAME_S * 1000) {
 	while (next < pulls.length && pulls[next].t <= now) {
 		buses.take(reports(pulls[next]), pulls[next].t, pulls[next].feed)
 		next++
@@ -107,11 +116,12 @@ for (let now = t0; now <= t1 + (DELAY_S + KEPT_S + FETCH_S + 60) * 1000; now += 
 		if (q.fade === 1) {
 			const had = drawn.get(b.id)
 			const still = had && Math.hypot(had.x - q.x, had.y - q.y) < 0.05
-			const near = shown.find((o) => Math.hypot(o.q.x - q.x, o.q.y - q.y) < 12)
+			const near = shown.find((o) => Math.hypot(o.q.x - q.x, o.q.y - q.y) < 14 && overlap([rect(o.q)], [rect(q)], 0))
 			if (near) {
 				out.overlapping += FRAME_S
 				if (still && near.still) out.standing += FRAME_S
-				worst.push(`${new Date(now).toISOString()} ${b.id} over ${near.id} at ${q.x.toFixed(0)},${q.y.toFixed(0)}${still && near.still ? ', both standing' : ''}`)
+				const how = still && near.still ? ', both standing' : still || near.still ? ', one standing' : Math.cos(((q.hdg - near.q.hdg) * Math.PI) / 180) > 0 ? ', same way' : ', opposite ways'
+				worst.push(`${new Date(now).toISOString()} ${b.id} over ${near.id} at ${q.x.toFixed(0)},${q.y.toFixed(0)}${how}`)
 			}
 			shown.push({ id: b.id, q, still })
 		}
@@ -143,8 +153,8 @@ for (let now = t0; now <= t1 + (DELAY_S + KEPT_S + FETCH_S + 60) * 1000; now += 
 		drawn.set(b.id, { T, x: q.x, y: q.y, hdg: q.hdg })
 	}
 }
-console.log(`${file}: ${pulls.length} pulls over ${((t1 - t0) / 60_000).toFixed(0)} min, ${seen.size} buses in the map's box; drawn ${DELAY_S} s behind${hosted ? ', hosted' : ''}`)
+console.log(`${file}: ${pulls.length} pulls over ${((t1 - t0) / 60_000).toFixed(0)} min, ${seen.size} buses in the map's box; drawn ${DELAY} s behind${hosted ? ', hosted' : ''}`)
 console.log(`reports reach us after ${pct(ages, 0.5)} s (median), ${pct(ages, 0.9)} s (90%); a bus's reports ${pct(gaps, 0.5)} s apart (median), ${pct(gaps, 0.9)} s (90%)`)
-console.log(`legs: ${buses.legs.n}, driven later than reported: ${buses.legs.late} (${buses.legs.n ? ((100 * buses.legs.late) / buses.legs.n).toFixed(0) : 0}%), straight for want of a road: ${buses.legs.straight}`)
+console.log(`legs: ${buses.legs.n}, driven later than reported: ${buses.legs.late} (${buses.legs.n ? ((100 * buses.legs.late) / buses.legs.n).toFixed(0) : 0}%; ${buses.legs.tooFar} of them too far to drive in the time at the fastest), straight for want of a road: ${buses.legs.straight}`)
 console.log(JSON.stringify({ ...out, off_road: +out.off_road.toFixed(1), overlapping: +out.overlapping.toFixed(1), standing: +out.standing.toFixed(1) }))
-if (rest.includes('--worst')) for (const w of worst.filter((w) => !process.env.ONLY || w.includes(process.env.ONLY)).slice(0, 40)) console.log('  ' + w)
+if (rest.includes('--worst')) for (const w of worst.filter((w) => !process.env.ONLY || w.includes(process.env.ONLY)).slice(0, process.env.ONLY ? Infinity : 40)) console.log('  ' + w)

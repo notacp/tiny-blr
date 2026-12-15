@@ -1,5 +1,10 @@
 // The Cloudflare trial (docs/HOSTING.md §3.1-2): CPU for each poll's model step, and the heap, in plain Node.
 // usage: node --expose-gc tools/trial/cpu.mjs [--double] [positions.ndjson ...]
+//        node tools/trial/cpu.mjs --buses data/buses-raw.json [data/buses.ndjson]
+// --buses: one poll of BMTC's buses as the Worker makes it (worker/field.mjs): the city-wide answer parsed (a saved
+// copy of the feed's JSON, as fetched), cut to the map's box (feeds.buses), taken in (src/buses.mjs take) and the
+// snapshot made; then take and snapshot for each pull of a recording (tools/trial/buses.mjs), for the tracker's
+// share with buses already followed.
 // --double lays each recording over a later stretch of itself (transponder addresses renamed, times moved), about
 // twice the aircraft at once, for the heap with 40 followed.
 // Each poll's reports go through World.ingest as the server's `positions` job does (the feeds' answers already
@@ -12,6 +17,50 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const { World, VOBL_STAND_RULES, calibrateStands } = await import(path.join(root, 'src/world.mjs'))
 const { readXplane, applyXplane } = await import(path.join(root, 'src/xplane.mjs'))
 const args = process.argv.slice(2)
+if (args.includes('--buses')) {
+	const { buses: cut } = await import(path.join(root, 'src/feeds.mjs'))
+	const { Buses } = await import(path.join(root, 'src/buses.mjs'))
+	const { toXY } = await import(path.join(root, 'public/shared/geo.js'))
+	const { BBOX } = await import(path.join(root, 'src/config.mjs'))
+	const raw = readFileSync(args[args.indexOf('--buses') + 1], 'utf8')
+	const airport = JSON.parse(readFileSync(path.join(root, 'tools/fixtures/airport.json'), 'utf8'))
+	const cpu = (f) => {
+		const c = process.cpuUsage()
+		const out = f()
+		const d = process.cpuUsage(c)
+		return [(d.user + d.system) / 1000, out]
+	}
+	// (As `stats` below, which is not yet defined here.)
+	const st = (a) => {
+		const q = (f) => +a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(f * a.length))].toFixed(2)
+		return { n: a.length, median: q(0.5), p99: q(0.99), worst: +Math.max(...a).toFixed(2) }
+	}
+	const parse = []
+	const cutMs = []
+	for (let i = 0; i < 30; i++) {
+		const [p, j] = cpu(() => JSON.parse(raw))
+		parse.push(p)
+		// (feeds.buses as the Worker calls it, its fetch replaced by the parsed answer.)
+		const c0 = process.cpuUsage()
+		await cut(async () => j)
+		const d = process.cpuUsage(c0)
+		cutMs.push((d.user + d.system) / 1000)
+	}
+	const tracker = new Buses(airport.roads)
+	const take = []
+	const snap = []
+	const rec = args.find((a) => a.endsWith('.ndjson'))
+	if (rec)
+		for (const line of readFileSync(rec, 'utf8').split('\n').filter(Boolean)) {
+			const p = JSON.parse(line)
+			const reports = p.buses.filter((b) => b.lon >= BBOX[0] && b.lon <= BBOX[2] && b.lat >= BBOX[1] && b.lat <= BBOX[3] && b.ts).map((b) => ({ id: b.id, ...Object.fromEntries(['x', 'y'].map((k, i) => [k, toXY(b.lat, b.lon)[i]])), brg: b.brg, t: b.ts }))
+			take.push(cpu(() => tracker.take(reports, p.t, p.feed))[0])
+			snap.push(cpu(() => JSON.stringify(tracker.snapshot(p.t)))[0])
+		}
+	const [graphMs] = cpu(() => new Buses(airport.roads))
+	console.log(JSON.stringify({ answer_mb: +(raw.length / 1e6).toFixed(2), buses_city_wide: JSON.parse(raw).entity?.length, parse_ms: st(parse), cut_to_box_ms: st(cutMs), take_ms: take.length ? st(take) : null, snapshot_ms: snap.length ? st(snap) : null, road_graph_once_ms: +graphMs.toFixed(1) }))
+	process.exit(0)
+}
 const double = args.includes('--double')
 const named = args.filter((a) => !a.startsWith('--'))
 const files = named.length ? named : ['tools/fixtures/positions.ndjson', 'tools/fixtures/igo384l.ndjson']

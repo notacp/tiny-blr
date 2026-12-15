@@ -10,6 +10,8 @@
 // Ground metres (x east, y north) and seconds.
 import { laneOffset } from '../public/traffic.js'
 
+/** The roads' pieces are kept by squares this big (m), to find those near a place quickly. */
+const GRID_M = 50
 /** The page draws buses this far behind now, in s: a report's age when it reaches us (1 to 3 min) and the gap to the next (about 3 min). */
 export const DELAY_S = 300
 /** A new leg starts at least this far (s) ahead of the moment the page draws, for a page whose clock runs a little ahead. */
@@ -20,6 +22,13 @@ const SNAP_M = 40
 const BUS_HALF_M = 6.05
 const APART_M = 1.5
 const QUEUE_M = 40
+/** With no room behind, places to stand are looked for this far (m) round where it was reported, every ROOM_STEP_M (m) along the roads, the nearest ROOM_TRIES of them. */
+const ROOM_M = 60
+const ROOM_STEP_M = 5
+const ROOM_TRIES = 60
+/** A bus whose middle is within this (m) of a piece of road stands on it; a way through it counts AVOID_M (m) longer. */
+const STANDS_ON_M = 4.5
+const AVOID_M = 400
 /** No more buses than this are followed at once. */
 const MAX_TRACKS = 500
 /** The nearest this many roads to a report are tried, nearest first, for one the roads lead to from the last. */
@@ -70,7 +79,25 @@ function graphOf(roads) {
 			a = b
 		}
 	}
-	return { pts, next, segs }
+	// The pieces by GRID_M cells, for finding those near a place without looking at all of them.
+	const cells = new Map()
+	segs.forEach((s, i) => {
+		const [a, b] = [pts[s.a], pts[s.b]]
+		for (let cx = Math.floor(Math.min(a[0], b[0]) / GRID_M); cx <= Math.floor(Math.max(a[0], b[0]) / GRID_M); cx++)
+			for (let cy = Math.floor(Math.min(a[1], b[1]) / GRID_M); cy <= Math.floor(Math.max(a[1], b[1]) / GRID_M); cy++) {
+				const key = cx + ',' + cy
+				if (!cells.has(key)) cells.set(key, [])
+				cells.get(key).push(i)
+			}
+	})
+	/** The pieces that may come within `r` (m) of (x, y). */
+	const near = (x, y, r) => {
+		const out = new Set()
+		for (let cx = Math.floor((x - r) / GRID_M); cx <= Math.floor((x + r) / GRID_M); cx++)
+			for (let cy = Math.floor((y - r) / GRID_M); cy <= Math.floor((y + r) / GRID_M); cy++) for (const i of cells.get(cx + ',' + cy) ?? []) out.add(i)
+		return [...out].map((i) => segs[i])
+	}
+	return { pts, next, segs, near }
 }
 
 /**
@@ -79,7 +106,7 @@ function graphOf(roads) {
  */
 function snaps(g, x, y) {
 	const best = new Map()
-	for (const s of g.segs) {
+	for (const s of g.near(x, y, SNAP_M)) {
 		const [p, q] = [g.pts[s.a], g.pts[s.b]]
 		const dx = q[0] - p[0]
 		const dy = q[1] - p[1]
@@ -92,7 +119,7 @@ function snaps(g, x, y) {
 }
 
 /** The way along the roads from snapped point A to B, as a line from A.p to B.p; straight where there is none or it goes far round. */
-function route(g, A, B) {
+function route(g, A, B, avoid) {
 	const straight = [A.p, B.p]
 	if (A.a === undefined || B.a === undefined || (A.a === B.a && A.b === B.b)) return straight
 	const far = DETOUR * Math.hypot(B.p[0] - A.p[0], B.p[1] - A.p[1]) + DETOUR_M
@@ -137,7 +164,9 @@ function route(g, A, B) {
 		const [d, n] = pop()
 		if (d > dist.get(n)) continue
 		if (d >= best[0] || d > far) break
-		for (const [m, len] of g.next[n]) {
+		for (const [m, real] of g.next[n]) {
+			// (Through a piece of road a bus stands on, the way counts AVOID_M longer.)
+			const len = real + (avoid?.(n, m) ? AVOID_M : 0)
 			if (d + len < (dist.get(m) ?? Infinity)) {
 				dist.set(m, d + len)
 				from.set(m, n)
@@ -146,7 +175,7 @@ function route(g, A, B) {
 			}
 		}
 	}
-	if (best[0] > far) return straight
+	if (best[0] > far) return avoid ? route(g, A, B) : straight
 	const way = []
 	for (let n = best[1]; n !== undefined; n = from.get(n)) way.unshift(g.pts[n])
 	return [A.p, ...way, B.p]
@@ -196,7 +225,9 @@ const straight = (way, A, B) => way.length === 2 && A.cls !== undefined && B.cls
 const lengthOf = (line) => line.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - line[i][0], p[1] - line[i][1]), 0)
 
 export class Buses {
-	constructor(roads) {
+	/** `delay`: how far behind now (s) buses are drawn; DELAY_S unless a replay tries another. */
+	constructor(roads, { delay = DELAY_S } = {}) {
+		this.delay = delay
 		this.g = graphOf(roads)
 		/** By registration: { n, line: [[t, x, y]], at (the last report's snapped place), ts (its time, ms), hdg (degrees, as first reported) }. */
 		this.tracks = new Map()
@@ -205,13 +236,13 @@ export class Buses {
 		this.heard = 0
 		this.feedAt = 0
 		/** Legs driven, those driven later than reported (DELAY_S too short for them), and those gone straight for want of a road. */
-		this.legs = { n: 0, late: 0, straight: 0 }
+		this.legs = { n: 0, late: 0, tooFar: 0, straight: 0 }
 	}
 
 	/**
 	 * `line` cut back from its end, a metre at a time and by QUEUE_M at most, until its end is a bus's length and APART_M
 	 * clear of every other bus (not `id`): where it is at `t` (s), when this one stops there, and where it stands at the
-	 * end of its line. Where a bus arriving stops, behind those already there. Uncut where no cut is clear.
+	 * end of its line. Where a bus arriving stops, behind those already there. Undefined where no cut is clear.
 	 */
 	clear(line, id, t) {
 		const others = [...this.tracks].filter(([key, k]) => key !== id && k.gone === undefined).map(([, k]) => k.line)
@@ -235,14 +266,78 @@ export class Buses {
 			}
 			if (clearOf(out.at(-1))) return out
 		}
-		return line
+		return undefined
+	}
+
+	/**
+	 * Other places on the roads within ROOM_M of `p` for a bus to stand, every ROOM_STEP_M along each, nearest first, as
+	 * snaps() gives them: where a stand is full behind, the bus goes on to another aisle or along the road.
+	 */
+	room(p) {
+		const out = []
+		for (const s of this.g.near(p[0], p[1], ROOM_M)) {
+			const [a, b] = [this.g.pts[s.a], this.g.pts[s.b]]
+			if (Math.min(a[0], b[0]) > p[0] + ROOM_M || Math.max(a[0], b[0]) < p[0] - ROOM_M || Math.min(a[1], b[1]) > p[1] + ROOM_M || Math.max(a[1], b[1]) < p[1] - ROOM_M) continue
+			for (let d = 0; d <= s.len; d += ROOM_STEP_M) {
+				const u = d / s.len
+				const q = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+				const far = Math.hypot(q[0] - p[0], q[1] - p[1])
+				if (far <= ROOM_M) out.push({ ...s, u, p: q, d: far })
+			}
+		}
+		return out.sort((x, y) => x.d - y.d).slice(0, ROOM_TRIES)
+	}
+
+	/**
+	 * The way from where `k` was last drawn (`last`: [t, x, y]) to snapped point `at` along `way` (route's), cut where it
+	 * turns back on itself (a U-turn): each part on its own left, each starting from where the last ended. { pts: the
+	 * points to drive through, turns: after which of them it stands TURN_S to turn round }.
+	 */
+	leg(way, at, k, last) {
+		const cls = at.cls ?? k.at.cls
+		const parts = [[way[0]]]
+		for (let i = 1; i < way.length; i++) {
+			const part = parts.at(-1)
+			// (Points closer than CLOSE_M to the last kept give no way to face.)
+			if (Math.hypot(way[i][0] - part.at(-1)[0], way[i][1] - part.at(-1)[1]) < CLOSE_M && i < way.length - 1) continue
+			if (part.length > 1 && backs(part.at(-2), part.at(-1), way[i])) parts.push([part.at(-1)])
+			parts.at(-1).push(way[i])
+		}
+		const pts = [[last[1], last[2]]]
+		const turns = new Set()
+		for (const part of parts) {
+			if (pts.length > 1) turns.add(pts.length - 1)
+			pts.push(...(cls && part.length > 1 ? laneOffset(part, cls) : part).slice(1))
+		}
+		// (And where starting from where it was drawn, not from its lane, makes it turn back.)
+		for (let i = 1; i < pts.length - 1; i++) if (backs(pts[i - 1], pts[i], pts[i + 1])) turns.add(i)
+		return { pts, turns }
+	}
+
+	/**
+	 * Which pieces of road (pairs of nodes) a bus other than `id` stands on, where its line ends: a way through one counts
+	 * AVOID_M longer (route), so that a bus goes round a standing one where the roads let it. As (n, m) => boolean.
+	 */
+	avoiding(id) {
+		const near = new Map()
+		for (const [key, k] of this.tracks) {
+			if (key === id || k.gone !== undefined) continue
+			const [, x, y] = k.line.at(-1)
+			for (const s of this.g.near(x, y, STANDS_ON_M)) {
+				const [a, b] = [this.g.pts[s.a], this.g.pts[s.b]]
+				if (Math.min(a[0], b[0]) > x + STANDS_ON_M || Math.max(a[0], b[0]) < x - STANDS_ON_M || Math.min(a[1], b[1]) > y + STANDS_ON_M || Math.max(a[1], b[1]) < y - STANDS_ON_M) continue
+				const u = Math.max(0, Math.min(1, ((x - a[0]) * (b[0] - a[0]) + (y - a[1]) * (b[1] - a[1])) / (s.len * s.len)))
+				if (Math.hypot(a[0] + (b[0] - a[0]) * u - x, a[1] + (b[1] - a[1]) * u - y) < STANDS_ON_M) near.set(Math.min(s.a, s.b) + ',' + Math.max(s.a, s.b), true)
+			}
+		}
+		return (n, m) => near.has(Math.min(n, m) + ',' + Math.max(n, m))
 	}
 
 	/** Takes in one answer of the feed (feeds.buses: [{ id, x, y, brg, t (ms) }]) at `now` (ms). */
 	take(reports, now, feedAt = now) {
 		this.heard = now
 		this.feedAt = feedAt
-		const shown = now / 1000 - DELAY_S
+		const shown = now / 1000 - this.delay
 		for (const r of reports) {
 			if (!(r.t >= now - HOLD_S * 1000 && r.t <= now + 60_000)) continue
 			// (A few dozen are in the map's box at a time; this many is a feed gone wrong.)
@@ -258,12 +353,22 @@ export class Buses {
 			const begin = () => {
 				// Along its road the way it faces, and behind any bus already standing there (no farther back than the road's
 				// point behind it).
+				// Full there, at the nearest place with room (this.room).
 				const h = ((r.brg ?? 0) * Math.PI) / 180
-				const [A, B] = [this.g.pts[at.a], this.g.pts[at.b]]
-				const ahead = (B[0] - A[0]) * Math.sin(h) + (B[1] - A[1]) * Math.cos(h) >= 0
-				const lane = laneOffset([...backFrom(this.g, ahead ? at.a : at.b, ahead ? at.b : at.a), at.p], at.cls)
 				const t0 = Math.max(ts, shown + MARGIN_S)
-				const p = this.clear(lane, r.id, t0).at(-1)
+				const lane = (c) => {
+					const [A, B] = [this.g.pts[c.a], this.g.pts[c.b]]
+					const ahead = (B[0] - A[0]) * Math.sin(h) + (B[1] - A[1]) * Math.cos(h) >= 0
+					return laneOffset([...backFrom(this.g, ahead ? c.a : c.b, ahead ? c.b : c.a), c.p], c.cls)
+				}
+				let line = this.clear(lane(at), r.id, t0)
+				if (!line)
+					for (const c of this.room(at.p))
+						if ((line = this.clear(lane(c), r.id, t0))) {
+							at = c
+							break
+						}
+				const p = (line ?? lane(at)).at(-1)
 				this.tracks.set(r.id, { n: ++this.count, line: [[t0, ...p]], at, ts: r.t, hdg: r.brg ?? 0 })
 			}
 			// (One that has faded out, or is about to, comes back as a new bus, fading in.)
@@ -279,8 +384,9 @@ export class Buses {
 			// its own left, each starting from where the last ended (the first from where it was last drawn).
 			// (On the nearest road the roads lead to: a road mapped on its own, not joined at its ends, leads nowhere.)
 			let way
+			let avoid
 			for (const n of near) {
-				way = route(this.g, k.at, n)
+				way = route(this.g, k.at, n, (avoid ??= this.avoiding(r.id)))
 				at = n
 				if (!straight(way, k.at, n)) break
 			}
@@ -294,28 +400,26 @@ export class Buses {
 				begin()
 				continue
 			}
-			const cls = at.cls ?? k.at.cls
-			const parts = [[way[0]]]
-			for (let i = 1; i < way.length; i++) {
-				const part = parts.at(-1)
-				// (Points closer than CLOSE_M to the last kept give no way to face.)
-				if (Math.hypot(way[i][0] - part.at(-1)[0], way[i][1] - part.at(-1)[1]) < CLOSE_M && i < way.length - 1) continue
-				if (part.length > 1 && backs(part.at(-2), part.at(-1), way[i])) parts.push([part.at(-1)])
-				parts.at(-1).push(way[i])
+			// It stops behind any bus already standing where it is going (when it would get there, roughly); with no room
+			// there, at the nearest place that has room (this.room), by the roads.
+			let { pts, turns } = this.leg(way, at, k, last)
+			const arrives = Math.max(ts, Math.max(last[0], shown + MARGIN_S) + lengthOf(pts) / FASTEST)
+			let cut = this.clear(pts, r.id, arrives)
+			if (!cut)
+				for (const c of this.room(at.p)) {
+					const w = route(this.g, k.at, c, avoid)
+					if (straight(w, k.at, c)) continue
+					const l = this.leg(w, c, k, last)
+					if ((cut = this.clear(l.pts, r.id, arrives))) {
+						;({ pts, turns } = l)
+						at = c
+						break
+					}
+				}
+			if (cut) {
+				pts.length = cut.length
+				pts[pts.length - 1] = cut.at(-1)
 			}
-			// The points to drive through, and after which of them it stands TURN_S to turn round.
-			const pts = [[last[1], last[2]]]
-			const turns = new Set()
-			for (const part of parts) {
-				if (pts.length > 1) turns.add(pts.length - 1)
-				pts.push(...(cls && part.length > 1 ? laneOffset(part, cls) : part).slice(1))
-			}
-			// (And where starting from where it was drawn, not from its lane, makes it turn back.)
-			for (let i = 1; i < pts.length - 1; i++) if (backs(pts[i - 1], pts[i], pts[i + 1])) turns.add(i)
-			// It stops behind any bus already standing where it is going (when it would get there, roughly).
-			const cut = this.clear(pts, r.id, Math.max(ts, Math.max(last[0], shown + MARGIN_S) + lengthOf(pts) / FASTEST))
-			pts.length = cut.length
-			pts[pts.length - 1] = cut.at(-1)
 			const length = lengthOf(pts)
 			const stands = turns.size * TURN_S
 			const start = Math.max(last[0], shown + MARGIN_S)
@@ -326,7 +430,12 @@ export class Buses {
 			const out = pts.find((p) => Math.hypot(p[0] - last[1], p[1] - last[2]) > 1)
 			if (before && out && backs([before[1], before[2]], pts[0], out)) go = Math.max(go, last[0] + TURN_S)
 			end = Math.max(end, go + length / FASTEST + stands)
-			if (end > ts + 1) this.legs.late++
+			if (end > ts + 1) {
+				this.legs.late++
+				// (Late because even from where it last stood it could not have made it at FASTEST: a long way round, or a
+				// position that jumped; else because the report came after the moment drawn had passed its last place.)
+				if (last[0] + length / FASTEST + stands > ts + 1) this.legs.tooFar++
+			}
 			if (go > last[0]) k.line.push([go, last[1], last[2]])
 			const speed = length / Math.max(1e-3, end - go - stands)
 			let t = go
@@ -341,9 +450,9 @@ export class Buses {
 
 	/** What the page is sent at `now` (ms): { delay (s), list: [{ id, line: [[t, x, y]], hdg, until (s) }] }, no bus when the feed has gone quiet. */
 	snapshot(now) {
-		const shown = now / 1000 - DELAY_S
+		const shown = now / 1000 - this.delay
 		for (const [id, k] of this.tracks) if (shown > (k.gone ?? k.ts / 1000 + HOLD_S) + 60) this.tracks.delete(id)
-		if (now - this.heard > FEED_STALE_MS || now - this.feedAt > FEED_STALE_MS) return { delay: DELAY_S, list: [] }
+		if (now - this.heard > FEED_STALE_MS || now - this.feedAt > FEED_STALE_MS) return { delay: this.delay, list: [] }
 		const list = []
 		for (const k of this.tracks.values()) {
 			// Only what is left to draw, from the last point before the moment drawn (a page may be a minute further behind).
@@ -352,6 +461,6 @@ export class Buses {
 			if (i) k.line.splice(0, i)
 			list.push({ id: 'bus' + k.n, line: k.line.map(([t, x, y]) => [Math.round(t * 100) / 100, Math.round(x * 10) / 10, Math.round(y * 10) / 10]), hdg: k.hdg, until: k.gone ?? Math.max(k.ts / 1000, k.line.at(-1)[0]) + HOLD_S })
 		}
-		return { delay: DELAY_S, list }
+		return { delay: this.delay, list }
 	}
 }
