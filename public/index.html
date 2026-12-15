@@ -20,7 +20,8 @@ if (new URLSearchParams(location.search).get('bake') !== '1') window.firstLive =
 	body.night { --paper: rgb(20 27 42 / 0.88); --ink: #e9eef6; --soft: #9aa7b8; --line: rgb(255 255 255 / 0.12); --chip: rgb(255 255 255 / 0.1); --accent: #6aa5ff; }
 	* { box-sizing: border-box; }
 	html, body { margin: 0; height: 100%; overflow: hidden; background: #d5dcc0; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
-	#stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
+	/* The map is not text: nothing on it is selected, and a long press brings up no Copy bubble (iOS). */
+	#stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 	#stage.dragging { cursor: grabbing; }
 	#stage.pointing { cursor: pointer; }
 	canvas { position: absolute; display: block; }
