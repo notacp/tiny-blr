@@ -10,6 +10,7 @@ import { fadeAt, cameBack, FADE_S } from './shared/skips.js'
 import { field as lawField, breaches as lawBreaches, pairs as lawPairs } from './shared/laws.js'
 import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
+import { busAt, busWay } from './traffic.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
@@ -729,6 +730,17 @@ function frame(ts) {
 
 	items = []
 	const ways = []
+	// BMTC's real buses (src/buses.mjs), drawn minutes behind (the server says how many), the hosted page as much again
+	// further behind as it is for aircraft. The made-up traffic gives way to them as to aircraft.
+	const busT = serverNow() / 1000 - (data?.buses?.delay ?? 0) - (data?.kept !== undefined ? (data.kept + HOSTED_POLL_MS) / 1000 : 0)
+	const buses = []
+	for (const b of data?.buses?.list ?? []) {
+		const q = busAt(b, busT)
+		if (!q) continue
+		buses.push({ id: b.id, ...q })
+		const way = busWay(b, busT)
+		if (way) ways.push(way)
+	}
 	// Aircraft on the ground wait for one another rather than being drawn running into each other (separation.js).
 	// Hosted, nothing is drawn before its line starts: only between places it was heard (docs/POSITIONS.md §6.7).
 	// docs/LAWS.md §3: an aircraft the model found no lawful way for fades out, is not drawn, and fades in where it was
@@ -859,7 +871,7 @@ function frame(ts) {
 				serviced: it.phase === 'parked', parkedAgo: it.phase === 'parked' ? shownAt - (it.parked?.since ?? it.ac.seen?.onb) : undefined, pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
-		models.update(drawn, { view, night, sun, shadow, ways })
+		models.update(drawn, { view, night, sun, shadow, ways, buses })
 		// The live canvas is drawn again only when something on it has changed: the view, the weather's step, a
 		// flashing light, smoke or a contrail fading, a label or the selected aircraft's route moving (to a quarter of
 		// a pixel), or the server's latest word.

@@ -371,7 +371,7 @@ export const THINGS = {
 	ops: ['Operations car', 'Drives round the apron and taxiways checking that all is clear.'],
 	car: ['Car', 'On the roads to and from the terminals.'],
 	cab: ['Taxi', 'Brings passengers to the terminals and takes them home.'],
-	coach: ['Bus', 'Carries passengers and staff between the city and the airport.'],
+	coach: ['Bus', 'A BMTC bus, drawn where it reported a few minutes ago.'],
 	bridge: ['Jet bridge', 'A covered walkway that reaches from the terminal to the aircraft door.'],
 	tower: ['Control tower', 'Air traffic controllers here clear each aircraft to taxi, take off and land.'],
 	firestation: ['Fire station', 'Rescue and fire crews, ready for every take-off and landing.'],

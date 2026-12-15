@@ -3,12 +3,13 @@
 import http from 'node:http'
 import { readFile, writeFile, mkdir, appendFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, AIRCRAFT_FILE_MS, FEEDS, FEED_KEYS } from './src/config.mjs'
+import { PORT, DATA, PUBLIC, SOURCES, UA, EVERY, IDLE_MS, AIRPORT_FEED, ADSB_LOL_PER_DAY, ADSB_LOL_HOURS, ADSB_LOL_BUSY, ADSB_LOL_QUIET, ADSB_LOL_RESERVE, AIRCRAFT_FILE_MS, FEEDS, FEED_KEYS, BUSES_FLOOR_MS } from './src/config.mjs'
 import { convert, MAP_VERSION } from './src/osm.mjs'
 import { World, VOBL_STAND_RULES, VOBL_DOCKING, calibrateStands } from './src/world.mjs'
 import * as feeds from './src/feeds.mjs'
 import { slim, packed } from './src/live.mjs'
 import { readXplane, applyXplane } from './src/xplane.mjs'
+import { Buses } from './src/buses.mjs'
 
 await mkdir(DATA, { recursive: true })
 const file = (name) => path.join(DATA, name)
@@ -229,6 +230,21 @@ const nowcast = guarded('nowcast', async () => {
 	}
 })
 
+/** BMTC's buses round the airport (src/buses.mjs), asked once a minute while a page is open. */
+const buses = airport ? new Buses(airport.roads) : undefined
+let busesAsked = 0
+const busFeed = guarded('buses', async () => {
+	if (Date.now() - busesAsked < BUSES_FLOOR_MS) return
+	busesAsked = Date.now()
+	try {
+		const got = await feeds.buses()
+		buses.take(got.buses, Date.now(), got.at)
+		mark('buses', true, { n: got.buses.length })
+	} catch (e) {
+		mark('buses', false, { error: e.message })
+	}
+})
+
 const weather = guarded('weather', async () => {
 	try {
 		world.setMetar(await feeds.metar())
@@ -255,6 +271,8 @@ if (world) {
 	setInterval(weather, EVERY.metar)
 	nowcast()
 	setInterval(nowcast, 60_000)
+	busFeed()
+	setInterval(busFeed, EVERY.buses)
 	setInterval(() => writeFile(file('state.json'), JSON.stringify(world.dump(Date.now()))).catch(() => {}), 15_000)
 	setInterval(() => wanted() && writeFile(file('debug-live.json'), JSON.stringify({ status, ...world.snapshot(Date.now()) })).catch(() => {}), 20_000)
 }
@@ -276,8 +294,8 @@ http
 				const idle = !wanted()
 				if (idle) watching = Date.now()
 				lastAsked = Date.now()
-				if (idle) for (const job of [positions, schedule, weather, nowcast]) job()
-				return send(res, world ? 200 : 503, world ? { feeds: status, watching, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? '') } : { error: 'The airport map could not be loaded. See data/server.log.' })
+				if (idle) for (const job of [positions, schedule, weather, nowcast, busFeed]) job()
+				return send(res, world ? 200 : 503, world ? { feeds: status, watching, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? ''), buses: buses.snapshot(Date.now()) } : { error: 'The airport map could not be loaded. See data/server.log.' })
 			}
 			if (url.pathname === '/api/airport') return send(res, airport ? 200 : 503, airport ?? { error: 'no map' })
 			if (url.pathname === '/api/board') return send(res, world ? 200 : 503, world ? world.board(Date.now()) : {})

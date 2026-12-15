@@ -229,6 +229,8 @@ const BRIDGE_STANDOFF_M = 2.0
 const BRIDGE_REACH_M = 50
 /** Road traffic is laid on roads this far (m) beyond the aerodrome's fence: what the cloud clearing shows. */
 const TRAFFIC_REACH_M = 1400
+/** Room for this many of BMTC's real buses (src/buses.mjs) in the bus fleet: about 20 are in the map's box at a time. */
+const REAL_BUSES = 64
 /** Traffic is drawn from this scale (CSS px per metre), and moves on in steps of this many ms (about 30 a second). */
 /** No turnaround vehicle, tug or walker is drawn below this scale (px/m). */
 const VEHICLES_FROM = 0.25
@@ -950,7 +952,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	// each kind is a draw call.)
 	const fleetOf = (v, s = 99) => (v.kind === 'car' ? CAR_KINDS[s < CAR_KINDS_FROM ? 0 : carKind(v.colour * 1000)] : v.kind)
 	for (const [kind, shape] of [...CAR_KINDS.map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_cab')], ['bus', vehicleShape('city_bus')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
-		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length)
+		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (kind === 'bus' ? REAL_BUSES : 0))
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
 		const mesh = new THREE.InstancedMesh(shape, liveFading, n)
 		mesh.frustumCulled = false
@@ -960,13 +962,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	}
 	// One contact shade for all the road traffic, whatever its kind: a box of each vehicle's length and width, in one
 	// draw call (a shade a fleet would be a call a fleet; the shade is blurred, so the shape under it does not show).
-	const trafficShade = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), plainContact, Math.max(1, traffic.vehicles.length))
+	const trafficShade = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), plainContact, traffic.vehicles.length + REAL_BUSES)
 	trafficShade.frustumCulled = false
 	trafficShade.count = 0
 	shadowScene.add(trafficShade)
 	// By night every road vehicle shows a headlamp ahead and a tail lamp behind: two sets of points, moved with the traffic.
 	const roadLamps = [['#fff1c8', 1], ['#ff3b30', -1]].map(([color, end]) => {
-		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(Math.max(1, traffic.vehicles.length) * 3), 3))
+		const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array((traffic.vehicles.length + REAL_BUSES) * 3), 3))
 		const points = new THREE.Points(g, new THREE.PointsMaterial({ map: glow, color, size: 6, sizeAttenuation: false, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }))
 		points.frustumCulled = false
 		points.visible = false
@@ -1143,6 +1145,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	let shownItems = []
 	let shownScale = 0
 	let marshalSpots = []
+	/** The road vehicles drawn last, made-up and real: [{ v, at }]. */
 	let trafficShown
 	let thingsCache
 	const toOwn = new THREE.Matrix4()
@@ -1273,7 +1276,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		 * view `view` shows them. `env` is { view, night: 0..1, sun: { el, az }, shadow: { k } }. Draws nothing new when
 		 * nothing on screen would change.
 		 */
-		update(items, { view, night, sun: sunAt, shadow, ways = [] }) {
+		update(items, { view, night, sun: sunAt, shadow, ways = [], buses = [] }) {
 			const s = view.scale
 			waysNow = ways
 			if (probe) probed.length = 0
@@ -1421,16 +1424,22 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const nowMs = Date.now()
 				const share = outShare(nowMs)
 				const b = view.bounds(120)
-				trafficShown = { ms: nowMs, share, b }
+				// The made-up vehicles where they are now, and BMTC's real buses where app.js has placed them (each a `bus`
+				// with a colour of its own, from its number).
+				const shown = []
+				for (const v of traffic.vehicles) {
+					const at = vehicleAt(traffic, v, nowMs / 1000, share)
+					if (at && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) shown.push({ v, at })
+				}
+				for (const at of buses.slice(0, REAL_BUSES)) if (at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) shown.push({ v: { kind: 'bus', colour: ((parseInt(at.id.slice(3), 10) * 0.618) % 1 + 1) % 1, real: at.id }, at })
+				trafficShown = shown
 				const m = new THREE.Matrix4()
 				const q = new THREE.Quaternion()
 				const yAxis = new THREE.Vector3(0, 1, 0)
 				const c = new THREE.Color()
 				const one = new THREE.Vector3(1, 1, 1)
 				const box = new THREE.Vector3()
-				for (const v of traffic.vehicles) {
-					const at = vehicleAt(traffic, v, nowMs / 1000, share)
-					if (!at || at.x < b[0] || at.x > b[2] || at.y < b[1] || at.y > b[3]) continue
+				for (const { v, at } of shown) {
 					const mesh = fleets[fleetOf(v, s)]
 					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
@@ -2041,13 +2050,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				if (s > 0.6) for (const side of [-1, 1]) thing('walker', onAircraft(it, sh.mainX - 0.12 * sh.L - sh.noseX, side * (sh.S / 2 + 2)), 1.8, 1)
 			}
 			for (const p of marshalSpots) thing('marshaller', p, 1.8, 1)
-			if (trafficShown) {
-				const { ms, share, b } = trafficShown
-				for (const v of traffic.vehicles) {
-					const at = vehicleAt(traffic, v, ms / 1000, share)
-					if (at && at.fade > 0.5 && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) thing(v.kind, [at.x, at.y], halfLength(v) > 5 ? 3.2 : 1.6, halfLength(v), { from: 'traffic' })
-				}
-			}
+			for (const { v, at } of trafficShown ?? []) if (at.fade > 0.5) thing(v.kind, [at.x, at.y], halfLength(v) > 5 ? 3.2 : 1.6, halfLength(v), { from: 'traffic' })
 			for (const { spots } of fire ? [fire] : []) for (const { at } of spots) thing('firetender', at, 3.4, 5)
 			// The jet bridges: a post every 4 m along each tunnel and fixed walkway, at floor height.
 			if (s > 0.12) {

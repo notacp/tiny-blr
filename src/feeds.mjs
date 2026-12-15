@@ -1,5 +1,5 @@
 // The upstream sources, each fetched and reduced to what the model needs. Nothing here keeps state.
-import { SOURCES, UA, KEYS, FLOOR_MS, LEFT_OUT_MS, ADSB_LOL_REST_MS, ADSBDB } from './config.mjs'
+import { SOURCES, UA, KEYS, FLOOR_MS, LEFT_OUT_MS, ADSB_LOL_REST_MS, ADSBDB, BBOX } from './config.mjs'
 import { toXY, FT, KT, ELEV_M } from '../public/shared/geo.js'
 import { AIRLINES } from '../public/shared/types.js'
 
@@ -191,6 +191,26 @@ export async function nowcast() {
 	const c = j?.current
 	if (!c) throw new Error('api.open-meteo.com sent no current weather')
 	return { at: Date.now(), wind: { dir: c.wind_direction_10m, kt: c.wind_speed_10m, gust: c.wind_gusts_10m }, cover: (c.cloud_cover ?? 0) / 100, rainMm: c.precipitation ?? 0, next: j.minutely_15?.precipitation ?? [] }
+}
+
+/**
+ * BMTC's buses inside the map's box (BBOX), as reports in local metres: { buses: [{ id (the registration: for telling
+ * buses apart, never sent to the page), x, y, brg (degrees), t (when it reported, ms) }], at (the feed's own time, ms) }.
+ * `ask` fetches as get() does; tests pass their own.
+ */
+export async function buses(ask = get) {
+	const j = await ask(SOURCES.buses, 'json', 30_000)
+	const out = []
+	for (const e of j?.entity ?? []) {
+		const v = e.vehicle
+		const p = v?.position
+		const id = v?.vehicle?.id ?? e.id
+		if (!id || typeof p?.latitude !== 'number' || typeof p?.longitude !== 'number' || !v.timestamp) continue
+		if (p.longitude < BBOX[0] || p.latitude < BBOX[1] || p.longitude > BBOX[2] || p.latitude > BBOX[3]) continue
+		const [x, y] = toXY(p.latitude, p.longitude)
+		out.push({ id, x, y, brg: typeof p.bearing === 'number' ? p.bearing : undefined, t: Number(v.timestamp) * 1000 })
+	}
+	return { buses: out, at: Number(j?.header?.timestamp) * 1000 || Date.now() }
 }
 
 /**

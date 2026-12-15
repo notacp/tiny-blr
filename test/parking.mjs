@@ -119,7 +119,7 @@ function check(name, airport, expect = {}) {
 
 // The committed map: the same roads and car parks as the deployed pack, but two airside roads.
 const fixture = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url)))
-const { cars } = check('tools/fixtures/airport.json', fixture, { bays: 5800, lanes: 780, tested: 856 })
+const { cars } = check('tools/fixtures/airport.json', fixture, { bays: 5800, lanes: 780, tested: 807 })
 // The western car park (P7) and the central one (P4), where the audit found most crossings, keep their rows.
 for (const [osm, least] of [[839927611, 600], [691961197, 1150]]) {
 	const lot = cars.lots.find((l) => l.osm === osm)

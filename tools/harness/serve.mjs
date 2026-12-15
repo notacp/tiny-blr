@@ -11,6 +11,8 @@
 // HOSTED=1: the model as the Worker runs it (World.hosted: drawn further behind, only between heard places), each
 // answer marked as the Worker marks it (hosted, kept 30 s) so that the page draws it as the hosted page does.
 // THIN_GROUND=s, THIN_AIR=s: an aircraft's report kept only s seconds or more after the last kept (probe.mjs thin).
+// BUSES=data/buses.ndjson: BMTC's buses as tools/trial/buses.mjs recorded them, from BUS_AT seconds into that
+// recording (default 1200), moved onto the harness's clock, in each answer as server.mjs sends them (src/buses.mjs).
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -59,6 +61,28 @@ for (; next < polls.length && polls[next].now - T0 <= at * 1000; next++) {
 	last = polls[next].now
 }
 const started = Date.now()
+/** The buses at harness time `now` (ms), or undefined without BUSES. */
+let busesAt = () => undefined
+if (process.env.BUSES) {
+	const { Buses } = await import(path.join(root, 'src/buses.mjs'))
+	const { toXY } = await import(path.join(root, 'public/shared/geo.js'))
+	const { BBOX } = await import(path.join(root, 'src/config.mjs'))
+	const pulls = readFileSync(process.env.BUSES, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+	const tracker = new Buses(airport.roads)
+	// The recording's moment that the harness's `last` stands for.
+	const B0 = pulls[0].t + +(process.env.BUS_AT ?? 1200) * 1000
+	let k = 0
+	busesAt = (now) => {
+		const busNow = B0 + (now - last)
+		for (; k < pulls.length && pulls[k].t <= busNow; k++) {
+			const reports = pulls[k].buses.filter((b) => b.lon >= BBOX[0] && b.lon <= BBOX[2] && b.lat >= BBOX[1] && b.lat <= BBOX[3] && b.ts).map((b) => ({ id: b.id, ...Object.fromEntries(['x', 'y'].map((c, i) => [c, toXY(b.lat, b.lon)[i]])), brg: b.brg, t: b.ts }))
+			tracker.take(reports, pulls[k].t, pulls[k].feed)
+		}
+		const snap = tracker.snapshot(busNow)
+		const shift = (now - busNow) / 1000
+		return { delay: snap.delay, list: snap.list.map((b) => ({ ...b, line: b.line.map(([t, x, y]) => [t + shift, x, y]), until: b.until + shift })) }
+	}
+}
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.glb': 'model/gltf-binary' }
 http
 	.createServer(async (req, res) => {
@@ -73,9 +97,9 @@ http
 		const told = +(req.headers['x-now'] ?? 0)
 		if (url.pathname === '/api/live' && told) {
 			for (; next < polls.length && polls[next].now <= told; next++) world.ingest(polls[next].reports, polls[next].now)
-			return send(200, { feeds: {}, ...HOSTED, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told })
+			return send(200, { feeds: {}, ...HOSTED, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told, buses: busesAt(told) })
 		}
-		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...HOSTED, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started) })
+		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...HOSTED, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started), buses: busesAt(last + (Date.now() - started)) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)
 		if (!file.startsWith(path.join(root, 'public'))) return send(404, 'no')

@@ -181,7 +181,8 @@ for (const line of [welcome(92), liveLine({ arr: '09L', moving: 3, parked: 2 }),
 // SERVICE), each kind of road and apron traffic (traffic.js), and what models.js things() and the page's landmarks give.
 const source = (f) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8')
 const service = JSON.parse(/export const SERVICE = (\[[^\]]*\])/.exec(source('aircraft3d.js'))[1].replaceAll("'", '"'))
-const trafficKinds = [...source('traffic.js').matchAll(/\{ kind: '(\w+)', share/g)].map((m) => m[1])
+// (And BMTC's real buses, drawn as `bus` with the traffic: src/buses.mjs.)
+const trafficKinds = [...[...source('traffic.js').matchAll(/\{ kind: '(\w+)', share/g)].map((m) => m[1]), 'bus']
 const modelKinds = [...source('models.js').matchAll(/thing\('(\w+)'/g)].map((m) => m[1])
 const landmarkKinds = [...source('app.js').matchAll(/\? '(tower|firestation|statue)'/g)].map((m) => m[1])
 assert.ok(service.length >= 8 && trafficKinds.length >= 7 && modelKinds.length >= 5 && landmarkKinds.length === 3, 'the kinds drawn were found')

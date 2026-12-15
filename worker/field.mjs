@@ -7,6 +7,7 @@
 import { Counts, STORE } from './insights.mjs'
 import { DurableObject } from 'cloudflare:workers'
 import { World } from '../src/world.mjs'
+import { Buses } from '../src/buses.mjs'
 import * as feeds from '../src/feeds.mjs'
 import { slim } from '../src/live.mjs'
 import { lolGap } from '../src/pace.mjs'
@@ -89,6 +90,9 @@ export class Field extends DurableObject {
 		this.nextPoll = 0
 		this.nextWeather = 0
 		this.nextNowcast = 0
+		/** BMTC's buses (src/buses.mjs): asked once a minute, only while a page asks, and kept in memory only. */
+		this.buses = new Buses(airport.roads)
+		this.nextBuses = 0
 		this.savedAt = Date.now()
 		this.born = Date.now()
 		this.live = undefined
@@ -181,7 +185,7 @@ export class Field extends DurableObject {
 					const drawn = (now - this.world.delayMs - this.world.lateMs) / 1000
 					snap.aircraft = snap.aircraft.filter((a) => a.path?.at(-1)?.[0] >= drawn)
 				}
-				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, gatheringSince: this.gatheringSince, hosted: true, kept: KEPT_MS, ...snap }) }
+				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, gatheringSince: this.gatheringSince, hosted: true, kept: KEPT_MS, ...snap, buses: this.buses.snapshot(now) }) }
 			}
 			// How long the Worker may hand this answer out (worker/index.mjs): until the next poll is taken in, at most 30 s,
 			// at least LIVE_MS.
@@ -247,6 +251,13 @@ export class Field extends DurableObject {
 			if (now >= this.nextNowcast) {
 				this.nextNowcast = now + EVERY.nowcast
 				await this.job('nowcast', async () => w.setNowcast(await feeds.nowcast()))
+			}
+			if (now >= this.nextBuses && this.viewed(now)) {
+				this.nextBuses = now + EVERY.buses
+				await this.job('buses', async () => {
+					const got = await feeds.buses()
+					this.buses.take(got.buses, Date.now(), got.at)
+				})
 			}
 			const t = Date.now()
 			told.lookups = 0

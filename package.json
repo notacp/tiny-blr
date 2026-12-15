@@ -9,7 +9,7 @@
 		"insights": "node tools/insights/server.mjs",
 		"start": "node scripts/dev.mjs",
 		"serve": "node server.mjs",
-		"test": "node test/startup.mjs && node test/layout.mjs && node test/sim.mjs && node test/taxi.mjs && node test/igo384l.mjs && node test/faults.mjs && node test/laws-cases.mjs && node test/routes.mjs && node test/replay-figures.mjs && node test/pace.mjs && node test/feeds.mjs && node test/parking.mjs && node test/lights.mjs && node test/vehicle-overlaps.mjs && node test/hosted-cases.mjs && node test/cards.mjs && node test/sizes.mjs && node test/api.mjs && node test/lifecycle.mjs && node test/net.mjs && node test/usage.mjs && node test/insights.mjs && node test/deploy.mjs"
+		"test": "node test/startup.mjs && node test/layout.mjs && node test/sim.mjs && node test/taxi.mjs && node test/igo384l.mjs && node test/faults.mjs && node test/laws-cases.mjs && node test/routes.mjs && node test/replay-figures.mjs && node test/pace.mjs && node test/buses.mjs && node test/feeds.mjs && node test/parking.mjs && node test/lights.mjs && node test/vehicle-overlaps.mjs && node test/hosted-cases.mjs && node test/cards.mjs && node test/sizes.mjs && node test/api.mjs && node test/lifecycle.mjs && node test/net.mjs && node test/usage.mjs && node test/insights.mjs && node test/deploy.mjs"
 	},
 	"engines": {
 		"node": ">=20"

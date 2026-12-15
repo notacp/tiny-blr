@@ -58,11 +58,13 @@ const AHEAD_M = 6
 const BY_HOUR = [0.35, 0.3, 0.3, 0.35, 0.55, 0.8, 0.95, 1, 0.9, 0.8, 0.75, 0.7, 0.7, 0.7, 0.7, 0.75, 0.85, 0.95, 1, 0.95, 0.85, 0.7, 0.55, 0.45]
 /** Operations cars on the airside service roads: how many, their speed (m/s), and how far each goes before it turns back (m). */
 const OPS = { count: 3, speed: 7, reach: 900, least: 250 }
-/** What a vehicle is, with its share: car, airport cab, bus. */
+/**
+ * What a made-up vehicle is, with its share: car, airport cab. (The 6% that were city buses are cars now: the buses
+ * drawn are BMTC's real ones, src/buses.mjs, and no made-up one may drive through a real one.)
+ */
 export const KINDS = [
 	{ kind: 'car', share: 0.72 },
 	{ kind: 'cab', share: 0.22 },
-	{ kind: 'bus', share: 0.06 },
 ]
 
 /** On a road that touches an apron only the airport's own vehicles drive: operations cars, baggage tractors, apron buses, fuel dispensers. */
@@ -92,6 +94,9 @@ function offset(line, d) {
 		return [p[0] + (n[0] / l) * k, p[1] + (n[1] / l) * k]
 	})
 }
+
+/** `line` moved to the driver's left by half a carriageway of a road of class `cls`, as a lane is (laneLine): where a real bus drives (src/buses.mjs). */
+export const laneOffset = (line, cls) => offset(line, Math.max(LANE_MIN_M, (WIDTH[cls] ?? 6) / 4))
 
 /** `line` with `cut` metres taken off each end (as it is when not twice that long). */
 function trim(line, cut) {
@@ -556,4 +561,80 @@ export function giveWay(traffic, t, dt, share, ways) {
 		else traffic.late.delete(i)
 	}
 	return held
+}
+
+/** A real bus fades in and out over this long (s), and turns round where it stands over this long (s, as src/buses.mjs TURN_S). */
+const BUS_FADE_S = 3
+const TURN_S = 4
+
+/**
+ * Where real bus `b` (src/buses.mjs: { line: [[t, x, y]], hdg, until }) is at time `t` (s, its own clock, which the
+ * page draws behind now by the delay the server gives): { x, y, hdg (compass degrees), fade (0 to 1) }, or undefined
+ * before its line starts or once it has faded out. Between two points of its line it goes at an even speed; past the
+ * last it stands there. It faces along its line AHEAD_M ahead (back along it while standing).
+ */
+export function busAt(b, t) {
+	const L = b.line
+	if (!L?.length || t < L[0][0]) return undefined
+	const fade = Math.min(1, (t - L[0][0]) / BUS_FADE_S, (b.until - t) / BUS_FADE_S)
+	if (fade <= 0) return undefined
+	let i = 0
+	while (i < L.length - 1 && L[i + 1][0] <= t) i++
+	const q = L[i + 1]
+	const k = q ? (t - L[i][0]) / (q[0] - L[i][0] || 1) : 0
+	const x = q ? L[i][1] + (q[1] - L[i][1]) * k : L[i][1]
+	const y = q ? L[i][2] + (q[2] - L[i][2]) * k : L[i][2]
+	// The way it faces: moving, to the point AHEAD_M on along its line (or its last point, nearer); standing, from the
+	// last point it came from, turning over the last TURN_S of a stand towards where it goes next.
+	// (Looking no farther than where it next stands: beyond, it may turn back.)
+	const ahead = (j0, from) => {
+		for (let j = j0, s = 0, p = from; j < L.length; j++) {
+			s += Math.hypot(L[j][1] - p[0], L[j][2] - p[1])
+			p = [L[j][1], L[j][2]]
+			const stands = j === L.length - 1 || (L[j + 1][1] === L[j][1] && L[j + 1][2] === L[j][2])
+			if ((s >= AHEAD_M || stands) && Math.hypot(L[j][1] - from[0], L[j][2] - from[1]) >= 0.5) return [L[j][1] - from[0], L[j][2] - from[1]]
+			if (stands) return undefined
+		}
+	}
+	const behind = () => {
+		for (let j = i; j >= 0; j--) if (Math.hypot(L[j][1] - x, L[j][2] - y) >= 1) return [x - L[j][1], y - L[j][2]]
+	}
+	const deg = (f) => f && (Math.atan2(f[0], f[1]) * 180) / Math.PI
+	const standing = !q || (q[1] === L[i][1] && q[2] === L[i][2])
+	let hdg = standing ? undefined : deg(ahead(i + 1, [x, y]))
+	if (hdg === undefined) {
+		const was = deg(behind())
+		const next = q ? deg(ahead(i + 1, [x, y])) : undefined
+		const k = q ? Math.max(0, Math.min(1, (t - (q[0] - TURN_S)) / TURN_S)) : 0
+		hdg = was === undefined ? next : next === undefined ? was : was + ((((next - was) % 360) + 540) % 360 - 180) * k
+	}
+	return { x, y, hdg: hdg ?? b.hdg, fade }
+}
+
+/** How far ahead (s) a real bus's way is looked along, for the cars to give way to it. */
+const BUS_WAY_S = 4
+
+/**
+ * A real bus as a way the made-up traffic gives way to (giveWay's `ways`), as an aircraft on the ground is: its
+ * rectangle now and each second of its line over the next BUS_WAY_S, each saying how many seconds ahead it is (`t`).
+ */
+export function busWay(b, t) {
+	const rects = []
+	for (let s = 0; s <= BUS_WAY_S; s++) {
+		const q = busAt(b, t + s)
+		if (!q) continue
+		const h = (q.hdg * Math.PI) / 180
+		const f = [Math.sin(h), Math.cos(h)]
+		rects.push({ o: [q.x, q.y], f, r: [f[1], -f[0]], a: SIZE.bus[0], b: SIZE.bus[1], t: s })
+	}
+	if (!rects.length) return undefined
+	const box = [Infinity, Infinity, -Infinity, -Infinity]
+	for (const r of rects) {
+		const e = r.a + r.b
+		box[0] = Math.min(box[0], r.o[0] - e)
+		box[1] = Math.min(box[1], r.o[1] - e)
+		box[2] = Math.max(box[2], r.o[0] + e)
+		box[3] = Math.max(box[3], r.o[1] + e)
+	}
+	return { id: b.id, box, rects }
 }
