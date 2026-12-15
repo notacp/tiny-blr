@@ -204,11 +204,14 @@ export async function buses(ask = get) {
 	for (const e of j?.entity ?? []) {
 		const v = e.vehicle
 		const p = v?.position
-		const id = v?.vehicle?.id ?? e.id
-		if (!id || typeof p?.latitude !== 'number' || typeof p?.longitude !== 'number' || !v.timestamp) continue
+		const id = String(v?.vehicle?.id ?? e.id ?? '')
+		const t = Number(v?.timestamp) * 1000
+		// (The feed is someone else's: an id is a registration's letters and digits, a time is real and not ahead of ours.)
+		if (!/^[A-Za-z0-9]{1,16}$/.test(id) || !Number.isFinite(t) || t > Date.now() + 60_000) continue
+		if (!Number.isFinite(p?.latitude) || !Number.isFinite(p?.longitude)) continue
 		if (p.longitude < BBOX[0] || p.latitude < BBOX[1] || p.longitude > BBOX[2] || p.latitude > BBOX[3]) continue
 		const [x, y] = toXY(p.latitude, p.longitude)
-		out.push({ id, x, y, brg: typeof p.bearing === 'number' ? p.bearing : undefined, t: Number(v.timestamp) * 1000 })
+		out.push({ id, x, y, brg: Number.isFinite(p.bearing) ? p.bearing : undefined, t })
 	}
 	return { buses: out, at: Number(j?.header?.timestamp) * 1000 || Date.now() }
 }

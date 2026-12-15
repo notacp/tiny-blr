@@ -20,6 +20,8 @@ const SNAP_M = 40
 const BUS_HALF_M = 6.05
 const APART_M = 1.5
 const QUEUE_M = 40
+/** No more buses than this are followed at once. */
+const MAX_TRACKS = 500
 /** The nearest this many roads to a report are tried, nearest first, for one the roads lead to from the last. */
 const SNAPS = 3
 /** A move shorter than this (m) is the position wandering: the bus stands. */
@@ -242,7 +244,9 @@ export class Buses {
 		this.feedAt = feedAt
 		const shown = now / 1000 - DELAY_S
 		for (const r of reports) {
-			if (r.t < now - HOLD_S * 1000) continue
+			if (!(r.t >= now - HOLD_S * 1000 && r.t <= now + 60_000)) continue
+			// (A few dozen are in the map's box at a time; this many is a feed gone wrong.)
+			if (!this.tracks.has(r.id) && this.tracks.size >= MAX_TRACKS) continue
 			const ts = r.t / 1000
 			const near = snaps(this.g, r.x, r.y)
 			// Off every road of the map (near its edge, on a road it does not have, or in a yard): not drawn there.
