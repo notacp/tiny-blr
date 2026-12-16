@@ -31,10 +31,14 @@ Written 16 Dec 2026 on the branch `live-buses`, for whoever works on the roads n
 - **On its own side.** BMTC drives on the left: the line is offset to the left of the road's middle
   (`public/traffic.js` laneOffset). Where the way turns back on itself (a U-turn) the bus stands `TURN_S` (4 s) to
   turn round, never reversing.
-- **Not on each other.** Where it would stop, another bus may be standing: it stops behind it (`clear`, up to
-  `QUEUE_M` 40 m back), or at the nearest place with room within 60 m (`room`). A way through a standing bus counts
-  `AVOID_M` (400 m) longer. A turn round where another bus is standing or turning waits 2 s at a time, up to 30 s, if
-  that clears it; where a bus is laid over at the turning point, the turn is made short of it.
+- **Driven together, as buses drive** (`src/drive.mjs`, 17 Dec 2026). A line is final only `FREEZE_S` (60 s) ahead of
+  the moment drawn; past that, after each answer of the feed, every bus is driven again from there, all of them stepped
+  together 0.5 s at a time (`Buses.driveAll`, `simulate`): pulling away at 1 m/s², braking as it means to at 1.5, slowing
+  for bends (sideways pull at most 2 m/s², a junction's kerb at least 8 m round, bends measured over 10 m either side),
+  standing 4 s to turn round, keeping its distance behind the bus ahead (the intelligent driver model), pulling out
+  round one standing in its way (not in the bus station, where buses queue), and never moving onto another bus. A bus
+  held up 5 minutes gives up: it fades out, and its next report brings it in again. New buses fade in no sooner than
+  `FREEZE_S` ahead, and never where another is or is about to be.
 - **How long it stays.** `HOLD_S` (600 s) after its last report, then it fades out (`BUS_FADE_S`, 3 s).
 - **Which bus.** On a Vayu Vajra route (the airport service: `route_desc` in BMTC's static GTFS,
   `tools/data/bmtc-routes.mjs` writes `data/bmtc-routes.json`) a Volvo 8400 or a Switch EiV 12, 60 / 40 by a hash of
@@ -170,9 +174,11 @@ The page goes no closer than 7 CSS px a metre (`public/app.js` zoomAt: 12 screen
 - **Standing on each other:** 20.5 bus-seconds over 24 h, at turning places (the road at x 775 to 790, y 5 to 70; x
   -1030, y -560; x -132, y 158), where one bus is planned to turn round where another comes to stand later.
 - **Late legs:** 7% at 300 s (§3).
-- **Buses pass through each other while moving:** 4,642 bus-seconds over 24 h of one moving through another (the
-  replay's `overlapping` less `standing`). Filmed at the station: a bus turning in drove through one standing at its
-  bay. The station's lanes are mapped with two lanes each, but a bus is drawn in one; a bus could pass on the other,
-  or wait behind.
+- **Standing on each other:** 307.5 bus-seconds over 24 h (all overlaps 350, from 4,642 before the joint driving), in 7
+  pairs; the largest (146 s) a bus pulling up nose to nose with one standing at an angle.
+- **Late legs: 70%** (7% with the old constant speed): real pulling away, braking and bends take longer than the
+  reports' spacing allows on these roads, and backlog carries over. Buses are drawn that much further behind.
+- **CPU:** a pull's `take` now costs 23 ms median, 47 at p99, 74.5 at worst (it was 0.5 / 7.2 / 26): far over a
+  Worker's 10 ms. Most of it is the joint driving, which rebuilds every standing bus's body at every step.
 - **The made-up traffic's pace** is one rate for every public road, from buses on a few trunk and primary roads.
 - **The station's paving** lets the canopies' baked shadows through only faintly; the shelters have no lamp at night.

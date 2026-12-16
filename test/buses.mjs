@@ -42,7 +42,9 @@ const before = buses.snapshot(now).list[0]
 buses.take([{ id: reg, x: 650, y: 625, brg: 60, t: T0 + 200_000 }], now)
 const after = buses.snapshot(now).list[0]
 for (let t = before.line[0][0]; t <= drawnTo + 5; t += 1) assert.deepEqual(busAt(after, t), busAt(before, t), `unchanged at ${t}`)
-assert.ok(after.line.length > before.line.length, 'the new leg is added')
+// (The line now reaches the new report, on the side road; it is driven again from FREEZE_S ahead, so it may have fewer points.)
+const [, ex, ey] = after.line.at(-1)
+assert.ok(Math.hypot(ex - 650, ey - 625) < 10 && Math.hypot(before.line.at(-1)[1] - 650, before.line.at(-1)[2] - 625) > 100, 'the new leg is added')
 // The feed quiet for 10 minutes: no bus is drawn.
 assert.equal(buses.snapshot(now + 11 * 60_000).list.length, 0, 'none drawn once the feed is quiet')
 // Which bus is drawn: on a Vayu Vajra route the Volvo or the Switch (the same for a bus every time), else the Tata;

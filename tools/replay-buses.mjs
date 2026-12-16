@@ -8,6 +8,10 @@
 //   overlapping: bus-seconds two buses are drawn on each other (their rectangles overlap), both fully in; standing: of those, with
 //   both standing (passing through each other is the rest);
 //   on_canopy: bus-seconds a bus is drawn across one of the bus station's canopies (public/shared/bus-station.js);
+//   moving_through: of the overlapping, bus-seconds with one or both moving (same_way, opposite_ways, one_standing);
+//   harsh: bus-seconds a bus speeds up or slows down faster than HARSH m/s² (a bus pulls away at about 1 and brakes at
+//   about 1.5; an instant start or stop is far more); swerve: bus-seconds turning with more than SWERVE m/s² sideways;
+//   accel_p99, lateral_p99: the 99th percentiles of those (m/s²) over bus-seconds moving.
 //   askew: bus-seconds a bus stands at the station not along its nearest lane (more than 15°; in the row along the north
 //   canopy, not along that).
 // The routes' list (data/bmtc-routes.json) is used when it is there, for the buses' bays.
@@ -102,16 +106,18 @@ try {
 } catch {}
 const buses = new Buses(airport.roads, { delay: DELAY, airport: routes.airport, names: routes.names })
 const { BUS_STATION } = await import(path.join(project, 'public/shared/bus-station.js'))
-/** Each canopy as a rectangle (its four corners in order), for overlap with a bus's. */
-const canopies = BUS_STATION.canopies.map((c) => {
-	const [p, q, r] = c
-	const along = [q[0] - p[0], q[1] - p[1]]
-	const across = [r[0] - q[0], r[1] - q[1]]
-	const a = Math.hypot(...along) / 2
-	const b = Math.hypot(...across) / 2
-	const o = [(p[0] + r[0]) / 2, (p[1] + r[1]) / 2]
-	return { o, f: [along[0] / (2 * a), along[1] / (2 * a)], r: [across[0] / (2 * b), across[1] / (2 * b)], a, b }
-})
+/** Each canopy's outline as mapped (four corners, convex), for overlap with a bus's rectangle. */
+const canopies = BUS_STATION.canopies
+/** Whether bus rectangle `q` (shared/footprint.js) and convex polygon `poly` ([[x, y]]) overlap: no axis of either's sides separates them. */
+const onCanopy = (q) => {
+	const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([i, j]) => [q.o[0] + q.f[0] * q.a * i + q.r[0] * q.b * j, q.o[1] + q.f[1] * q.a * i + q.r[1] * q.b * j])
+	const axes = (pts) => pts.map((p, i) => { const n = pts[(i + 1) % pts.length]; return [-(n[1] - p[1]), n[0] - p[0]] })
+	return canopies.some((poly) => [...axes(corners), ...axes(poly)].every((ax) => {
+		const span = (pts) => pts.map((p) => p[0] * ax[0] + p[1] * ax[1])
+		const [a, b] = [span(corners), span(poly)]
+		return Math.max(...a) > Math.min(...b) && Math.max(...b) > Math.min(...a)
+	}))
+}
 const atStationBox = ([x, y]) => x > 85 && x < 260 && y > 65 && y < 120
 /** How far (degrees, 0 to 90) heading `hdg` is from the way of the station's lanes near p (within 3 m of the nearest: at a fork, either), or in the north row from the north canopy's (east). */
 const offLane = (p, hdg) => {
@@ -164,7 +170,12 @@ const t1 = pulls.at(-1).t
 let next = 0
 let answer
 let answerAt = -Infinity
-const out = { frames: 0, off_road: 0, reversing: 0, jumps: 0, redrawn: 0, overlapping: 0, standing: 0, on_canopy: 0, askew: 0 }
+const out = { frames: 0, off_road: 0, reversing: 0, jumps: 0, redrawn: 0, overlapping: 0, standing: 0, same_way: 0, opposite_ways: 0, one_standing: 0, harsh: 0, swerve: 0, on_canopy: 0, askew: 0 }
+/** A bus's speeding up or slowing down (m/s²) beyond which it is harsh, and its sideways pull in a turn. */
+const HARSH = 2
+const SWERVE = 2.5
+const accels = []
+const laterals = []
 const worst = []
 /** Each bus's last drawn place: { T (its clock), x, y, hdg }. */
 const drawn = new Map()
@@ -185,7 +196,7 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 		const q = busAt(b, T)
 		if (!q) continue
 		if (q.fade === 1 && atStationBox([q.x, q.y])) {
-			if (overlap([rect(q)], canopies, 0)) {
+			if (onCanopy(rect(q))) {
 				out.on_canopy += FRAME_S
 				worst.push(`${new Date(now).toISOString()} ${b.id} across a canopy at ${q.x.toFixed(0)},${q.y.toFixed(0)}`)
 			}
@@ -204,6 +215,9 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 			if (near) {
 				out.overlapping += FRAME_S
 				if (still && near.still) out.standing += FRAME_S
+				else if (still || near.still) out.one_standing += FRAME_S
+				else if (Math.cos(((q.hdg - near.q.hdg) * Math.PI) / 180) > 0) out.same_way += FRAME_S
+				else out.opposite_ways += FRAME_S
 				const how = still && near.still ? ', both standing' : still || near.still ? ', one standing' : Math.cos(((q.hdg - near.q.hdg) * Math.PI) / 180) > 0 ? ', same way' : ', opposite ways'
 				worst.push(`${new Date(now).toISOString()} ${b.id} over ${near.id} at ${q.x.toFixed(0)},${q.y.toFixed(0)}${how}`)
 			}
@@ -234,13 +248,37 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 				worst.push(`${new Date(now).toISOString()} ${b.id} redrawn ${Math.hypot(again.x - was.x, again.y - was.y).toFixed(1)} m`)
 			}
 		}
-		drawn.set(b.id, { T, x: q.x, y: q.y, hdg: q.hdg })
+		// How it moves: its speed this frame and last, and how fast it turns.
+		let v
+		if (was && q.fade === 1 && T - was.T < 2 * FRAME_S && T > was.T) {
+			const dt = T - was.T
+			v = Math.hypot(q.x - was.x, q.y - was.y) / dt
+			if (was.v !== undefined) {
+				const a = Math.abs(v - was.v) / dt
+				const turn = Math.abs(((((q.hdg - was.hdg) % 360) + 540) % 360) - 180) * (Math.PI / 180) / dt
+				const lat = v * turn
+				if (v > 0.3 || was.v > 0.3) {
+					accels.push(a)
+					laterals.push(lat)
+				}
+				if (a > HARSH) {
+					out.harsh += FRAME_S
+					worst.push(`${new Date(now).toISOString()} ${b.id} harsh ${(v - was.v) / dt > 0 ? 'start' : 'stop'} ${a.toFixed(1)} m/s² at ${q.x.toFixed(0)},${q.y.toFixed(0)}`)
+				}
+				if (lat > SWERVE && v > 0.3) {
+					out.swerve += FRAME_S
+					worst.push(`${new Date(now).toISOString()} ${b.id} swerve ${lat.toFixed(1)} m/s² at ${q.x.toFixed(0)},${q.y.toFixed(0)}`)
+				}
+			}
+		}
+		drawn.set(b.id, { T, x: q.x, y: q.y, hdg: q.hdg, v })
 	}
 }
 console.log(`${file}: ${pulls.length} pulls over ${((t1 - t0) / 60_000).toFixed(0)} min, ${seen.size} buses in the map's box; drawn ${DELAY} s behind${hosted ? ', hosted' : ''}`)
 console.log(`reports reach us after ${pct(ages, 0.5)} s (median), ${pct(ages, 0.9)} s (90%); a bus's reports ${pct(gaps, 0.5)} s apart (median), ${pct(gaps, 0.9)} s (90%)`)
 console.log(`legs: ${buses.legs.n}, driven later than reported: ${buses.legs.late} (${buses.legs.n ? ((100 * buses.legs.late) / buses.legs.n).toFixed(0) : 0}%; ${buses.legs.tooFar} of them too far to drive in the time at the fastest), straight for want of a road: ${buses.legs.straight}`)
-console.log(JSON.stringify({ ...out, off_road: +out.off_road.toFixed(1), overlapping: +out.overlapping.toFixed(1), standing: +out.standing.toFixed(1), on_canopy: +out.on_canopy.toFixed(1), askew: +out.askew.toFixed(1) }))
+const q99 = (a) => (a.length ? +[...a].sort((x, y) => x - y)[Math.floor(0.99 * (a.length - 1))].toFixed(2) : 0)
+console.log(JSON.stringify({ ...Object.fromEntries(Object.entries(out).map(([k, v]) => [k, +v.toFixed(1)])), accel_p99: q99(accels), lateral_p99: q99(laterals) }))
 // --straight: each leg with no road between, where from and to.
 if (rest.includes('--straight')) for (const s of buses.straights) console.log('  ' + new Date(s.t).toISOString().slice(0, 16), s.from.map(Math.round).join(','), s.cls[0], '->', s.to.map(Math.round).join(','), s.cls[1], Math.round(Math.hypot(s.to[0] - s.from[0], s.to[1] - s.from[1])) + ' m')
 if (rest.includes('--worst')) for (const w of worst.filter((w) => !process.env.ONLY || w.includes(process.env.ONLY)).slice(0, process.env.ONLY ? Infinity : 40)) console.log('  ' + w)
