@@ -1363,7 +1363,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		 * view `view` shows them. `env` is { view, night: 0..1, sun: { el, az }, shadow: { k } }. Draws nothing new when
 		 * nothing on screen would change.
 		 */
-		update(items, { view, night, sun: sunAt, shadow, ways = [], buses = [] }) {
+		update(items, { view, night, sun: sunAt, shadow, ways = [], buses = [], roads }) {
+			// The public roads' clock and the share of cars out, from the server (src/pacing.mjs) when it sends them;
+			// else real time and the hour's share (traffic.js laneClock, outShare).
+			traffic.clock = roads ? () => roads.tau : undefined
+			traffic.rate = roads?.rate
+			const shareAt = (ms) => roads?.share ?? outShare(ms)
 			const s = view.scale
 			waysNow = ways
 			if (probe) probed.length = 0
@@ -1450,7 +1455,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			// Road and airside traffic gives way to aircraft on the move (traffic.js), however much of it is drawn.
 			const dtTraffic = (Date.now() - trafficClock) / 1000
 			trafficClock = Date.now()
-			const holding = giveWay(traffic, trafficClock / 1000, dtTraffic, outShare(trafficClock), [...ways, ...crewLast.map((o) => ({ id: o.own, box: [o.rect.o[0] - o.rect.a, o.rect.o[1] - o.rect.a, o.rect.o[0] + o.rect.a, o.rect.o[1] + o.rect.a], rects: [o.rect], short: -CREW_GAP_M }))])
+			const holding = giveWay(traffic, trafficClock / 1000, dtTraffic, shareAt(trafficClock), [...ways, ...crewLast.map((o) => ({ id: o.own, box: [o.rect.o[0] - o.rect.a, o.rect.o[1] - o.rect.a, o.rect.o[0] + o.rect.a, o.rect.o[1] + o.rect.a], rects: [o.rect], short: -CREW_GAP_M }))])
 			// What of the jet bridges stands on the ground, for the turnarounds' vehicles to keep clear of: each post, and
 			// the wheels 0.65 of the way along its tunnel (as probeBridges has them).
 			bridgeFeet = docks.flatMap((d) => {
@@ -1516,7 +1521,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			trafficShown = undefined
 			if (moving) {
 				const nowMs = Date.now()
-				const share = outShare(nowMs)
+				const share = shareAt(nowMs)
 				const b = view.bounds(120)
 				// The made-up vehicles where they are now, and BMTC's real buses where app.js has placed them (each a `bus`
 				// of the type the server gives it, in its own colours).
@@ -1578,7 +1583,7 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			// The probe has every vehicle out, wherever the view is.
 			if (probe) {
-				const share = outShare(Date.now())
+				const share = shareAt(Date.now())
 				traffic.vehicles.forEach((v, i) => {
 					const at = vehicleAt(traffic, v, Date.now() / 1000, share)
 					if (at) lay(boxOf(fleets[fleetOf(v)].geometry), at.x, at.y, at.hdg, { cls: AIRSIDE_SHAPES[v.kind] ? 'airside' : 'road', kind: v.kind, id: `${v.kind} ${i}` })

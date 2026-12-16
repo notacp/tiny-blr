@@ -51,6 +51,8 @@ const PHASE_STEP_S = 0.05
 export const MIN_ROAD_M = 120
 /** Each lane stops this short (m) of its road's ends, where it would run across the road it meets. */
 const TRIM_M = 12
+/** A vehicle out only just (its rank within this of the share out) is drawn faded, so that one going in or out fades. */
+const SHARE_FADE = 0.02
 /** Over a road's first and last metres a vehicle fades in and out (m), so that it does not jump from one end to the other. */
 const FADE_M = 20
 /** A vehicle points at the road this far ahead of it (m). */
@@ -154,7 +156,7 @@ export function trafficFor(airport, near = () => true) {
 			const kept = pace(line, { cruise: v, step: 2, stops: false })
 			const length = kept.length
 			if (length < MIN_ROAD_M) continue
-			const lane = lanes.push({ line, length, speed: v, pace: kept }) - 1
+			const lane = lanes.push({ line, length, speed: v, pace: kept, airside }) - 1
 			const count = Math.max(1, Math.round((length / 1000) * spec.perKm))
 			for (let k = 0; k < count; k++) {
 				const pick = rnd()
@@ -427,6 +429,30 @@ export function outShare(ms) {
 	return BY_HOUR[i] + (BY_HOUR[(i + 1) % 24] - BY_HOUR[i]) * (h - i)
 }
 
+/**
+ * The time (s) a lane's vehicles keep at real time `t` (s): on a public road the traffic's clock when the page has one
+ * (`traffic.clock`, from src/pacing.mjs: slower than real time while the roads are busy), else `t`. Airside roads keep
+ * real time: the pace of the city's roads is not theirs.
+ */
+const laneClock = (traffic, lane, t) => (lane.airside || lane.whole || !traffic.clock ? t : traffic.clock(t))
+/** The traffic clock's rate on a lane (1 airside or without one). */
+const laneRate = (traffic, lane) => (lane.airside || lane.whole || !traffic.clock ? 1 : traffic.rate ?? 1)
+
+/** The most a page's road clock closes on the server's reading, a second a second (followClock). */
+const CLOCK_CATCH_UP = 0.1
+
+/**
+ * The road traffic's clock as a page runs it, `dt` s after it read `tau` (s; undefined at first), given the server's
+ * latest `clock` ({ t (ms), tau (s), rate }; src/pacing.mjs) and the server's time now (`ms`). It runs at the server's
+ * rate and closes any gap to the server's reading by at most CLOCK_CATCH_UP of a second a second, so that an answer
+ * that comes late never moves a vehicle; after a long gap (a hidden tab) it takes the server's reading.
+ */
+export function followClock(tau, clock, ms, dt) {
+	const want = clock.tau + ((ms - clock.t) / 1000) * clock.rate
+	if (tau === undefined || dt >= 3 || Math.abs(want - tau) > 60) return want
+	return tau + dt * clock.rate + Math.max(-CLOCK_CATCH_UP * dt, Math.min(CLOCK_CATCH_UP * dt, want - tau))
+}
+
 /** How far along its lane's pace (s) vehicle `c` is at time `t` (s): its slot's place in the lane's round, `lag` behind. */
 const paceTime = (lane, c, t) => ((((t - (c.lag ?? 0) - lane.psi - c.slot * lane.h) % lane.P) + lane.P) % lane.P)
 
@@ -440,14 +466,16 @@ export function vehicleAt(traffic, c, t, share) {
 	const lane = traffic.lanes[c.lane]
 	if (lane.off) return undefined
 	const p = lane.pace
-	let tau = paceTime(lane, c, t)
+	let tau = paceTime(lane, c, laneClock(traffic, lane, t))
 	// Between rounds: an operations car waits where it set out from; any other is gone beyond the road's end.
 	if (tau > p.total) {
 		if (!lane.whole) return undefined
 		tau = p.total
 	}
 	const s = reached(p, tau)
-	let fade = lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M)
+	// (And as the share out passes its rank, it fades rather than pops: over SHARE_FADE of the share, about a minute as
+	// src/pacing.mjs eases it.)
+	let fade = lane.whole ? 1 : Math.min(1, s / FADE_M, (lane.length - s) / FADE_M, (share - c.rank) / SHARE_FADE)
 	if (lane.covered) for (const [start, end] of lane.covered) {
 		const gap = Math.max(start - s, s - end)
 		if (gap <= 0) return undefined
@@ -474,7 +502,7 @@ export function motionAt(traffic, c, at) {
 	const p = traffic.lanes[c.lane].pace
 	const k = Math.min(p.speed.length - 2, Math.round(at.s / p.step))
 	const rate = c.rate ?? 1
-	const v = p.speed[k] * Math.max(0, rate)
+	const v = p.speed[k] * Math.max(0, rate) * laneRate(traffic, traffic.lanes[c.lane])
 	const a = (v * (p.speed[k + 1] - p.speed[k])) / p.step
 	const f = facing(p, at.s, AHEAD_M)
 	const bend = turnOf(f, facing(p, at.s + AHEAD_M, AHEAD_M)) / AHEAD_M
@@ -524,7 +552,7 @@ export function giveWay(traffic, t, dt, share, ways) {
 		const [a, b] = lane.size
 		// Each one's place now (m along the lane, or undefined between rounds), front first.
 		const now = list.map((c) => {
-			const tau = paceTime(lane, c, t)
+			const tau = paceTime(lane, c, laneClock(traffic, lane, t))
 			return { c, s: tau > p.total ? undefined : reached(p, tau), v: p.speed[Math.min(p.speed.length - 1, Math.round(reached(p, Math.min(tau, p.total)) / p.step))] }
 		})
 		now.sort((x, y) => (y.s ?? -1) - (x.s ?? -1))
@@ -578,7 +606,8 @@ export function giveWay(traffic, t, dt, share, ways) {
 			const want = room === Infinity ? ((c.lag ?? 0) > 0 ? CATCH_UP : 1) : room < 0 ? -BACK : Math.min(CATCH_UP, Math.sqrt(2 * BRAKE_MS2 * Math.max(0, room - 0.5)) / Math.max(q.v, 0.5))
 			const step = (GAIN_MS2 / Math.max(q.v, 0.5)) * dt
 			c.rate = want < c.rate ? Math.max(want, c.rate - 3 * step) : Math.min(want, c.rate + step)
-			c.lag = Math.max(0, (c.lag ?? 0) + (1 - c.rate) * dt)
+			// (Its lag is in its lane's time, which on a public road runs at the traffic clock's rate.)
+			c.lag = Math.max(0, (c.lag ?? 0) + (1 - c.rate) * dt * laneRate(traffic, lane))
 			if (!c.lag && c.rate > 1) c.rate = 1
 			if (c.lag > 0 || c.rate < 1) late = held = true
 		})

@@ -10,6 +10,7 @@ import * as feeds from './src/feeds.mjs'
 import { slim, packed } from './src/live.mjs'
 import { readXplane, applyXplane } from './src/xplane.mjs'
 import { Buses } from './src/buses.mjs'
+import { Pacing } from './src/pacing.mjs'
 
 await mkdir(DATA, { recursive: true })
 const file = (name) => path.join(DATA, name)
@@ -234,6 +235,8 @@ const nowcast = guarded('nowcast', async () => {
 // (Which routes are the airport's Vayu Vajra service: data/bmtc-routes.json, made by tools/data/bmtc-routes.mjs.)
 const buses = airport ? new Buses(airport.roads, { airport: (await readJson('bmtc-routes.json'))?.airport }) : undefined
 let busesAsked = 0
+/** How many made-up cars are out, and how fast the public roads go (src/pacing.mjs). */
+const pacing = new Pacing()
 const busFeed = guarded('buses', async () => {
 	if (Date.now() - busesAsked < BUSES_FLOOR_MS) return
 	busesAsked = Date.now()
@@ -296,7 +299,7 @@ http
 				if (idle) watching = Date.now()
 				lastAsked = Date.now()
 				if (idle) for (const job of [positions, schedule, weather, nowcast, busFeed]) job()
-				return send(res, world ? 200 : 503, world ? { feeds: status, watching, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? ''), buses: buses.snapshot(Date.now()) } : { error: 'The airport map could not be loaded. See data/server.log.' })
+				return send(res, world ? 200 : 503, world ? { feeds: status, watching, ...slim(world.snapshot(Date.now()), url.searchParams.get('have') ?? ''), buses: buses.snapshot(Date.now()), traffic: pacing.update(Date.now(), { events: world.events, speeds: buses.speeds, watching }) } : { error: 'The airport map could not be loaded. See data/server.log.' })
 			}
 			if (url.pathname === '/api/airport') return send(res, airport ? 200 : 503, airport ?? { error: 'no map' })
 			if (url.pathname === '/api/board') return send(res, world ? 200 : 503, world ? world.board(Date.now()) : {})

@@ -8,7 +8,7 @@
 // already have drawn is never changed: a new leg starts no sooner than MARGIN_S ahead of the moment drawn.
 // The registration a report carries is used only to tell buses apart here; a track goes out with a number of its own.
 // Ground metres (x east, y north) and seconds.
-import { laneOffset } from '../public/traffic.js'
+import { laneOffset, BUS_STOPS, BUS_STOP_M } from '../public/traffic.js'
 
 /** The roads' pieces are kept by squares this big (m), to find those near a place quickly. */
 const GRID_M = 50
@@ -41,6 +41,15 @@ const share = (text) => {
 	for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
 	return (h >>> 0) / 4294967296
 }
+/**
+ * The corridor: roads of these classes (the access road and the trunk road), on which a bus's speed between two of its
+ * reports says how fast the traffic goes (corridor()). Only pairs of reports this far apart in time (s) count, away from
+ * the stops (BUS_STOPS), and none faster than CORRIDOR_MOST (m/s: a position that jumped). Kept for CORRIDOR_KEEP_MS.
+ */
+const CORRIDOR = new Set(['trunk', 'primary'])
+const CORRIDOR_DT = [30, 600]
+const CORRIDOR_MOST = 25
+const CORRIDOR_KEEP_MS = 3 * 3600_000
 /** No more buses than this are followed at once. */
 const MAX_TRACKS = 500
 /** The nearest this many roads to a report are tried, nearest first, for one the roads lead to from the last. */
@@ -253,6 +262,8 @@ export class Buses {
 		this.feedAt = 0
 		/** Legs driven, those driven later than reported (DELAY_S too short for them), and those gone straight for want of a road. */
 		this.legs = { n: 0, late: 0, tooFar: 0, straight: 0 }
+		/** Buses' speeds on the corridor: [{ t (the later report, ms), v (m/s) }], oldest first. */
+		this.speeds = []
 	}
 
 	/**
@@ -393,10 +404,20 @@ export class Buses {
 				continue
 			}
 			if (r.t <= k.ts) continue
+			const dt = (r.t - k.ts) / 1000
 			k.ts = r.t
 			k.route = r.route ?? k.route
 			const last = k.line.at(-1)
-			if (Math.hypot(at.p[0] - k.at.p[0], at.p[1] - k.at.p[1]) < STILL_M) continue
+			// Its speed since its last report, for the corridor's: only while it moved (a bus standing may be laid over
+			// anywhere, not held up; one held up still moves, slowly), and not at a stop.
+			const onCorridor = CORRIDOR.has(k.at.cls) && CORRIDOR.has(at.cls) && ![k.at.p, at.p].some(([x, y]) => BUS_STOPS.some(([sx, sy]) => Math.hypot(x - sx, y - sy) < BUS_STOP_M))
+			const still = Math.hypot(at.p[0] - k.at.p[0], at.p[1] - k.at.p[1]) < STILL_M
+			if (onCorridor && !still && dt >= CORRIDOR_DT[0] && dt <= CORRIDOR_DT[1]) {
+				const v = lengthOf(route(this.g, k.at, at)) / dt
+				if (v < CORRIDOR_MOST) this.speeds.push({ t: r.t, v })
+			}
+			while (this.speeds.length && this.speeds[0].t < now - CORRIDOR_KEEP_MS) this.speeds.shift()
+			if (still) continue
 			// The roads from the last place to this one, cut where they turn back on themselves (a U-turn): each part on
 			// its own left, each starting from where the last ended (the first from where it was last drawn).
 			// (On the nearest road the roads lead to: a road mapped on its own, not joined at its ends, leads nowhere.)

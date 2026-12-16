@@ -61,8 +61,13 @@ for (; next < polls.length && polls[next].now - T0 <= at * 1000; next++) {
 	last = polls[next].now
 }
 const started = Date.now()
-/** The buses at harness time `now` (ms), or undefined without BUSES. */
+/** The buses at harness time `now` (ms), or undefined without BUSES; their speeds for the traffic's pace. */
 let busesAt = () => undefined
+let busSpeeds = []
+const { Pacing } = await import(path.join(root, 'src/pacing.mjs'))
+const pacing = new Pacing()
+/** The traffic's share and clock at harness time `now` (ms), as server.mjs sends them (src/pacing.mjs). */
+const trafficAt = (now) => pacing.update(now, { events: world.events, speeds: busSpeeds, watching: T0 })
 if (process.env.BUSES) {
 	const { Buses } = await import(path.join(root, 'src/buses.mjs'))
 	const { toXY } = await import(path.join(root, 'public/shared/geo.js'))
@@ -83,6 +88,8 @@ if (process.env.BUSES) {
 			tracker.take(reports, pulls[k].t, pulls[k].feed)
 		}
 		const snap = tracker.snapshot(busNow)
+		// (Its speeds on the harness's clock.)
+		busSpeeds = tracker.speeds.map((s) => ({ t: s.t + (now - busNow), v: s.v }))
 		const shift = (now - busNow) / 1000
 		return { delay: snap.delay, list: snap.list.map((b) => ({ ...b, line: b.line.map(([t, x, y]) => [t + shift, x, y]), until: b.until + shift })) }
 	}
@@ -101,9 +108,9 @@ http
 		const told = +(req.headers['x-now'] ?? 0)
 		if (url.pathname === '/api/live' && told) {
 			for (; next < polls.length && polls[next].now <= told; next++) world.ingest(polls[next].reports, polls[next].now)
-			return send(200, { feeds: {}, ...HOSTED, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told, buses: busesAt(told) })
+			return send(200, { feeds: {}, ...HOSTED, ...slim(world.snapshot(told), url.searchParams.get('have') ?? ''), now: told, buses: busesAt(told), traffic: trafficAt(told) })
 		}
-		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...HOSTED, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started), buses: busesAt(last + (Date.now() - started)) })
+		if (url.pathname === '/api/live') return send(200, { feeds: {}, ...HOSTED, watching: +(process.env.WATCHING ?? 0) || undefined, ...slim(world.snapshot(last), url.searchParams.get('have') ?? ''), now: last + (Date.now() - started), buses: busesAt(last + (Date.now() - started)), traffic: trafficAt(last + (Date.now() - started)) })
 		if (url.pathname === '/api/board') return send(200, { arrivals: [], departures: [] })
 		const file = path.join(root, 'public', url.pathname === '/' ? 'index.html' : url.pathname)
 		if (!file.startsWith(path.join(root, 'public'))) return send(404, 'no')

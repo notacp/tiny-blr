@@ -8,6 +8,7 @@ import { Counts, STORE } from './insights.mjs'
 import { DurableObject } from 'cloudflare:workers'
 import { World } from '../src/world.mjs'
 import { Buses } from '../src/buses.mjs'
+import { Pacing } from '../src/pacing.mjs'
 import * as feeds from '../src/feeds.mjs'
 import { slim } from '../src/live.mjs'
 import { lolGap } from '../src/pace.mjs'
@@ -93,6 +94,8 @@ export class Field extends DurableObject {
 		/** BMTC's buses (src/buses.mjs): asked once a minute, only while a page asks, and kept in memory only. */
 		this.buses = new Buses(airport.roads)
 		this.nextBuses = 0
+		/** How many made-up cars are out, and how fast the public roads go (src/pacing.mjs); in memory only. */
+		this.pacing = new Pacing()
 		this.savedAt = Date.now()
 		this.born = Date.now()
 		this.live = undefined
@@ -185,7 +188,7 @@ export class Field extends DurableObject {
 					const drawn = (now - this.world.delayMs - this.world.lateMs) / 1000
 					snap.aircraft = snap.aircraft.filter((a) => a.path?.at(-1)?.[0] >= drawn)
 				}
-				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, gatheringSince: this.gatheringSince, hosted: true, kept: KEPT_MS, ...snap, buses: this.buses.snapshot(now) }) }
+				this.live = { at: now, body: JSON.stringify({ feeds: this.status, watching: this.watching, gatheringSince: this.gatheringSince, hosted: true, kept: KEPT_MS, ...snap, buses: this.buses.snapshot(now), traffic: this.pacing.update(now, { events: this.world.events, speeds: this.buses.speeds, watching: this.watching || now }) }) }
 			}
 			// How long the Worker may hand this answer out (worker/index.mjs): until the next poll is taken in, at most 30 s,
 			// at least LIVE_MS.

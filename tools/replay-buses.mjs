@@ -10,6 +10,8 @@
 // driven later than reported (the bus already stood beyond its last report when the next came).
 // usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s]
 // --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
+// --speeds: only the buses' speeds on the corridor (src/buses.mjs), by hour of the day in India: how many, and their
+// quartiles (m/s); nothing is drawn. For the traffic's free-flow speed (src/pacing.mjs).
 // --hosted: the page as hosted: answers up to 30 s old, fetched every 15 s, drawn that much further behind.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -88,6 +90,25 @@ const offRoad = (x, y) => {
 }
 
 const buses = new Buses(airport.roads, { delay: DELAY })
+if (rest.includes('--speeds')) {
+	const byHour = new Map()
+	for (const p of pulls) {
+		const before = buses.speeds.length ? buses.speeds.at(-1) : undefined
+		buses.take(reports(p), p.t, p.feed)
+		for (const s of buses.speeds.slice(before ? buses.speeds.lastIndexOf(before) + 1 : 0)) {
+			const h = Math.floor(((s.t / 3_600_000 + 5.5) % 24 + 24) % 24)
+			if (!byHour.has(h)) byHour.set(h, [])
+			byHour.get(h).push(s.v)
+		}
+	}
+	const q = (a, f) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(f * a.length))].toFixed(1)
+	console.log(`${file}: ${pulls.length} pulls, ${new Date(pulls[0].t).toISOString()} to ${new Date(pulls.at(-1).t).toISOString()}`)
+	for (const h of [...byHour.keys()].sort((a, b) => a - b)) {
+		const a = byHour.get(h)
+		console.log(`${String(h).padStart(2, '0')}h IST: ${String(a.length).padStart(4)} speeds, quartiles ${q(a, 0.25)} / ${q(a, 0.5)} / ${q(a, 0.75)} m/s`)
+	}
+	process.exit(0)
+}
 const t0 = pulls[0].t
 const t1 = pulls.at(-1).t
 let next = 0

@@ -10,7 +10,7 @@ import { fadeAt, cameBack, FADE_S } from './shared/skips.js'
 import { field as lawField, breaches as lawBreaches, pairs as lawPairs } from './shared/laws.js'
 import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
-import { busAt, busWay, BUS_STOPS, BUS_STOP_M } from './traffic.js'
+import { busAt, busWay, BUS_STOPS, BUS_STOP_M, followClock } from './traffic.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
@@ -46,6 +46,8 @@ const followDelay = (dt) => {
 const POLL_MS = 2500
 /** Each real bus's doors, 0 shut to 1 open, by its id; they take this long (s) to open or shut. */
 const busDoors = new Map()
+/** The road traffic's clock as this page runs it (s; traffic.js followClock). */
+let roadTau
 const BUS_DOORS_S = 2
 /** How often the hosted page fetches, in ms: it is drawn a minute or more behind (docs/POSITIONS.md §3.3). */
 const HOSTED_POLL_MS = 15_000
@@ -883,7 +885,14 @@ function frame(ts) {
 				serviced: it.phase === 'parked', parkedAgo: it.phase === 'parked' ? shownAt - (it.parked?.since ?? it.ac.seen?.onb) : undefined, pushIn: it.pushIn, phase: it.phase, stand: it.ac.stand, flaps: it.flaps, spoilers: it.spoilers, reversers: it.reversers, steer: it.steer,
 			})
 		}
-		models.update(drawn, { view, night, sun, shadow, ways, buses })
+		// The road traffic's share out and clock, as the server works them out (src/pacing.mjs), if it does.
+		const pace = data?.traffic
+		let roads
+		if (pace?.clock) {
+			roadTau = followClock(roadTau, pace.clock, serverNow(), dt)
+			roads = { share: pace.share, tau: roadTau, rate: pace.clock.rate }
+		}
+		models.update(drawn, { view, night, sun, shadow, ways, buses, roads })
 		// The live canvas is drawn again only when something on it has changed: the view, the weather's step, a
 		// flashing light, smoke or a contrail fading, a label or the selected aircraft's route moving (to a quarter of
 		// a pixel), or the server's latest word.
