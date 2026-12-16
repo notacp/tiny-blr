@@ -236,17 +236,28 @@ const REAL_BUSES = 64
 const VEHICLES_FROM = 0.25
 const TRAFFIC_FROM = 0.3
 const TRAFFIC_STEP_MS = 33
-/** The landside cars' shapes (tools/models/cars.py), and which of them a car is from any number of its own: half saloons, the rest hatchbacks and SUVs. */
-const CAR_KINDS = ['car_saloon', 'car_hatch', 'car_suv']
-/** The three kinds of car are drawn apart from this scale up (px/m). */
+/**
+ * The landside cars' shapes close up (tools/models/car_dzire.py, cars.py), and which of them a car is from any number
+ * of its own: half saloons (the Dzire), the rest hatchbacks and SUVs.
+ */
+const CAR_KINDS = ['car_dzire', 'car_hatch', 'car_suv']
+/** The kinds of car, and the bus, are drawn as they are from this scale up (px/m). */
 const CAR_KINDS_FROM = 6
+/**
+ * Further out every car and cab is this cheap saloon (260 triangles against the Dzire's 996), and every bus this cheap
+ * one (352 against the Switch's 1,456): a car is 18 px long there, the kinds cannot be told apart, and the opening view
+ * keeps within its million triangles (docs/SMOOTHNESS.md §6; it was at 982,000 before these).
+ */
+const FAR_CAR = 'car_saloon'
+const FAR_BUS = 'city_bus'
 const carKind = (n) => [0, 0, 1, 2][Math.floor(Math.abs(n) * 7.31) % 4]
 /** Road vehicles show their lamps when the night is at least this far on (0 day, 1 night). */
 const ROAD_LAMPS_FROM = 0.3
 /** The airside traffic's kinds (traffic.js) and their models, each in its own fleet colour as modelled. */
 const AIRSIDE_SHAPES = { ops: 'ops_car', tractor: 'baggage_tractor', apronbus: 'apron_bus', fuel: 'fuel_dispenser' }
 const CAB_COLOUR = '#f4f4f0'
-const BUS_COLOURS = ['#3d7a5a', '#c0392b', '#f2f2ee']
+/** The far bus is white, tinted to the blue BMTC's Vayu Vajra buses are painted (as tools/models/bus_switch_eiv12.py has it). */
+const BUS_COLOUR = '#2f63a8'
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
 /** Slats are fully out by this share of the flaps' travel (they run out first). */
 const SLATS_PER_FLAP = 2.5
@@ -836,6 +847,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const cars = CAR_KINDS.map((kind, k) => {
 		const mine = parked.filter((car) => carKind(car.x + car.y) === k)
 		const mesh = grounded(new THREE.InstancedMesh(vehicleShape(kind), livePainted, Math.max(1, mine.length)))
+		// The first kind (the Dzire) is FAR_CAR further out than CAR_KINDS_FROM, as the traffic is (update swaps them).
+		if (k === 0) Object.assign(mesh.userData, { near: mesh.geometry, far: vehicleShape(FAR_CAR) })
 		mesh.count = mine.length
 		const m = new THREE.Matrix4()
 		const q = new THREE.Quaternion()
@@ -947,12 +960,18 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const reach = [Math.min(...fence.map((p) => p[0])) - TRAFFIC_REACH_M, Math.min(...fence.map((p) => p[1])) - TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[0])) + TRAFFIC_REACH_M, Math.max(...fence.map((p) => p[1])) + TRAFFIC_REACH_M]
 	const traffic = trafficFor(airport, (x, y) => x > reach[0] && x < reach[2] && y > reach[1] && y < reach[3])
 	const fleets = {}
-	/** The mesh a vehicle of the traffic is drawn with: a car is one of the three kinds, by its own random number. */
-	// (From further out than CAR_KINDS_FROM every car is the saloon: 18 px long, the kinds cannot be told apart, and
-	// each kind is a draw call.)
-	const fleetOf = (v, s = 99) => (v.kind === 'car' ? CAR_KINDS[s < CAR_KINDS_FROM ? 0 : carKind(v.colour * 1000)] : v.kind)
-	for (const [kind, shape] of [...CAR_KINDS.map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_cab')], ['bus', vehicleShape('city_bus')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
-		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (kind === 'bus' ? REAL_BUSES : 0))
+	/**
+	 * The mesh a vehicle of the traffic is drawn with at scale `s` (px/m): a car is one of the three kinds, by its own
+	 * random number; further out than CAR_KINDS_FROM a car or cab is FAR_CAR and a bus FAR_BUS (each kind is a draw call).
+	 */
+	const fleetOf = (v, s = 99) => {
+		const far = s < CAR_KINDS_FROM
+		if (v.kind === 'car') return far ? FAR_CAR : CAR_KINDS[carKind(v.colour * 1000)]
+		if (v.kind === 'cab' || v.kind === 'bus') return far ? (v.kind === 'bus' ? FAR_BUS : FAR_CAR) : v.kind
+		return v.kind
+	}
+	for (const [kind, shape] of [...[...CAR_KINDS, FAR_CAR, FAR_BUS].map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_dzire_cab')], ['bus', vehicleShape('bus_switch_eiv12')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
+		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (kind === 'bus' || kind === FAR_BUS ? REAL_BUSES : 0))
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
 		const mesh = new THREE.InstancedMesh(shape, liveFading, n)
 		mesh.frustumCulled = false
@@ -979,7 +998,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	/** Half a road vehicle's length (m): where its lamps are. */
 	const halfLength = (v) => ({ bus: 6, apronbus: 7, fuel: 3.7, tractor: 1.6 })[v.kind] ?? 2.2
 	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
-	const vehicleColour = (c) => (AIRSIDE_SHAPES[c.kind] ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOURS[Math.floor(c.colour * BUS_COLOURS.length)] : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
+	// (The close bus carries its own colours: it is drawn white, so that nothing tints them.)
+	const vehicleColour = (c, fleet) => (AIRSIDE_SHAPES[c.kind] || fleet === 'bus' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOUR : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
 
 	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
 	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
@@ -1415,6 +1435,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			marshallers.userData.shade.count = marshallers.count
 			marshallers.userData.shade.visible = marshallers.visible
 
+			// Parked cars of the first kind: the Dzire close up, the cheap saloon further out (see FAR_CAR).
+			const parkedFar = s < CAR_KINDS_FROM
+			if (cars[0].userData.isFar !== parkedFar) {
+				cars[0].userData.isFar = parkedFar
+				cars[0].geometry = cars[0].userData.shade.geometry = parkedFar ? cars[0].userData.far : cars[0].userData.near
+			}
 			// Road traffic, where the view can see it.
 			for (const mesh of Object.values(fleets)) mesh.count = 0
 			let lamped = 0 // road vehicles showing their lamps
@@ -1440,11 +1466,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const one = new THREE.Vector3(1, 1, 1)
 				const box = new THREE.Vector3()
 				for (const { v, at } of shown) {
-					const mesh = fleets[fleetOf(v, s)]
+					const fleet = fleetOf(v, s)
+					const mesh = fleets[fleet]
 					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
 					mesh.setMatrixAt(mesh.count, m)
-					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
+					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v, fleet)))
 					if (at.fade === 1) trafficShade.setMatrixAt(shaded++, m.scale(box.set(2 * halfLength(v), 1.2, halfLength(v) > 5 ? 2.6 : 1.8)))
 					if (night > ROAD_LAMPS_FROM && at.fade === 1) {
 						const k = halfLength(v)

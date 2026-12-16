@@ -110,36 +110,6 @@ def prism(name, outline, y0, y1, colour, bevel=0.0):
 	return _part(name, bm, colour, bevel)
 
 
-def loft(name, sections, colour, caps=True):
-	"""
-	A closed body through cross-sections along x: `sections` is [(x, [(y, z), …]), …], each section the same number of
-	points in the same order round it, rear to front. Gives curved roof lines and bodies that narrow towards their ends,
-	which a prism cannot. Ends are capped flat.
-	"""
-	bm = bmesh.new()
-	rings = [[bm.verts.new((x, y, z)) for y, z in ring] for x, ring in sections]
-	n = len(rings[0])
-	for a, b in zip(rings, rings[1:]):
-		for i in range(n):
-			bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
-	if caps:
-		bm.faces.new(rings[0][::-1])
-		bm.faces.new(rings[-1])
-	bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-	bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
-	return _part(name, bm, colour, 0)
-
-
-def rounded(w, z0, z1, r_top, r_bottom=0.04, inset=0.0):
-	"""A cross-section (for loft): `w` wide, from z0 to z1, its top corners cut by `r_top` and its top `inset` narrower each side (a tumblehome)."""
-	h = w / 2
-	# (A section lower than its corners are cut would fold over: the cuts are kept to half its height.)
-	r_top = min(r_top, (z1 - z0) / 2)
-	r_bottom = min(r_bottom, (z1 - z0) / 2)
-	bottom = [(-h, z0 + r_bottom), (-h + r_bottom, z0), (h - r_bottom, z0), (h, z0 + r_bottom)] if r_bottom else [(-h, z0), (h, z0)]
-	return bottom + [(h, z1 - r_top), (h - inset - r_top, z1), (-h + inset + r_top, z1), (-h, z1 - r_top)]
-
-
 def wheel(name, x, y, r, w, sides=10, z=None, colour=TYRE):
 	"""
 	A wheel standing on the ground at (x, y): a low prism of `sides`, `r` in radius and `w` wide. It does not turn.

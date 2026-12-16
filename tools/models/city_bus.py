@@ -1,5 +1,6 @@
 """
-The city bus on the landside roads (docs/MODELS.md §5): Kenney's Car Kit has none.
+The city bus as it is drawn from far off (docs/MODELS.md §5): close up a bus is BMTC's Switch EiV 12
+(bus_switch_eiv12.py); this cheaper one keeps the opening view within its triangles (docs/SMOOTHNESS.md §6).
 
 A 12 m low-floor city bus, 12.0 m by 2.55 m by 3.1 m (3.3 with its roof unit), the common measures of the type; no
 one maker's sheet. Its doors are on the left, as India drives. The body is pure white: the page multiplies each bus

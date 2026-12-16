@@ -11,9 +11,13 @@ import assert from 'node:assert/strict'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const from = path.join(root, 'assets/models')
 const to = path.join(root, 'public/models/vehicles.json')
-/** Triangles a model may have (docs/MODELS.md §3: 800 for trucks and buses). */
-const MOST_TRIANGLES = 800
-const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_cab', 'city_bus']
+/**
+ * Triangles a model may have: docs/MODELS.md §3 had 800 for trucks and buses; raised to 1,600 on 16 Dec 2026 (the
+ * owner allows it where it shows, within docs/SMOOTHNESS.md §6) for the road vehicles drawn close: the Dzire (996)
+ * and the Switch bus (1,456).
+ */
+const MOST_TRIANGLES = 1600
+const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_dzire', 'car_dzire_cab', 'bus_switch_eiv12', 'city_bus']
 
 /** A glTF accessor's numbers as rows, read from the GLB's one binary chunk. */
 function rows(gltf, bin, index) {
