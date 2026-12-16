@@ -256,6 +256,7 @@ const NORTH = (() => {
 	return { a, d, n: [-d[1], d[0]], length, hdg: (Math.atan2(d[0], d[1]) * 180) / Math.PI }
 })()
 const NORTH_BAND = [1.5, 11]
+const STRAIGHTS_KEPT = 200
 /** A bus whose turn round would meet another bus waits this long (s) and tries again, up to TURN_WAIT_MOST_S. */
 const TURN_WAIT_S = 2
 const TURN_WAIT_MOST_S = 30
@@ -324,6 +325,8 @@ export class Buses {
 		this.feedAt = 0
 		/** Legs driven, those driven later than reported (DELAY_S too short for them), and those gone straight for want of a road. */
 		this.legs = { n: 0, late: 0, tooFar: 0, straight: 0 }
+		/** The last STRAIGHTS_KEPT legs with no road between, for finding where the map lacks one: { t (ms), from, to: [x, y], cls: [from's, to's] }. */
+		this.straights = []
 		/** Buses' speeds on the corridor: [{ t (the later report, ms), v (m/s) }], oldest first. */
 		this.speeds = []
 	}
@@ -553,6 +556,8 @@ export class Buses {
 			// With no road between (one the map does not have), it fades out where it is and in where it now is.
 			if (straight(way, k.at, at)) {
 				this.legs.straight++
+				this.straights.push({ t: r.t, from: k.at.p, to: at.p, cls: [k.at.cls, at.cls] })
+				if (this.straights.length > STRAIGHTS_KEPT) this.straights.shift()
 				k.gone = Math.max(last[0], shown + MARGIN_S) + 3
 				this.tracks.set(r.id + '#' + k.n, k)
 				at = near[0]
@@ -598,7 +603,9 @@ export class Buses {
 			// Where a bus stands still where it would turn round (one laid over at a road's end), it turns short of it,
 			// back along the way it came, as far as that way allows.
 			const laid = [...this.tracks].filter(([key, o]) => key !== r.id && o.gone === undefined).map(([, o]) => o.line.at(-1))
+			// (Only the turns still on the way: cut short, it may stop before some.)
 			for (const i of turns) {
+				if (i >= pts.length - 1) continue
 				const [a, p] = [pts[i - 1], pts[i]]
 				const room = 2 * BUS_HALF_M + APART_M
 				const there = laid.find((e) => Math.hypot(e[1] - p[0], e[2] - p[1]) < room)
@@ -676,6 +683,7 @@ export class Buses {
 			if (i) k.line.splice(0, i)
 			list.push({ id: 'bus' + k.n, line: k.line.map(([t, x, y]) => [Math.round(t * 100) / 100, Math.round(x * 10) / 10, Math.round(y * 10) / 10]), hdg: k.hdg, until: k.gone ?? Math.max(k.ts / 1000, k.line.at(-1)[0]) + HOLD_S, type: this.typeOf(k) })
 		}
-		return { delay: this.delay, list }
+		// (`routes`: BMTC's route list was used, for the page's credits.)
+		return { delay: this.delay, list, ...(this.airport.size ? { routes: true } : {}) }
 	}
 }

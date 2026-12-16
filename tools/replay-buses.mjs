@@ -13,7 +13,7 @@
 // The routes' list (data/bmtc-routes.json) is used when it is there, for the buses' bays.
 // And, for choosing DELAY_S, how late reports reach us and how far apart they come, and how many legs had to be
 // driven later than reported (the bus already stood beyond its last report when the next came).
-// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s] [--worst] [--line busN]
+// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s] [--worst] [--line busN] [--straight]
 // --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
 // --speeds: only the buses' speeds on the corridor (src/buses.mjs), by hour of the day in India: how many, and their
 // quartiles (m/s); nothing is drawn. For the traffic's free-flow speed (src/pacing.mjs).
@@ -241,4 +241,6 @@ console.log(`${file}: ${pulls.length} pulls over ${((t1 - t0) / 60_000).toFixed(
 console.log(`reports reach us after ${pct(ages, 0.5)} s (median), ${pct(ages, 0.9)} s (90%); a bus's reports ${pct(gaps, 0.5)} s apart (median), ${pct(gaps, 0.9)} s (90%)`)
 console.log(`legs: ${buses.legs.n}, driven later than reported: ${buses.legs.late} (${buses.legs.n ? ((100 * buses.legs.late) / buses.legs.n).toFixed(0) : 0}%; ${buses.legs.tooFar} of them too far to drive in the time at the fastest), straight for want of a road: ${buses.legs.straight}`)
 console.log(JSON.stringify({ ...out, off_road: +out.off_road.toFixed(1), overlapping: +out.overlapping.toFixed(1), standing: +out.standing.toFixed(1), on_canopy: +out.on_canopy.toFixed(1), askew: +out.askew.toFixed(1) }))
+// --straight: each leg with no road between, where from and to.
+if (rest.includes('--straight')) for (const s of buses.straights) console.log('  ' + new Date(s.t).toISOString().slice(0, 16), s.from.map(Math.round).join(','), s.cls[0], '->', s.to.map(Math.round).join(','), s.cls[1], Math.round(Math.hypot(s.to[0] - s.from[0], s.to[1] - s.from[1])) + ' m')
 if (rest.includes('--worst')) for (const w of worst.filter((w) => !process.env.ONLY || w.includes(process.env.ONLY)).slice(0, process.env.ONLY ? Infinity : 40)) console.log('  ' + w)

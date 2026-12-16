@@ -21,6 +21,8 @@ sources only while a page is open, and restarts itself when its code changes.
 | Who each aircraft is (model, operator, year built) | Virtual Radar Server standing data (CC0), on GitHub | once per transponder prefix a week |
 | Gates and the airport's milestones | the airport website's flight feed: **off**, see below | every 60 s |
 | Weather | aviationweather.gov METAR for VOBL | every 10 min |
+| BMTC's buses' positions | BMTC, as republished by reclaim.city (no licence stated), cut to the map's box | every 60 s (never closer than 30 s), while the page is open |
+| Which buses are the airport service (Vayu Vajra) | BMTC's static GTFS via reclaim's India_GTFS, from Vonter/bmtc-gtfs (ODbL) | by hand: `node tools/data/bmtc-routes.mjs --fresh` |
 | Map | OpenStreetMap | once a month |
 
 ### The airport feed

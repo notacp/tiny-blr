@@ -552,6 +552,7 @@ const POSITIONS_CREDIT = {
 	flyItaly: `${link('https://flyitalyadsb.com', 'FlyItalyADSB')}, ${link('https://creativecommons.org/licenses/by-sa/4.0/', 'CC BY-SA 4.0')}`,
 }
 let adsbdbShown = false
+let busesShown = false
 /**
  * The hosted page credits only the sources it uses, as its answer says (`feeds`): the position sources asked and not
  * left out, VRS for routes and aircraft (adsbdb once one of its routes has been shown), the weather once fetched. The
@@ -560,7 +561,10 @@ let adsbdbShown = false
 function creditHosted(d) {
 	const pos = Object.keys(POSITIONS_CREDIT).filter((k) => d.feeds[k] && !d.feeds[k].off).map((k) => POSITIONS_CREDIT[k])
 	adsbdbShown ||= d.aircraft.some((a) => a.route?.src === 'adsbdb')
-	const parts = [pos.length && `Positions ${pos.join('; ')}`, `Routes and aircraft ${link('https://github.com/vradarserver/standing-data', 'VRS standing data')}${adsbdbShown ? `, routes also ${link('https://www.adsbdb.com/', 'adsbdb')}` : ''}`, d.feeds.weather && 'Weather aviationweather.gov']
+	// (The buses once any has been sent; BMTC's routes only once the answer says it used them, as the Mac's server does.)
+	busesShown ||= !!d.buses?.list?.length
+	const buses = busesShown && `Buses: BMTC's positions as republished by ${link('https://maps.reclaim.city/', 'reclaim.city')} (no licence stated)${d.buses?.routes ? `; routes from BMTC's GTFS by ${link('https://github.com/Vonter/bmtc-gtfs', 'Vonter/bmtc-gtfs')}, ODbL` : ''}`
+	const parts = [pos.length && `Positions ${pos.join('; ')}`, `Routes and aircraft ${link('https://github.com/vradarserver/standing-data', 'VRS standing data')}${adsbdbShown ? `, routes also ${link('https://www.adsbdb.com/', 'adsbdb')}` : ''}`, d.feeds.weather && 'Weather aviationweather.gov', buses]
 	const html = parts.filter(Boolean).map((p) => `<br>${p}`).join('')
 	if ($('credit-data').innerHTML !== html) $('credit-data').innerHTML = html
 }
