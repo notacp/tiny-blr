@@ -73,11 +73,11 @@ if (process.env.BUSES) {
 	const { toXY } = await import(path.join(root, 'public/shared/geo.js'))
 	const { BBOX } = await import(path.join(root, 'src/config.mjs'))
 	const pulls = readFileSync(process.env.BUSES, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-	let routes = []
+	let routes = {}
 	try {
-		routes = JSON.parse(readFileSync(path.join(root, 'data/bmtc-routes.json'), 'utf8')).airport
+		routes = JSON.parse(readFileSync(path.join(root, 'data/bmtc-routes.json'), 'utf8'))
 	} catch {}
-	const tracker = new Buses(airport.roads, { airport: routes })
+	const tracker = new Buses(airport.roads, { airport: routes.airport, names: routes.names })
 	// The recording's moment that the harness's `last` stands for.
 	const B0 = pulls[0].t + +(process.env.BUS_AT ?? 1200) * 1000
 	let k = 0

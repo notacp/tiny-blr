@@ -21,6 +21,7 @@ import { assemble, bridgeUnit, buildWalkways, splitBridge, BRIDGE, BRIDGE_HEAD, 
 import { propsFor } from './props.js'
 import { yardLamps } from './shared/layout.js'
 import { boundaries } from './boundaries.js'
+import { stationGround, shelterBoxes, PAVED_COVER } from './station.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
 import { trafficFor, vehicleAt, outShare, giveWay, motionAt } from './traffic.js'
@@ -886,6 +887,28 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	scene.add(mastMesh)
 	const kindShapes = Object.fromEntries(TREE_KINDS.map(({ kind }) => [kind, treeKindShape(kind)]))
 	const showBoundaries = bake ? undefined : boundaries(airport, scene, livePainted, grounded, kindShapes.neem)
+	// The bus station's paving and shelters (station.js), which the map's tiles do not have: on the ground before the
+	// shadows (unlit: the ground pass has no lights), the canopies' slabs and the lanes first into the depth buffer only,
+	// so that the paving leaves them be.
+	if (!bake) {
+		const station = stationGround(buildBuildings((airport.buildings ?? []).filter((b) => b.kind === 'roof' && b.poly.every(([x, y]) => x > 80 && x < 260 && y > 60 && y < 120))))
+		const holding = [station.canopies, ...station.lanes].map((g) => Object.assign(new THREE.Mesh(g, depthOnly), { renderOrder: -3 }))
+		const paving = new THREE.Mesh(station.paved, inScene(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: PAVED_COVER, depthWrite: false }), 'paved'))
+		paving.renderOrder = -2
+		groundScene.add(...holding, paving)
+		const boxes = shelterBoxes()
+		const cube = new THREE.BoxGeometry()
+		cube.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cube.attributes.position.count * 3).fill(1), 3))
+		const shelters = grounded(new THREE.InstancedMesh(cube, livePainted, boxes.length))
+		const sm = new THREE.Matrix4()
+		const ss = new THREE.Vector3()
+		const tint = new THREE.Color()
+		boxes.forEach(({ x, y, z, width, depth, height, angle, paint }, i) => {
+			shelters.setMatrixAt(i, sm.makeRotationY(angle).scale(ss.set(width, height, depth)).setPosition(x, z, -y))
+			shelters.setColorAt(i, tint.setStyle(paint))
+		})
+		scene.add(shelters)
+	}
 	if (!bake) for (const pos of yardLamps(airport)) masts.heads.push([...pos, 7.5])
 	const lampHeads = new THREE.Points(
 		new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(masts.heads.flatMap(([x, y, z]) => [x, z, -y]), 3)),

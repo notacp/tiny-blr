@@ -1,24 +1,31 @@
 // Replays recorded bus positions (tools/trial/buses.mjs: data/buses.ndjson) through the server's tracks (src/buses.mjs)
 // and the page's placing of them (public/traffic.js busAt), as the page would draw them, and counts what must not be:
-//   off_road: bus-seconds drawn farther than OFF_ROAD_M from the middle of every road of the map;
+//   off_road: bus-seconds drawn farther than OFF_ROAD_M from the middle of every road of the map (but in the bus
+//   station's row along its north canopy, src/buses.mjs inNorthRow, where they are put on purpose);
 //   reversing: frames where a moving bus goes backwards against the way it faces;
 //   jumps: frames where a bus moves farther than its fastest (src/buses.mjs FASTEST) allows;
 //   redrawn: frames where what a page had already drawn is moved by a later answer (the line changed behind it);
 //   overlapping: bus-seconds two buses are drawn on each other (their rectangles overlap), both fully in; standing: of those, with
-//   both standing (passing through each other is the rest).
+//   both standing (passing through each other is the rest);
+//   on_canopy: bus-seconds a bus is drawn across one of the bus station's canopies (public/shared/bus-station.js);
+//   askew: bus-seconds a bus stands at the station not along its nearest lane (more than 15°; in the row along the north
+//   canopy, not along that).
+// The routes' list (data/bmtc-routes.json) is used when it is there, for the buses' bays.
 // And, for choosing DELAY_S, how late reports reach us and how far apart they come, and how many legs had to be
 // driven later than reported (the bus already stood beyond its last report when the next came).
-// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s]
+// usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s] [--worst] [--line busN]
 // --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
 // --speeds: only the buses' speeds on the corridor (src/buses.mjs), by hour of the day in India: how many, and their
 // quartiles (m/s); nothing is drawn. For the traffic's free-flow speed (src/pacing.mjs).
 // --hosted: the page as hosted: answers up to 30 s old, fetched every 15 s, drawn that much further behind.
+// --worst: the first 40 of what must not be, each with its time, bus and place (all of them with ONLY=text, those
+// whose line has that text). --line busN: that bus's line as last sent, for finding out why it is drawn as it is.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const rest = process.argv.slice(2)
-const { Buses, DELAY_S } = await import(path.join(project, 'src/buses.mjs'))
+const { Buses, DELAY_S, inNorthRow = () => false } = await import(path.join(project, 'src/buses.mjs'))
 const { busAt, SIZE } = await import(path.join(project, 'public/traffic.js'))
 const { overlap } = await import(path.join(project, 'public/shared/footprint.js'))
 /** A drawn bus's rectangle, as public/shared/footprint.js has them. */
@@ -46,7 +53,7 @@ const FRAME_S = 0.5
 /** One recorded pull as feeds.buses gives it: the buses in the map's box, in local metres. */
 const reports = (p) => p.buses.filter((b) => b.lon >= BBOX[0] && b.lon <= BBOX[2] && b.lat >= BBOX[1] && b.lat <= BBOX[3] && b.ts).map((b) => {
 	const [x, y] = toXY(b.lat, b.lon)
-	return { id: b.id, x, y, brg: b.brg, t: b.ts }
+	return { id: b.id, x, y, brg: b.brg, t: b.ts, route: b.route }
 })
 const pulls = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 if (pulls.length < 2) throw new Error(`${file}: ${pulls.length} pulls, too few to replay`)
@@ -89,7 +96,38 @@ const offRoad = (x, y) => {
 	return d > OFF_ROAD_M
 }
 
-const buses = new Buses(airport.roads, { delay: DELAY })
+let routes = {}
+try {
+	routes = JSON.parse(readFileSync(path.join(project, 'data/bmtc-routes.json'), 'utf8'))
+} catch {}
+const buses = new Buses(airport.roads, { delay: DELAY, airport: routes.airport, names: routes.names })
+const { BUS_STATION } = await import(path.join(project, 'public/shared/bus-station.js'))
+/** Each canopy as a rectangle (its four corners in order), for overlap with a bus's. */
+const canopies = BUS_STATION.canopies.map((c) => {
+	const [p, q, r] = c
+	const along = [q[0] - p[0], q[1] - p[1]]
+	const across = [r[0] - q[0], r[1] - q[1]]
+	const a = Math.hypot(...along) / 2
+	const b = Math.hypot(...across) / 2
+	const o = [(p[0] + r[0]) / 2, (p[1] + r[1]) / 2]
+	return { o, f: [along[0] / (2 * a), along[1] / (2 * a)], r: [across[0] / (2 * b), across[1] / (2 * b)], a, b }
+})
+const atStationBox = ([x, y]) => x > 85 && x < 260 && y > 65 && y < 120
+/** How far (degrees, 0 to 90) heading `hdg` is from the way of the station's lanes near p (within 3 m of the nearest: at a fork, either), or in the north row from the north canopy's (east). */
+const offLane = (p, hdg) => {
+	const off = (h) => Math.abs(((((hdg - h) % 180) + 270) % 180) - 90)
+	if (inNorthRow(p)) return off(90)
+	const near = []
+	for (const l of BUS_STATION.lanes)
+		for (let i = 1; i < l.length; i++) {
+			const [a, b] = [l[i - 1], l[i]]
+			const d = [b[0] - a[0], b[1] - a[1]]
+			const u = Math.max(0, Math.min(1, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1])))
+			near.push([Math.hypot(a[0] + d[0] * u - p[0], a[1] + d[1] * u - p[1]), (Math.atan2(d[0], d[1]) * 180) / Math.PI])
+		}
+	const least = Math.min(...near.map((n) => n[0]))
+	return Math.min(...near.filter((n) => n[0] < least + 3).map((n) => off(n[1])))
+}
 if (rest.includes('--speeds')) {
 	const byHour = new Map()
 	for (const p of pulls) {
@@ -109,12 +147,24 @@ if (rest.includes('--speeds')) {
 	}
 	process.exit(0)
 }
+// --line busN: that bus's line as last sent, and the reports behind it (for finding out why it is drawn as it is).
+const asked = rest[rest.indexOf('--line') + 1]
+if (rest.includes('--line')) {
+	let k
+	for (const p of pulls) {
+		buses.take(reports(p), p.t, p.feed)
+		const b = buses.snapshot(p.t).list.find((b) => b.id === asked)
+		if (b) k = { at: new Date(p.t).toISOString(), ...b }
+	}
+	console.log(JSON.stringify(k))
+	process.exit(0)
+}
 const t0 = pulls[0].t
 const t1 = pulls.at(-1).t
 let next = 0
 let answer
 let answerAt = -Infinity
-const out = { frames: 0, off_road: 0, reversing: 0, jumps: 0, redrawn: 0, overlapping: 0, standing: 0 }
+const out = { frames: 0, off_road: 0, reversing: 0, jumps: 0, redrawn: 0, overlapping: 0, standing: 0, on_canopy: 0, askew: 0 }
 const worst = []
 /** Each bus's last drawn place: { T (its clock), x, y, hdg }. */
 const drawn = new Map()
@@ -134,6 +184,19 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 	for (const b of answer.list) {
 		const q = busAt(b, T)
 		if (!q) continue
+		if (q.fade === 1 && atStationBox([q.x, q.y])) {
+			if (overlap([rect(q)], canopies, 0)) {
+				out.on_canopy += FRAME_S
+				worst.push(`${new Date(now).toISOString()} ${b.id} across a canopy at ${q.x.toFixed(0)},${q.y.toFixed(0)}`)
+			}
+			const had = drawn.get(b.id)
+			// (Degrees off east or west.)
+			const turned = offLane([q.x, q.y], q.hdg)
+			if (had && Math.hypot(had.x - q.x, had.y - q.y) < 0.05 && turned > 15) {
+				out.askew += FRAME_S
+				worst.push(`${new Date(now).toISOString()} ${b.id} askew at ${q.x.toFixed(0)},${q.y.toFixed(0)}, ${q.hdg.toFixed(0)}°`)
+			}
+		}
 		if (q.fade === 1) {
 			const had = drawn.get(b.id)
 			const still = had && Math.hypot(had.x - q.x, had.y - q.y) < 0.05
@@ -148,7 +211,7 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 		}
 		out.frames++
 		const was = drawn.get(b.id)
-		if (offRoad(q.x, q.y)) {
+		if (offRoad(q.x, q.y) && !inNorthRow([q.x, q.y])) {
 			out.off_road += FRAME_S
 			worst.push(`${new Date(now).toISOString()} ${b.id} off the road at ${q.x.toFixed(0)},${q.y.toFixed(0)}`)
 		}
@@ -177,5 +240,5 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 console.log(`${file}: ${pulls.length} pulls over ${((t1 - t0) / 60_000).toFixed(0)} min, ${seen.size} buses in the map's box; drawn ${DELAY} s behind${hosted ? ', hosted' : ''}`)
 console.log(`reports reach us after ${pct(ages, 0.5)} s (median), ${pct(ages, 0.9)} s (90%); a bus's reports ${pct(gaps, 0.5)} s apart (median), ${pct(gaps, 0.9)} s (90%)`)
 console.log(`legs: ${buses.legs.n}, driven later than reported: ${buses.legs.late} (${buses.legs.n ? ((100 * buses.legs.late) / buses.legs.n).toFixed(0) : 0}%; ${buses.legs.tooFar} of them too far to drive in the time at the fastest), straight for want of a road: ${buses.legs.straight}`)
-console.log(JSON.stringify({ ...out, off_road: +out.off_road.toFixed(1), overlapping: +out.overlapping.toFixed(1), standing: +out.standing.toFixed(1) }))
+console.log(JSON.stringify({ ...out, off_road: +out.off_road.toFixed(1), overlapping: +out.overlapping.toFixed(1), standing: +out.standing.toFixed(1), on_canopy: +out.on_canopy.toFixed(1), askew: +out.askew.toFixed(1) }))
 if (rest.includes('--worst')) for (const w of worst.filter((w) => !process.env.ONLY || w.includes(process.env.ONLY)).slice(0, process.env.ONLY ? Infinity : 40)) console.log('  ' + w)

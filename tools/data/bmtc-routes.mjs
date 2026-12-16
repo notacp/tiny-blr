@@ -1,7 +1,8 @@
 // Which of BMTC's routes are the Vayu Vajra airport service, from BMTC's static GTFS as reclaim.city's India_GTFS
 // catalogue publishes it (karnataka/bengaluru/bus.zip; built from Vonter/bmtc-gtfs, ODbL, and BMTC's own route data).
-// Writes data/bmtc-routes.json: { at (ms), source, airport: [route_id, …] }, the routes whose route_desc names the
-// Vayu Vajra service. The live feed's routeId is the same route_id, so the server draws a bus on one of them as an
+// Writes data/bmtc-routes.json: { at (ms), source, airport: [route_id, …], names: { route_id: route_short_name } }:
+// the routes whose route_desc names the Vayu Vajra service, and their names (KIA-8C), which name the bus station's bays
+// (public/shared/bus-station.js). The live feed's routeId is the same route_id, so the server draws a bus on one of them as an
 // airport bus (src/buses.mjs). Kept in data/ and not committed: a list drawn from the ODbL database is itself a
 // database under the ODbL, to be published with its credit and under that licence if it is ever committed.
 //
@@ -48,6 +49,8 @@ const fields = (line) => [...line.matchAll(/("([^"]|"")*"|[^,]*)(,|$)/g)].map((m
 const [head, ...rows] = entry('routes.txt').trim().split(/\r?\n/).map(fields)
 const id = head.indexOf('route_id')
 const desc = head.indexOf('route_desc')
-const airport = rows.filter((r) => /vayu vajra/i.test(r[desc] ?? '')).map((r) => r[id])
-await writeFile(OUT, JSON.stringify({ at: Date.now(), source: URL_ZIP, airport }))
+const short = head.indexOf('route_short_name')
+const vayu = rows.filter((r) => /vayu vajra/i.test(r[desc] ?? ''))
+const airport = vayu.map((r) => r[id])
+await writeFile(OUT, JSON.stringify({ at: Date.now(), source: URL_ZIP, airport, names: Object.fromEntries(vayu.map((r) => [r[id], r[short]])) }))
 console.log(`${path.relative(process.cwd(), OUT)}: ${airport.length} Vayu Vajra routes of ${rows.length}`)
