@@ -25,6 +25,13 @@ const PIECE_MS = 100
  * have been made.
  */
 const SEARCHES_PER_ALARM = 3
+/**
+ * The buses' work in one alarm (src/buses.mjs work(): a report taken in is 20, a step of their drive one a bus moved, a
+ * part of the road graph 100). In Node 200 of it took 2 ms at the 99th percentile over a day's recording; a deployed
+ * object is up to ten times slower (the searches above), so a fifth of that. A pull's work then takes some 60 alarms,
+ * PIECE_MS apart: six seconds, well within the minute between pulls.
+ */
+const BUS_WORK_PER_ALARM = 40
 /** Look-ups (a route, who an aircraft is) in one alarm, at most, once every aircraft is up to date. */
 const LOOKUPS_PER_ALARM = 4
 /** What is kept in storage is written this often, in ms. */
@@ -92,7 +99,8 @@ export class Field extends DurableObject {
 		this.nextWeather = 0
 		this.nextNowcast = 0
 		/** BMTC's buses (src/buses.mjs): asked once a minute, only while a page asks, and kept in memory only. */
-		this.buses = new Buses(airport.roads)
+		// (Its road graph built a part at a time, by the alarms: BUS_WORK_PER_ALARM.)
+		this.buses = new Buses(airport.roads, { lazy: true })
 		this.nextBuses = 0
 		/** How many made-up cars are out, and how fast the public roads go (src/pacing.mjs); in memory only. */
 		this.pacing = new Pacing()
@@ -100,7 +108,7 @@ export class Field extends DurableObject {
 		this.born = Date.now()
 		this.live = undefined
 		/** CPU per alarm, in ms (wrangler dev only): taking a poll in, the pieces, look-ups (mostly the network's wait). */
-		this.cpu = { take: [], pieces: [], lookup: [] }
+		this.cpu = { take: [], pieces: [], lookup: [], buses: [] }
 		/** Alarms and page fetches since it woke, and route searches made in alarms, for the request count. */
 		this.count = { since: Date.now(), alarms: 0, fetches: 0, polls: 0, extra: 0, searches: 0 }
 		/** Whether it has rested (or been started afresh) and taken in no poll since: fetch() then leaves out old lines. */
@@ -214,7 +222,7 @@ export class Field extends DurableObject {
 		try {
 			await this.turn(now, told)
 		} finally {
-			console.log(JSON.stringify({ alarm: told.kind, pieces: told.pieces, searches: told.searches, lookups: told.lookups, retry: told.retry, tracks: told.tracks }))
+			console.log(JSON.stringify({ alarm: told.kind, pieces: told.pieces, searches: told.searches, lookups: told.lookups, buses: told.buses, retry: told.retry, tracks: told.tracks }))
 		}
 	}
 
@@ -255,17 +263,27 @@ export class Field extends DurableObject {
 				this.nextNowcast = now + EVERY.nowcast
 				await this.job('nowcast', async () => w.setNowcast(await feeds.nowcast()))
 			}
-			if (now >= this.nextBuses && this.viewed(now)) {
+			// The buses' feed only in an alarm that did nothing else of weight (its answer, the city's, takes a few ms to
+			// read); what follows from it, a part each later alarm (below).
+			if (now >= this.nextBuses && this.viewed(now) && told.kind !== 'poll' && !told.pieces) {
 				this.nextBuses = now + EVERY.buses
+				told.kind = 'buses'
 				await this.job('buses', async () => {
 					const got = await feeds.buses()
-					this.buses.take(got.buses, Date.now(), got.at)
+					this.buses.receive(got.buses, Date.now(), got.at)
 				})
 			}
 			const t = Date.now()
 			told.lookups = 0
 			while (told.lookups < LOOKUPS_PER_ALARM && (await this.lookup(now))) told.lookups++
 			if (told.lookups) this.note('lookup', Date.now() - t)
+		}
+		// The buses' work, a part, in an alarm whose aircraft were already up to date and that did not ask the feed.
+		if (this.buses.busy() && told.kind !== 'poll' && told.kind !== 'buses' && !told.pieces) {
+			const t = Date.now()
+			this.buses.work(BUS_WORK_PER_ALARM, now)
+			told.buses = true
+			this.note('buses', Date.now() - t)
 		}
 		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it. All is
 		// written first: the object may be put away while it rests.
@@ -276,7 +294,7 @@ export class Field extends DurableObject {
 			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, gatheringSince: this.gatheringSince, asked: this.lastAsked } })
 		}
 		if (resting) return
-		const next = w.waiting() ? now + PIECE_MS : this.nextPoll
+		const next = w.waiting() || (this.buses.busy() && this.viewed(now)) ? now + PIECE_MS : this.nextPoll
 		await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1))
 	}
 

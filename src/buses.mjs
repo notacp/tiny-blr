@@ -10,7 +10,7 @@
 // Ground metres (x east, y north) and seconds.
 import { laneOffset, BUS_STOPS, BUS_STOP_M } from '../public/traffic.js'
 import { BUS_STATION } from '../public/shared/bus-station.js'
-import { simulate } from './drive.mjs'
+import { simulateSteps } from './drive.mjs'
 import { overlap } from '../public/shared/footprint.js'
 
 /** The roads' pieces are kept by squares this big (m), to find those near a place quickly. */
@@ -74,6 +74,15 @@ const FEED_STALE_MS = 10 * 60_000
 
 /** The roads as a graph: each distinct point a node, joined to the points before and after it on every road through it. */
 function graphOf(roads) {
+	const steps = graphSteps(roads)
+	for (;;) {
+		const { value, done } = steps.next()
+		if (done) return value
+	}
+}
+
+/** graphOf a part at a time: a generator yielding after each part (GRAPH_PART roads, or GRAPH_PART × 20 pieces), returning the graph. */
+function* graphSteps(roads) {
 	const ids = new Map()
 	const pts = []
 	const next = []
@@ -89,6 +98,7 @@ function graphOf(roads) {
 	const segs = []
 	let roadNo = 0
 	for (const road of roads) {
+		if (roadNo % GRAPH_PART === GRAPH_PART - 1) yield
 		if (road.line.length < 2) continue
 		roadNo++
 		let a = node(road.line[0])
@@ -105,7 +115,9 @@ function graphOf(roads) {
 	}
 	// The pieces by GRID_M cells, for finding those near a place without looking at all of them.
 	const cells = new Map()
-	segs.forEach((s, i) => {
+	for (let i = 0; i < segs.length; i++) {
+		if (i % (20 * GRAPH_PART) === 20 * GRAPH_PART - 1) yield
+		const s = segs[i]
 		const [a, b] = [pts[s.a], pts[s.b]]
 		for (let cx = Math.floor(Math.min(a[0], b[0]) / GRID_M); cx <= Math.floor(Math.max(a[0], b[0]) / GRID_M); cx++)
 			for (let cy = Math.floor(Math.min(a[1], b[1]) / GRID_M); cy <= Math.floor(Math.max(a[1], b[1]) / GRID_M); cy++) {
@@ -113,7 +125,7 @@ function graphOf(roads) {
 				if (!cells.has(key)) cells.set(key, [])
 				cells.get(key).push(i)
 			}
-	})
+	}
 	/** The pieces that may come within `r` (m) of (x, y). */
 	const near = (x, y, r) => {
 		const out = new Set()
@@ -123,10 +135,15 @@ function graphOf(roads) {
 	}
 	// The bus station's lanes are one way, east, as OpenStreetMap maps them (each runs west to east): `n>m` for each
 	// step west along one of them, which no bus takes.
+	// (Only pieces within the lanes' box are measured against them.)
+	const lanePts = BUS_STATION.lanes.flat()
+	const laneBox = [Math.min(...lanePts.map((p) => p[0])) - 2, Math.min(...lanePts.map((p) => p[1])) - 2, Math.max(...lanePts.map((p) => p[0])) + 2, Math.max(...lanePts.map((p) => p[1])) + 2]
 	const against = new Set()
 	for (const s of segs) {
 		const [a, b] = [pts[s.a], pts[s.b]]
-		if (BUS_STATION.lanes.some((l) => toLine([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], l) < 1.5)) against.add(a[0] > b[0] ? `${s.a}>${s.b}` : `${s.b}>${s.a}`)
+		const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+		if (m[0] < laneBox[0] || m[0] > laneBox[2] || m[1] < laneBox[1] || m[1] > laneBox[3]) continue
+		if (BUS_STATION.lanes.some((l) => toLine(m, l) < 1.5)) against.add(a[0] > b[0] ? `${s.a}>${s.b}` : `${s.b}>${s.a}`)
 	}
 	return { pts, next, segs, near, against }
 }
@@ -318,6 +335,13 @@ const NORTH = (() => {
 })()
 const NORTH_BAND = [1.5, 11]
 const STRAIGHTS_KEPT = 200
+/** What taking in one report counts as in work()'s units (a drive step is one a bus moved). */
+const WORK_PER_REPORT = 20
+/** The road graph is built GRAPH_PART roads at a time where built lazily, each part WORK_PER_GRAPH_PART units of work(). */
+const GRAPH_PART = 50
+const WORK_PER_GRAPH_PART = 100
+/** A bus fading in is kept clear of buses whose lines come within this far (m) of where it is heard (ROOM_M and more). */
+const TAKEN_M = 150
 
 /**
  * A line is final only this far (s) ahead of the moment drawn: past it, it is planned again when the bus is next heard,
@@ -357,8 +381,14 @@ const toLine = (p, line) => Math.min(...line.slice(1).map((q, i) => {
 /** Where a bus on `line` ([[t, x, y]]) is at `t` (s): [x, y], or undefined before its line starts. */
 function placeAt(line, t) {
 	if (t < line[0][0]) return undefined
+	// (The last point at or before t, by halving.)
 	let i = 0
-	while (i < line.length - 1 && line[i + 1][0] <= t) i++
+	let hi = line.length - 1
+	while (i < hi) {
+		const m = (i + hi + 1) >> 1
+		if (line[m][0] <= t) i = m
+		else hi = m - 1
+	}
 	const q = line[i + 1]
 	if (!q) return [line[i][1], line[i][2]]
 	const k = (t - line[i][0]) / (q[0] - line[i][0] || 1)
@@ -374,14 +404,14 @@ export class Buses {
 	 * `delay`: how far behind now (s) buses are drawn; DELAY_S unless a replay tries another. `airport`: the route_ids of
 	 * the Vayu Vajra service (tools/data/bmtc-routes.mjs), for which type of bus to draw (typeOf).
 	 */
-	constructor(roads, { delay = DELAY_S, airport = [], names = {} } = {}) {
+	constructor(roads, { delay = DELAY_S, airport = [], names = {}, lazy = false } = {}) {
 		this.delay = delay
 		this.airport = new Set(airport)
 		/** Each route's name (KIA-8C), for its bay at the bus station. */
 		this.names = new Map(Object.entries(names))
-		this.g = graphOf(roads)
-		/** The pieces of road that are the bus station's lanes. */
-		this.lanes = this.g.segs.filter((s) => this.g.against.has(`${s.a}>${s.b}`) || this.g.against.has(`${s.b}>${s.a}`))
+		// The road graph: built now, or (`lazy`, for a Worker whose turns are short) a part at a time by work().
+		if (lazy) this.building = graphSteps(roads)
+		else this.built(graphOf(roads))
 		/** By registration: { n, line: [[t, x, y]], at (the last report's snapped place), ts (its time, ms), hdg (degrees: as first reported, then the way it came to where it stands) }. */
 		this.tracks = new Map()
 		this.count = 0
@@ -392,6 +422,9 @@ export class Buses {
 		this.legs = { n: 0, late: 0, tooFar: 0, straight: 0 }
 		/** The last STRAIGHTS_KEPT legs with no road between, for finding where the map lacks one: { t (ms), from, to: [x, y], cls: [from's, to's] }. */
 		this.straights = []
+		/** Answers received and not yet worked through (receive, work), and the drive under way. */
+		this.queue = []
+		this.run = undefined
 		/** Buses' speeds on the corridor: [{ t (the later report, ms), v (m/s) }], oldest first. */
 		this.speeds = []
 	}
@@ -401,13 +434,7 @@ export class Buses {
 	 * clear of every other bus (not `id`): where it is at `t` (s), when this one stops there, and where it stands at the
 	 * end of its line. Where a bus arriving stops, behind those already there. Undefined where no cut is clear.
 	 */
-	clear(line, id, t) {
-		// (A bus fading out counts till it has gone: one given up, held up, may be heard again where it stands.)
-		const others = [...this.tracks].filter(([key, k]) => key !== id && (k.gone === undefined || k.gone > t)).map(([, k]) => k.line)
-		// (Where they end, and where they are from t on, while lines are final, FREEZE_S and a little: a bus fading in may
-		// not be put where another is already on its way to.)
-		const ends = [...others.map((l) => l.at(-1).slice(1))]
-		for (let tm = t; tm <= t + FREEZE_S + 30; tm += 5) for (const l of others) { const p = placeAt(l, tm); if (p) ends.push(p) }
+	clear(line, id, t, ends = this.taken(id, t, line.at(-1))) {
 		const clearOf = (p) => ends.every((e) => Math.hypot(e[0] - p[0], e[1] - p[1]) >= 2 * BUS_HALF_M + APART_M)
 		const total = lengthOf(line)
 		for (let back = 0; back <= Math.min(QUEUE_M, total); back++) {
@@ -428,6 +455,29 @@ export class Buses {
 			if (clearOf(out.at(-1))) return out
 		}
 		return undefined
+	}
+
+	/**
+	 * Where the buses other than `id` are kept from (clear): where their lines end, and where they are from t (s) on while
+	 * lines are final, FREEZE_S and a little (a bus fading in may not be put where another is already on its way to),
+	 * those within TAKEN_M of `p` only. A bus fading out counts till it has gone (one given up, held up, may be heard
+	 * again where it stands).
+	 */
+	taken(id, t, p) {
+		const ends = []
+		for (const [key, k] of this.tracks) {
+			if (key === id || !(k.gone === undefined || k.gone > t)) continue
+			const l = k.line
+			const end = l.at(-1)
+			const near = Math.hypot(end[1] - p[0], end[2] - p[1]) < TAKEN_M || l.some((q) => q[0] >= t - 5 && Math.hypot(q[1] - p[0], q[2] - p[1]) < TAKEN_M)
+			if (!near) continue
+			ends.push(end.slice(1))
+			for (let tm = t; tm <= t + FREEZE_S + 30; tm += 5) {
+				const q = placeAt(l, tm)
+				if (q) ends.push(q)
+			}
+		}
+		return ends
 	}
 
 	/**
@@ -508,7 +558,7 @@ export class Buses {
 	 * later, are kept clear of as they are; one fading in where a bus will then stand is taken away (its next report
 	 * places it again).
 	 */
-	driveAll(shown) {
+	startDrive(shown) {
 		const freeze = shown + FREEZE_S
 		const driving = []
 		for (const k of this.tracks.values()) {
@@ -524,10 +574,15 @@ export class Buses {
 			}
 			driving.push(k)
 		}
-		if (!driving.length) return
+		if (!driving.length) return undefined
 		const fixed = [...this.tracks.values()].filter((k) => !driving.includes(k)).map((k) => ({ line: k.line, hdg: k.hdg, until: untilOf(k), k }))
 		// (All from `freeze`: one standing since before sets off from there at the soonest.)
-		const driven = simulate(driving.map((k) => ({ id: k, pts: k.plan.pts, turns: k.plan.turns, v0: k.line.at(-1)[0] === freeze ? k.plan.v0 : 0, go: Math.max(k.plan.go, freeze), due: k.plan.due, turnS: TURN_S, order: k.n, hdg: k.hdg, held: k.held ?? 0 })), fixed, { t0: freeze, placeAt, mayPass: (x, y) => !atStation([x, y]) })
+		const steps = simulateSteps(driving.map((k) => ({ id: k, pts: k.plan.pts, turns: k.plan.turns, v0: k.line.at(-1)[0] === freeze ? k.plan.v0 : 0, go: Math.max(k.plan.go, freeze), due: k.plan.due, turnS: TURN_S, order: k.n, hdg: k.hdg, held: k.held ?? 0 })), fixed, { t0: freeze, placeAt, mayPass: (x, y) => !atStation([x, y]) })
+		return { steps, driving, fixed, freeze, shown }
+	}
+
+	/** Puts the buses' drive (startDrive's `run`) into their lines, once it is done (`driven`, by track). */
+	finishDrive({ driving, fixed, freeze, shown }, driven) {
 		for (const k of driving) {
 			const d = driven.get(k)
 			const startT = k.line.at(-1)[0]
@@ -591,173 +646,235 @@ export class Buses {
 	}
 
 	/** Takes in one answer of the feed (feeds.buses: [{ id, x, y, brg, t (ms) }]) at `now` (ms). */
+	/** The road graph `g`, once built, and the bus station's lanes in it. */
+	built(g) {
+		this.g = g
+		/** The pieces of road that are the bus station's lanes. */
+		this.lanes = g.segs.filter((s) => g.against.has(`${s.a}>${s.b}`) || g.against.has(`${s.b}>${s.a}`))
+		this.building = undefined
+	}
+
+	/** Takes in one answer of the feed and does all that follows from it: the local server's way (see receive and work). */
 	take(reports, now, feedAt = now) {
+		this.receive(reports, now, feedAt)
+		this.work()
+	}
+
+	/** Takes in one answer of the feed (`reports`, at `now` ms, the feed's own time `feedAt`), to be worked through by work(). */
+	receive(reports, now, feedAt = now) {
 		this.heard = now
 		this.feedAt = feedAt
-		const shown = now / 1000 - this.delay
-		for (const r of reports) {
-			if (!(r.t >= now - HOLD_S * 1000 && r.t <= now + 60_000)) continue
-			// (A few dozen are in the map's box at a time; this many is a feed gone wrong.)
-			if (!this.tracks.has(r.id) && this.tracks.size >= MAX_TRACKS) continue
-			const ts = r.t / 1000
-			let k = this.tracks.get(r.id)
-			const faded = k && shown + MARGIN_S > k.ts / 1000 + HOLD_S - 5
-			// A bus going where the roads do not lead (or from there) fades out where it was drawn, to come in again.
-			const retire = () => {
-				// (Stopping where its line is final, FREEZE_S ahead: nothing drives it on from there.)
-				cutAt(k, shown + FREEZE_S)
-				k.gone = Math.max(k.line.at(-1)[0], shown + MARGIN_S) + 3
-				this.tracks.set(r.id + '#' + k.n, k)
-				this.tracks.delete(r.id)
-				k = undefined
-			}
-			// At the bus station: north of its north canopy, in the row along it (it fades out and in there, as no lane
-			// leads to it, rather than drive across the canopy); else in a lane, at its route's bay where it has one.
-			const station = atStation([r.x, r.y])
-			if (station === 'north') {
-				if (k && !faded && k.at.north) {
-					k.ts = Math.max(k.ts, r.t)
-					continue
-				}
-				if (k && !faded) retire()
-				const t0 = Math.max(ts, shown + MARGIN_S)
-				const p = this.northSlot([r.x, r.y], r.id, t0)
-				if (!p) continue
-				this.tracks.set(r.id, { n: ++this.count, reg: r.id, line: [[t0, ...p]], at: { p, north: true }, ts: r.t, hdg: NORTH.hdg, route: r.route })
-				continue
-			}
-			if (k && !faded && k.at.north && r.t > k.ts) retire()
-			const bay = station === 'lanes' && this.bayOf(r.route ?? k?.route)
-			const near = station === 'lanes' ? snaps(this.g, ...(bay ? bay.stop : [r.x, r.y]), this.lanes) : snaps(this.g, r.x, r.y)
-			// Off every road of the map (near its edge, on a road it does not have, or in a yard): not drawn there.
-			if (near[0].cls === undefined) continue
-			let at = near[0]
-			const inLane = station === 'lanes'
-			// Where it is first heard, on its side of the road for the way it faces: drawn from then, or from just ahead
-			// of the moment drawn if that is later (it fades in there).
-			const begin = () => {
-				// Along its road the way it faces, and behind any bus already standing there (no farther back than the road's
-				// point behind it).
-				// Full there, at the nearest place with room (this.room).
-				const h = ((r.brg ?? 0) * Math.PI) / 180
-				// (Not before the lines are open, FREEZE_S ahead: then the buses already on their way keep clear of it.)
-				const t0 = Math.max(ts, shown + FREEZE_S)
-				const lane = (c) => {
-					const [A, B] = [this.g.pts[c.a], this.g.pts[c.b]]
-					// (On a road one way, as the station's lanes are, the way it goes.)
-					const oneWay = this.g.against.has(`${c.a}>${c.b}`) || this.g.against.has(`${c.b}>${c.a}`)
-					const ahead = oneWay ? !this.g.against.has(`${c.a}>${c.b}`) : (B[0] - A[0]) * Math.sin(h) + (B[1] - A[1]) * Math.cos(h) >= 0
-					// (Where it is is the node itself, as a bay's stop is, that node once.)
-					const back = backFrom(this.g, ahead ? c.a : c.b, ahead ? c.b : c.a)
-					const near = Math.hypot(back.at(-1)[0] - c.p[0], back.at(-1)[1] - c.p[1]) < CLOSE_M
-					return laneOffset(near && back.length > 1 ? back : [...back, c.p], c.cls)
-				}
-				let line = this.clear(lane(at), r.id, t0)
-				if (!line)
-					for (const c of this.room(at.p, inLane))
-						if ((line = this.clear(lane(c), r.id, t0))) {
-							at = c
-							break
-						}
-				// (With no room anywhere near, not drawn yet: a later report may find some.)
-				if (!line) return
-				const drawn = line
-				const p = drawn.at(-1)
-				// (In the station's lanes it faces along its lane, whatever way it was reported facing.)
-				const q = drawn.at(-2)
-				// (Along its lane, which runs the way it was reported facing, or the way a one-way road goes: never across it.)
-				const hdg = laneWay(p) ?? (q && Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.1 ? (Math.atan2(p[0] - q[0], p[1] - q[1]) * 180) / Math.PI : (r.brg ?? 0))
-				this.tracks.set(r.id, { n: ++this.count, reg: r.id, line: [[t0, ...p]], at, ts: r.t, hdg, route: r.route })
-			}
-			// (One that has faded out, or is about to, comes back as a new bus, fading in.)
-			if (!k || faded) {
-				begin()
-				continue
-			}
-			if (r.t <= k.ts) continue
-			const dt = (r.t - k.ts) / 1000
-			k.ts = r.t
-			k.route = r.route ?? k.route
-			const lastDrawn = k.line.at(-1)
-			// Its speed since its last report, for the corridor's: only while it moved (a bus standing may be laid over
-			// anywhere, not held up; one held up still moves, slowly), and not at a stop.
-			const onCorridor = CORRIDOR.has(k.at.cls) && CORRIDOR.has(at.cls) && ![k.at.p, at.p].some(([x, y]) => BUS_STOPS.some(([sx, sy]) => Math.hypot(x - sx, y - sy) < BUS_STOP_M))
-			// (In the station's lanes, which go east, a little west of where it stands is where it stands.)
-			const back = inLane && k.at.cls && at.p[0] < k.at.p[0] && at.p[0] > k.at.p[0] - NOISE_BACK_M && Math.abs(at.p[1] - k.at.p[1]) < 3
-			const still = back || Math.hypot(at.p[0] - k.at.p[0], at.p[1] - k.at.p[1]) < STILL_M
-			if (onCorridor && !still && dt >= CORRIDOR_DT[0] && dt <= CORRIDOR_DT[1]) {
-				const v = lengthOf(route(this.g, k.at, at)) / dt
-				if (v < CORRIDOR_MOST) this.speeds.push({ t: r.t, v })
-			}
-			while (this.speeds.length && this.speeds[0].t < now - CORRIDOR_KEEP_MS) this.speeds.shift()
-			if (still) continue
-			// Its line past FREEZE_S ahead of the moment drawn is planned again: cut there, at the speed it had there; the way
-			// it was going from there (`tail`) comes first in the new way.
-			let { v0, tail } = cutAt(k, shown + FREEZE_S)
-			// (And the way its last drive did not get to, held up: its line ends short of where it was going. Heard twice in
-			// one answer, the new way from the first comes first.)
-			if (k.rest) tail.push(...k.rest.slice(1))
-			if (k.plan) {
-				tail = k.plan.pts.slice(1)
-				v0 = k.plan.v0
-			}
-			const from = k.line.at(-1)
-			const last = tail.length ? [k.line.at(-1)[0], ...tail.at(-1)] : lastDrawn
-			// The roads from the last place to this one, cut where they turn back on themselves (a U-turn): each part on
-			// its own left, each starting from where the last ended (the first from where it was last drawn).
-			// (On the nearest road the roads lead to: a road mapped on its own, not joined at its ends, leads nowhere.)
-			let way
-			let avoid
-			for (const n of near) {
-				way = route(this.g, k.at, n, (avoid ??= this.avoiding(r.id)))
-				at = n
-				if (!straight(way, k.at, n)) break
-			}
-			this.legs.n++
-			// With no road between (one the map does not have), it fades out where it is and in where it now is.
-			if (straight(way, k.at, at)) {
-				this.legs.straight++
-				this.straights.push({ t: r.t, from: k.at.p, to: at.p, cls: [k.at.cls, at.cls] })
-				if (this.straights.length > STRAIGHTS_KEPT) this.straights.shift()
-				cutAt(k, shown + FREEZE_S)
-				k.gone = Math.max(k.line.at(-1)[0], shown + MARGIN_S) + 3
-				this.tracks.set(r.id + '#' + k.n, k)
-				at = near[0]
-				begin()
-				continue
-			}
-			// It stops behind any bus already standing where it is going (when it would get there, roughly); with no room
-			// there, at the nearest place that has room (this.room), by the roads.
-			const legFrom = (w, c) => withTail([from[1], from[2]], tail, this.leg(w, c, k, last).pts)
-			// (Where a bus stands there, it stops behind it, as it drives: driveAll.)
-			const { pts, turns } = legFrom(way, at)
-			const length = lengthOf(pts)
-			const stands = turns.size * TURN_S
-			// Setting off from standing back the way it came, it stands TURN_S to turn round first.
-			let start = Math.max(from[0], shown + MARGIN_S)
-			const before = k.line.findLast((p) => Math.hypot(p[1] - from[1], p[2] - from[2]) > 1)
-			const out = pts.find((p) => Math.hypot(p[0] - from[1], p[1] - from[2]) > 1)
-			if (!tail.length && before && out && backs([before[1], before[2]], pts[0], out)) start = Math.max(start, from[0] + TURN_S)
-			// Where a bus stands still where it would turn round (one laid over at a road's end), it turns short of it,
-			// back along the way it came, as far as that way allows.
-			const laid = [...this.tracks].filter(([key, o]) => key !== r.id && o.gone === undefined).map(([, o]) => o.line.at(-1))
-			// (Only the turns still on the way: cut short, it may stop before some.)
-			for (const i of turns) {
-				if (i >= pts.length - 1) continue
-				const [a, p] = [pts[i - 1], pts[i]]
-				const room = 2 * BUS_HALF_M + APART_M
-				const there = laid.find((e) => Math.hypot(e[1] - p[0], e[2] - p[1]) < room)
-				if (!there) continue
-				const back = Math.hypot(p[0] - a[0], p[1] - a[1])
-				const need = Math.min(back - 0.5, room - Math.hypot(there[1] - p[0], there[2] - p[1]) + 0.5)
-				if (need > 0) pts[i] = [p[0] + ((a[0] - p[0]) * need) / back, p[1] + ((a[1] - p[1]) * need) / back]
-			}
-			// Driven with all the others once every report is in (driveAll).
-			k.plan = { pts, turns: new Set([...turns].filter((i) => i < pts.length - 1)), v0: start === from[0] ? v0 : 0, go: start, due: ts, length, stands, from: from[0] }
+		this.queue.push({ reports: [...reports], now, i: 0 })
+	}
 
-			k.at = at
+	/**
+	 * Works through what has been received, at most `budget` units: a report is WORK_PER_REPORT, a step of the drive one a
+	 * bus it moves (so that a Worker's alarm, whose clock does not move while it runs, can do a bounded part); `now` (ms)
+	 * when that is later than the answer came. Returns whether anything is left.
+	 */
+	work(budget = Infinity, now) {
+		let spent = 0
+		while (spent < budget) {
+			// (The road graph first, a part at a time, where it is built lazily.)
+			if (this.building) {
+				const { value, done } = this.building.next()
+				if (done) this.built(value)
+				spent += WORK_PER_GRAPH_PART
+				continue
+			}
+			if (this.run) {
+				const { value, done } = this.run.steps.next()
+				if (done) {
+					this.finishDrive(this.run, value)
+					this.run = undefined
+				} else spent += Math.max(1, value)
+				continue
+			}
+			const pull = this.queue[0]
+			if (!pull) return false
+			const shown = pull.now / 1000 - this.delay
+			if (pull.i < pull.reports.length) {
+				this.takeOne(pull.reports[pull.i++], pull.now, shown)
+				spent += WORK_PER_REPORT
+				continue
+			}
+			this.queue.shift()
+			// (From the moment drawn now, where this runs later than the answer came: a page draws ahead of it.)
+			this.run = this.startDrive(Math.max(shown, (now ?? pull.now) / 1000 - this.delay))
+			spent += WORK_PER_REPORT
 		}
-		this.driveAll(shown)
+		return this.busy()
+	}
+
+	/** Whether work() has anything left to do. */
+	busy() {
+		return !!(this.building || this.run || this.queue.length)
+	}
+
+	/** Takes in report `r` of an answer that came at `now` (ms), the moment drawn then being `shown` (s). */
+	takeOne(r, now, shown) {
+		if (!(r.t >= now - HOLD_S * 1000 && r.t <= now + 60_000)) return
+		// (A few dozen are in the map's box at a time; this many is a feed gone wrong.)
+		if (!this.tracks.has(r.id) && this.tracks.size >= MAX_TRACKS) return
+		const ts = r.t / 1000
+		let k = this.tracks.get(r.id)
+		const faded = k && shown + MARGIN_S > k.ts / 1000 + HOLD_S - 5
+		// A bus going where the roads do not lead (or from there) fades out where it was drawn, to come in again.
+		const retire = () => {
+			// (Stopping where its line is final, FREEZE_S ahead: nothing drives it on from there.)
+			cutAt(k, shown + FREEZE_S)
+			k.gone = Math.max(k.line.at(-1)[0], shown + MARGIN_S) + 3
+			this.tracks.set(r.id + '#' + k.n, k)
+			this.tracks.delete(r.id)
+			k = undefined
+		}
+		// At the bus station: north of its north canopy, in the row along it (it fades out and in there, as no lane
+		// leads to it, rather than drive across the canopy); else in a lane, at its route's bay where it has one.
+		const station = atStation([r.x, r.y])
+		if (station === 'north') {
+			if (k && !faded && k.at.north) {
+				k.ts = Math.max(k.ts, r.t)
+				return
+			}
+			if (k && !faded) retire()
+			const t0 = Math.max(ts, shown + MARGIN_S)
+			const p = this.northSlot([r.x, r.y], r.id, t0)
+			if (!p) return
+			this.tracks.set(r.id, { n: ++this.count, reg: r.id, line: [[t0, ...p]], at: { p, north: true }, ts: r.t, hdg: NORTH.hdg, route: r.route })
+			return
+		}
+		if (k && !faded && k.at.north && r.t > k.ts) retire()
+		const bay = station === 'lanes' && this.bayOf(r.route ?? k?.route)
+		const near = station === 'lanes' ? snaps(this.g, ...(bay ? bay.stop : [r.x, r.y]), this.lanes) : snaps(this.g, r.x, r.y)
+		// Off every road of the map (near its edge, on a road it does not have, or in a yard): not drawn there.
+		if (near[0].cls === undefined) return
+		let at = near[0]
+		const inLane = station === 'lanes'
+		// Where it is first heard, on its side of the road for the way it faces: drawn from then, or from just ahead
+		// of the moment drawn if that is later (it fades in there).
+		const begin = () => {
+			// Along its road the way it faces, and behind any bus already standing there (no farther back than the road's
+			// point behind it).
+			// Full there, at the nearest place with room (this.room).
+			const h = ((r.brg ?? 0) * Math.PI) / 180
+			// (Not before the lines are open, FREEZE_S ahead: then the buses already on their way keep clear of it.)
+			const t0 = Math.max(ts, shown + FREEZE_S)
+			const lane = (c) => {
+				const [A, B] = [this.g.pts[c.a], this.g.pts[c.b]]
+				// (On a road one way, as the station's lanes are, the way it goes.)
+				const oneWay = this.g.against.has(`${c.a}>${c.b}`) || this.g.against.has(`${c.b}>${c.a}`)
+				const ahead = oneWay ? !this.g.against.has(`${c.a}>${c.b}`) : (B[0] - A[0]) * Math.sin(h) + (B[1] - A[1]) * Math.cos(h) >= 0
+				// (Where it is is the node itself, as a bay's stop is, that node once.)
+				const back = backFrom(this.g, ahead ? c.a : c.b, ahead ? c.b : c.a)
+				const near = Math.hypot(back.at(-1)[0] - c.p[0], back.at(-1)[1] - c.p[1]) < CLOSE_M
+				return laneOffset(near && back.length > 1 ? back : [...back, c.p], c.cls)
+			}
+			// (Where the others are, worked out once for every place tried.)
+			const taken = this.taken(r.id, t0, at.p)
+			let line = this.clear(lane(at), r.id, t0, taken)
+			if (!line)
+				for (const c of this.room(at.p, inLane))
+					if ((line = this.clear(lane(c), r.id, t0, taken))) {
+						at = c
+						break
+					}
+			// (With no room anywhere near, not drawn yet: a later report may find some.)
+			if (!line) return
+			const drawn = line
+			const p = drawn.at(-1)
+			// (In the station's lanes it faces along its lane, whatever way it was reported facing.)
+			const q = drawn.at(-2)
+			// (Along its lane, which runs the way it was reported facing, or the way a one-way road goes: never across it.)
+			const hdg = laneWay(p) ?? (q && Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.1 ? (Math.atan2(p[0] - q[0], p[1] - q[1]) * 180) / Math.PI : (r.brg ?? 0))
+			this.tracks.set(r.id, { n: ++this.count, reg: r.id, line: [[t0, ...p]], at, ts: r.t, hdg, route: r.route })
+		}
+		// (One that has faded out, or is about to, comes back as a new bus, fading in.)
+		if (!k || faded) {
+			begin()
+			return
+		}
+		if (r.t <= k.ts) return
+		const dt = (r.t - k.ts) / 1000
+		k.ts = r.t
+		k.route = r.route ?? k.route
+		const lastDrawn = k.line.at(-1)
+		// Its speed since its last report, for the corridor's: only while it moved (a bus standing may be laid over
+		// anywhere, not held up; one held up still moves, slowly), and not at a stop.
+		const onCorridor = CORRIDOR.has(k.at.cls) && CORRIDOR.has(at.cls) && ![k.at.p, at.p].some(([x, y]) => BUS_STOPS.some(([sx, sy]) => Math.hypot(x - sx, y - sy) < BUS_STOP_M))
+		// (In the station's lanes, which go east, a little west of where it stands is where it stands.)
+		const back = inLane && k.at.cls && at.p[0] < k.at.p[0] && at.p[0] > k.at.p[0] - NOISE_BACK_M && Math.abs(at.p[1] - k.at.p[1]) < 3
+		const still = back || Math.hypot(at.p[0] - k.at.p[0], at.p[1] - k.at.p[1]) < STILL_M
+		if (onCorridor && !still && dt >= CORRIDOR_DT[0] && dt <= CORRIDOR_DT[1]) {
+			const v = lengthOf(route(this.g, k.at, at)) / dt
+			if (v < CORRIDOR_MOST) this.speeds.push({ t: r.t, v })
+		}
+		while (this.speeds.length && this.speeds[0].t < now - CORRIDOR_KEEP_MS) this.speeds.shift()
+		if (still) return
+		// Its line past FREEZE_S ahead of the moment drawn is planned again: cut there, at the speed it had there; the way
+		// it was going from there (`tail`) comes first in the new way.
+		let { v0, tail } = cutAt(k, shown + FREEZE_S)
+		// (And the way its last drive did not get to, held up: its line ends short of where it was going. Heard twice in
+		// one answer, the new way from the first comes first.)
+		if (k.rest) tail.push(...k.rest.slice(1))
+		if (k.plan) {
+			tail = k.plan.pts.slice(1)
+			v0 = k.plan.v0
+		}
+		const from = k.line.at(-1)
+		const last = tail.length ? [k.line.at(-1)[0], ...tail.at(-1)] : lastDrawn
+		// The roads from the last place to this one, cut where they turn back on themselves (a U-turn): each part on
+		// its own left, each starting from where the last ended (the first from where it was last drawn).
+		// (On the nearest road the roads lead to: a road mapped on its own, not joined at its ends, leads nowhere.)
+		let way
+		let avoid
+		for (const n of near) {
+			way = route(this.g, k.at, n, (avoid ??= this.avoiding(r.id)))
+			at = n
+			if (!straight(way, k.at, n)) break
+		}
+		this.legs.n++
+		// With no road between (one the map does not have), it fades out where it is and in where it now is.
+		if (straight(way, k.at, at)) {
+			this.legs.straight++
+			this.straights.push({ t: r.t, from: k.at.p, to: at.p, cls: [k.at.cls, at.cls] })
+			if (this.straights.length > STRAIGHTS_KEPT) this.straights.shift()
+			cutAt(k, shown + FREEZE_S)
+			k.gone = Math.max(k.line.at(-1)[0], shown + MARGIN_S) + 3
+			this.tracks.set(r.id + '#' + k.n, k)
+			at = near[0]
+			begin()
+			return
+		}
+		// It stops behind any bus already standing where it is going (when it would get there, roughly); with no room
+		// there, at the nearest place that has room (this.room), by the roads.
+		const legFrom = (w, c) => withTail([from[1], from[2]], tail, this.leg(w, c, k, last).pts)
+		// (Where a bus stands there, it stops behind it, as it drives: startDrive.)
+		const { pts, turns } = legFrom(way, at)
+		const length = lengthOf(pts)
+		const stands = turns.size * TURN_S
+		// Setting off from standing back the way it came, it stands TURN_S to turn round first.
+		let start = Math.max(from[0], shown + MARGIN_S)
+		const before = k.line.findLast((p) => Math.hypot(p[1] - from[1], p[2] - from[2]) > 1)
+		const out = pts.find((p) => Math.hypot(p[0] - from[1], p[1] - from[2]) > 1)
+		if (!tail.length && before && out && backs([before[1], before[2]], pts[0], out)) start = Math.max(start, from[0] + TURN_S)
+		// Where a bus stands still where it would turn round (one laid over at a road's end), it turns short of it,
+		// back along the way it came, as far as that way allows.
+		const laid = [...this.tracks].filter(([key, o]) => key !== r.id && o.gone === undefined).map(([, o]) => o.line.at(-1))
+		// (Only the turns still on the way: cut short, it may stop before some.)
+		for (const i of turns) {
+			if (i >= pts.length - 1) continue
+			const [a, p] = [pts[i - 1], pts[i]]
+			const room = 2 * BUS_HALF_M + APART_M
+			const there = laid.find((e) => Math.hypot(e[1] - p[0], e[2] - p[1]) < room)
+			if (!there) continue
+			const back = Math.hypot(p[0] - a[0], p[1] - a[1])
+			const need = Math.min(back - 0.5, room - Math.hypot(there[1] - p[0], there[2] - p[1]) + 0.5)
+			if (need > 0) pts[i] = [p[0] + ((a[0] - p[0]) * need) / back, p[1] + ((a[1] - p[1]) * need) / back]
+		}
+		// Driven with all the others once every report is in (startDrive).
+		k.plan = { pts, turns: new Set([...turns].filter((i) => i < pts.length - 1)), v0: start === from[0] ? v0 : 0, go: start, due: ts, length, stands, from: from[0] }
+
+		k.at = at
 	}
 
 	/**

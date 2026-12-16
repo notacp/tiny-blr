@@ -21,6 +21,7 @@
 // --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
 // --speeds: only the buses' speeds on the corridor (src/buses.mjs), by hour of the day in India: how many, and their
 // quartiles (m/s); nothing is drawn. For the traffic's free-flow speed (src/pacing.mjs).
+// --pieces N: the buses' work done N units every 100 ms, as the Worker's alarms do it (worker/field.mjs).
 // --hosted: the page as hosted: answers up to 30 s old, fetched every 15 s, drawn that much further behind.
 // --worst: the first 40 of what must not be, each with its time, bus and place (all of them with ONLY=text, those
 // whose line has that text). --line busN: that bus's line as last sent, for finding out why it is drawn as it is.
@@ -165,6 +166,8 @@ if (rest.includes('--line')) {
 	console.log(JSON.stringify(k))
 	process.exit(0)
 }
+/** --pieces N: the buses' work done N units every 100 ms (Buses.receive and work), as the Worker's alarms do it. */
+const pieces = rest.includes('--pieces') ? +rest[rest.indexOf('--pieces') + 1] : 0
 const t0 = pulls[0].t
 const t1 = pulls.at(-1).t
 let next = 0
@@ -181,9 +184,12 @@ const worst = []
 const drawn = new Map()
 for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FRAME_S * 1000) {
 	while (next < pulls.length && pulls[next].t <= now) {
-		buses.take(reports(pulls[next]), pulls[next].t, pulls[next].feed)
+		if (pieces) buses.receive(reports(pulls[next]), pulls[next].t, pulls[next].feed)
+		else buses.take(reports(pulls[next]), pulls[next].t, pulls[next].feed)
 		next++
 	}
+	// (As a Worker does it: a part of the work every 100 ms, an alarm's.)
+	if (pieces) for (let k = 0; k < FRAME_S * 10; k++) buses.work(pieces, now + k * 100)
 	// Hosted, an answer is handed out up to KEPT_S after it was made and fetched every FETCH_S: the worst case, one as
 	// old as both, is taken.
 	if ((now - answerAt) / 1000 >= FETCH_S + KEPT_S) {

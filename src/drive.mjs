@@ -157,7 +157,19 @@ function onWay(b, [x, y], s) {
  * MOST_S, from where it is, or undefined, stuck: true where it gave up, held up HELD_MOST_S }. `mayPass(x, y)`: whether
  * a bus may pull out round another there.
  */
-export function simulate(buses, fixed, { t0, placeAt, mayPass = () => true }) {
+export function simulate(buses, fixed, opts) {
+	const steps = simulateSteps(buses, fixed, opts)
+	for (;;) {
+		const { value, done } = steps.next()
+		if (done) return value
+	}
+}
+
+/**
+ * `simulate`, a step at a time: a generator that yields after each step how many buses it moved (the work it did), and
+ * returns the result. So that a host with little time a turn (a Cloudflare Worker's alarms) can drive them over several.
+ */
+export function* simulateSteps(buses, fixed, { t0, placeAt, mayPass = () => true }) {
 	const all = buses.map((b) => ({ id: b.id, order: b.order ?? 0, ...prepare({ ...b, t0 }) }))
 	// Two already on each other at the start (each as its own earlier drive left it): the newer gives up at once.
 	for (const a of all)
@@ -235,6 +247,7 @@ export function simulate(buses, fixed, { t0, placeAt, mayPass = () => true }) {
 			mine.v = b.v
 		}
 		t += D.STEP
+		yield all.reduce((n, b) => n + (b.done ? 0 : 1), 0)
 		// Its points: not one a step while it stands (where a stand begins and ends is kept, marked).
 		for (const b of all) {
 			if (b.done && b.end !== t) continue
