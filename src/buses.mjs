@@ -29,6 +29,18 @@ const ROOM_TRIES = 60
 /** A bus whose middle is within this (m) of a piece of road stands on it; a way through it counts AVOID_M (m) longer. */
 const STANDS_ON_M = 4.5
 const AVOID_M = 400
+/**
+ * Of the buses on a Vayu Vajra route, this share is drawn as the diesel Volvo 8400 and the rest as the electric Switch
+ * EiV 12 (some 132 to 140 Volvos against 85 Switches for the airport, Deccan Herald, Aug 2025): nothing in the feed
+ * tells them apart, so each bus is one or the other by a number made from its registration, the same every time.
+ */
+const VOLVO_SHARE = 0.6
+/** A number from 0 to 1 made from `text`, the same every time (FNV-1a). */
+const share = (text) => {
+	let h = 2166136261
+	for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
+	return (h >>> 0) / 4294967296
+}
 /** No more buses than this are followed at once. */
 const MAX_TRACKS = 500
 /** The nearest this many roads to a report are tried, nearest first, for one the roads lead to from the last. */
@@ -225,9 +237,13 @@ const straight = (way, A, B) => way.length === 2 && A.cls !== undefined && B.cls
 const lengthOf = (line) => line.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - line[i][0], p[1] - line[i][1]), 0)
 
 export class Buses {
-	/** `delay`: how far behind now (s) buses are drawn; DELAY_S unless a replay tries another. */
-	constructor(roads, { delay = DELAY_S } = {}) {
+	/**
+	 * `delay`: how far behind now (s) buses are drawn; DELAY_S unless a replay tries another. `airport`: the route_ids of
+	 * the Vayu Vajra service (tools/data/bmtc-routes.mjs), for which type of bus to draw (typeOf).
+	 */
+	constructor(roads, { delay = DELAY_S, airport = [] } = {}) {
 		this.delay = delay
+		this.airport = new Set(airport)
 		this.g = graphOf(roads)
 		/** By registration: { n, line: [[t, x, y]], at (the last report's snapped place), ts (its time, ms), hdg (degrees, as first reported) }. */
 		this.tracks = new Map()
@@ -369,7 +385,7 @@ export class Buses {
 							break
 						}
 				const p = (line ?? lane(at)).at(-1)
-				this.tracks.set(r.id, { n: ++this.count, line: [[t0, ...p]], at, ts: r.t, hdg: r.brg ?? 0 })
+				this.tracks.set(r.id, { n: ++this.count, reg: r.id, line: [[t0, ...p]], at, ts: r.t, hdg: r.brg ?? 0, route: r.route })
 			}
 			// (One that has faded out, or is about to, comes back as a new bus, fading in.)
 			if (!k || shown + MARGIN_S > k.ts / 1000 + HOLD_S - 5) {
@@ -378,6 +394,7 @@ export class Buses {
 			}
 			if (r.t <= k.ts) continue
 			k.ts = r.t
+			k.route = r.route ?? k.route
 			const last = k.line.at(-1)
 			if (Math.hypot(at.p[0] - k.at.p[0], at.p[1] - k.at.p[1]) < STILL_M) continue
 			// The roads from the last place to this one, cut where they turn back on themselves (a U-turn): each part on
@@ -448,7 +465,17 @@ export class Buses {
 		}
 	}
 
-	/** What the page is sent at `now` (ms): { delay (s), list: [{ id, line: [[t, x, y]], hdg, until (s) }] }, no bus when the feed has gone quiet. */
+	/**
+	 * Which bus a track is drawn as: on a Vayu Vajra route the Volvo 8400 or the Switch EiV 12 (VOLVO_SHARE); on any other
+	 * route, or none, BMTC's commonest electric city bus, the Tata Starbus EV. Without the list of routes, the Switch.
+	 */
+	typeOf(k) {
+		if (!this.airport.size) return 'switch'
+		if (!this.airport.has(k.route)) return 'tata'
+		return share(k.reg) < VOLVO_SHARE ? 'volvo' : 'switch'
+	}
+
+	/** What the page is sent at `now` (ms): { delay (s), list: [{ id, line: [[t, x, y]], hdg, until (s), type }] }, no bus when the feed has gone quiet. */
 	snapshot(now) {
 		const shown = now / 1000 - this.delay
 		for (const [id, k] of this.tracks) if (shown > (k.gone ?? k.ts / 1000 + HOLD_S) + 60) this.tracks.delete(id)
@@ -459,7 +486,7 @@ export class Buses {
 			let i = 0
 			while (i < k.line.length - 1 && k.line[i + 1][0] < shown - 120) i++
 			if (i) k.line.splice(0, i)
-			list.push({ id: 'bus' + k.n, line: k.line.map(([t, x, y]) => [Math.round(t * 100) / 100, Math.round(x * 10) / 10, Math.round(y * 10) / 10]), hdg: k.hdg, until: k.gone ?? Math.max(k.ts / 1000, k.line.at(-1)[0]) + HOLD_S })
+			list.push({ id: 'bus' + k.n, line: k.line.map(([t, x, y]) => [Math.round(t * 100) / 100, Math.round(x * 10) / 10, Math.round(y * 10) / 10]), hdg: k.hdg, until: k.gone ?? Math.max(k.ts / 1000, k.line.at(-1)[0]) + HOLD_S, type: this.typeOf(k) })
 		}
 		return { delay: this.delay, list }
 	}

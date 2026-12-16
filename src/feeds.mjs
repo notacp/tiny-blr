@@ -195,7 +195,8 @@ export async function nowcast() {
 
 /**
  * BMTC's buses inside the map's box (BBOX), as reports in local metres: { buses: [{ id (the registration: for telling
- * buses apart, never sent to the page), x, y, brg (degrees), t (when it reported, ms) }], at (the feed's own time, ms) }.
+ * buses apart, never sent to the page), x, y, brg (degrees), t (when it reported, ms), route (its trip's routeId, the
+ * static GTFS's route_id, when it has one) }], at (the feed's own time, ms) }.
  * `ask` fetches as get() does; tests pass their own.
  */
 export async function buses(ask = get) {
@@ -211,7 +212,8 @@ export async function buses(ask = get) {
 		if (!Number.isFinite(p?.latitude) || !Number.isFinite(p?.longitude)) continue
 		if (p.longitude < BBOX[0] || p.latitude < BBOX[1] || p.longitude > BBOX[2] || p.latitude > BBOX[3]) continue
 		const [x, y] = toXY(p.latitude, p.longitude)
-		out.push({ id, x, y, brg: Number.isFinite(p.bearing) ? p.bearing : undefined, t })
+		const route = typeof v.trip?.routeId === 'string' && /^[\w:.-]{1,40}$/.test(v.trip.routeId) ? v.trip.routeId : undefined
+		out.push({ id, x, y, brg: Number.isFinite(p.bearing) ? p.bearing : undefined, t, route })
 	}
 	return { buses: out, at: Number(j?.header?.timestamp) * 1000 || Date.now() }
 }

@@ -18,7 +18,7 @@ const to = path.join(root, 'public/models/vehicles.json')
  * and the Switch bus (1,456).
  */
 const MOST_TRIANGLES = 1600
-const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_dzire', 'car_dzire_cab', 'bus_switch_eiv12', 'city_bus']
+const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_dzire', 'car_dzire_cab', 'bus_switch_eiv12', 'bus_volvo_8400', 'bus_tata_starbus_ev', 'city_bus']
 
 /**
  * The part a mesh is, by the name its model script gives it (tools/models/car_dzire.py, bus_switch_eiv12.py), for the

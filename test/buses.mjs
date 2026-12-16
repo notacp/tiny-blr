@@ -45,4 +45,11 @@ for (let t = before.line[0][0]; t <= drawnTo + 5; t += 1) assert.deepEqual(busAt
 assert.ok(after.line.length > before.line.length, 'the new leg is added')
 // The feed quiet for 10 minutes: no bus is drawn.
 assert.equal(buses.snapshot(now + 11 * 60_000).list.length, 0, 'none drawn once the feed is quiet')
+// Which bus is drawn: on a Vayu Vajra route the Volvo or the Switch (the same for a bus every time), else the Tata;
+// with no list of routes, the Switch.
+const typed = new Buses(roads, { airport: ['BMTC:vayu'] })
+typed.take([{ id: 'KA57F0001', x: 100, y: 2, t: T0, route: 'BMTC:vayu' }, { id: 'KA57F0002', x: 300, y: 2, t: T0, route: 'BMTC:city' }, { id: 'KA57F0003', x: 500, y: 2, t: T0 }], T0 + 60_000)
+const types = typed.snapshot(T0 + 60_000).list.map((b) => b.type)
+assert.ok(['volvo', 'switch'].includes(types[0]) && types[1] === 'tata' && types[2] === 'tata', `types ${types}`)
+assert.equal(new Buses(roads).typeOf({ reg: 'KA57F0001', route: 'BMTC:vayu' }), 'switch', 'no list: the Switch')
 console.log('buses: ok')

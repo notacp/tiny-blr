@@ -749,7 +749,7 @@ function frame(ts) {
 		const atStop = q.v < 0.05 && BUS_STOPS.some(([x, y]) => Math.hypot(q.x - x, q.y - y) < BUS_STOP_M)
 		const door = Math.max(0, Math.min(1, (busDoors.get(b.id) ?? 0) + ((atStop ? 1 : -1) * dt) / BUS_DOORS_S))
 		busDoors.set(b.id, door)
-		buses.push({ id: b.id, ...q, a, bend, braking: q.v < 0.05 || a < -0.3, signal: 0, door })
+		buses.push({ id: b.id, type: b.type, ...q, a, bend, braking: q.v < 0.05 || a < -0.3, signal: 0, door })
 		const way = busWay(b, busT)
 		if (way) ways.push(way)
 	}

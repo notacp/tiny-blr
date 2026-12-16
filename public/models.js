@@ -276,7 +276,9 @@ vec3 vehicleMoved(vec3 p) {
  * A road vehicle's steer, lean and dip: wheelbases (m) by fleet, the lean for a m/s² of sideways pull and the dip for
  * a m/s² of change of speed (rad), and the most of each (rad).
  */
-const WHEELBASE = { car_dzire: 2.45, cab: 2.45, bus: 6.32 }
+const WHEELBASE = { car_dzire: 2.45, cab: 2.45, bus_switch_eiv12: 6.32, bus_volvo_8400: 5.94, bus_tata_starbus_ev: 6.3 }
+/** BMTC's buses close up, by the type the server gives each (src/buses.mjs typeOf). */
+const BUS_SHAPES = { switch: 'bus_switch_eiv12', volvo: 'bus_volvo_8400', tata: 'bus_tata_starbus_ev' }
 const LEAN_PER = 0.02
 const DIP_PER = 0.008
 const STEER_MAX = 0.6
@@ -1018,11 +1020,12 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	const fleetOf = (v, s = 99) => {
 		const far = s < CAR_KINDS_FROM
 		if (v.kind === 'car') return far ? FAR_CAR : CAR_KINDS[carKind(v.colour * 1000)]
-		if (v.kind === 'cab' || v.kind === 'bus') return far ? (v.kind === 'bus' ? FAR_BUS : FAR_CAR) : v.kind
+		if (v.kind === 'bus') return far ? FAR_BUS : BUS_SHAPES[v.type] ?? BUS_SHAPES.switch
+		if (v.kind === 'cab') return far ? FAR_CAR : v.kind
 		return v.kind
 	}
-	for (const [kind, shape] of [...[...CAR_KINDS, FAR_CAR, FAR_BUS].map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_dzire_cab')], ['bus', vehicleShape('bus_switch_eiv12')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
-		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (kind === 'bus' || kind === FAR_BUS ? REAL_BUSES : 0))
+	for (const [kind, shape] of [...[...CAR_KINDS, FAR_CAR, FAR_BUS].map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_dzire_cab')], ...Object.values(BUS_SHAPES).map((k) => [k, vehicleShape(k)]), ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
+		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (Object.values(BUS_SHAPES).includes(kind) || kind === FAR_BUS ? REAL_BUSES : 0))
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
 		shape.setAttribute('motion', new THREE.InstancedBufferAttribute(new Float32Array(4 * n), 4))
 		shape.setAttribute('lamps', new THREE.InstancedBufferAttribute(new Float32Array(4 * n), 4))
@@ -1510,13 +1513,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const share = outShare(nowMs)
 				const b = view.bounds(120)
 				// The made-up vehicles where they are now, and BMTC's real buses where app.js has placed them (each a `bus`
-				// with a colour of its own, from its number).
+				// of the type the server gives it, in its own colours).
 				const shown = []
 				for (const v of traffic.vehicles) {
 					const at = vehicleAt(traffic, v, nowMs / 1000, share)
 					if (at && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) shown.push({ v, at })
 				}
-				for (const at of buses.slice(0, REAL_BUSES)) if (at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) shown.push({ v: { kind: 'bus', colour: ((parseInt(at.id.slice(3), 10) * 0.618) % 1 + 1) % 1, real: at.id }, at })
+				for (const at of buses.slice(0, REAL_BUSES)) if (at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]) shown.push({ v: { kind: 'bus', type: at.type, colour: 0, real: at.id }, at })
 				trafficShown = shown
 				const m = new THREE.Matrix4()
 				const q = new THREE.Quaternion()

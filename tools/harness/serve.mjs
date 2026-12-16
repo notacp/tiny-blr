@@ -68,14 +68,18 @@ if (process.env.BUSES) {
 	const { toXY } = await import(path.join(root, 'public/shared/geo.js'))
 	const { BBOX } = await import(path.join(root, 'src/config.mjs'))
 	const pulls = readFileSync(process.env.BUSES, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-	const tracker = new Buses(airport.roads)
+	let routes = []
+	try {
+		routes = JSON.parse(readFileSync(path.join(root, 'data/bmtc-routes.json'), 'utf8')).airport
+	} catch {}
+	const tracker = new Buses(airport.roads, { airport: routes })
 	// The recording's moment that the harness's `last` stands for.
 	const B0 = pulls[0].t + +(process.env.BUS_AT ?? 1200) * 1000
 	let k = 0
 	busesAt = (now) => {
 		const busNow = B0 + (now - last)
 		for (; k < pulls.length && pulls[k].t <= busNow; k++) {
-			const reports = pulls[k].buses.filter((b) => b.lon >= BBOX[0] && b.lon <= BBOX[2] && b.lat >= BBOX[1] && b.lat <= BBOX[3] && b.ts).map((b) => ({ id: b.id, ...Object.fromEntries(['x', 'y'].map((c, i) => [c, toXY(b.lat, b.lon)[i]])), brg: b.brg, t: b.ts }))
+			const reports = pulls[k].buses.filter((b) => b.lon >= BBOX[0] && b.lon <= BBOX[2] && b.lat >= BBOX[1] && b.lat <= BBOX[3] && b.ts).map((b) => ({ id: b.id, ...Object.fromEntries(['x', 'y'].map((c, i) => [c, toXY(b.lat, b.lon)[i]])), brg: b.brg, t: b.ts, route: b.route }))
 			tracker.take(reports, pulls[k].t, pulls[k].feed)
 		}
 		const snap = tracker.snapshot(busNow)

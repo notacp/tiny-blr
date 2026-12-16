@@ -231,7 +231,8 @@ const nowcast = guarded('nowcast', async () => {
 })
 
 /** BMTC's buses round the airport (src/buses.mjs), asked once a minute while a page is open. */
-const buses = airport ? new Buses(airport.roads) : undefined
+// (Which routes are the airport's Vayu Vajra service: data/bmtc-routes.json, made by tools/data/bmtc-routes.mjs.)
+const buses = airport ? new Buses(airport.roads, { airport: (await readJson('bmtc-routes.json'))?.airport }) : undefined
 let busesAsked = 0
 const busFeed = guarded('buses', async () => {
 	if (Date.now() - busesAsked < BUSES_FLOOR_MS) return
