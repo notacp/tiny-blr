@@ -527,13 +527,14 @@ export class Buses {
 		if (!driving.length) return
 		const fixed = [...this.tracks.values()].filter((k) => !driving.includes(k)).map((k) => ({ line: k.line, hdg: k.hdg, until: untilOf(k), k }))
 		// (All from `freeze`: one standing since before sets off from there at the soonest.)
-		const driven = simulate(driving.map((k) => ({ id: k, pts: k.plan.pts, turns: k.plan.turns, v0: k.line.at(-1)[0] === freeze ? k.plan.v0 : 0, go: Math.max(k.plan.go, freeze), due: k.plan.due, turnS: TURN_S, order: k.n, hdg: k.hdg })), fixed, { t0: freeze, placeAt, mayPass: (x, y) => !atStation([x, y]) })
+		const driven = simulate(driving.map((k) => ({ id: k, pts: k.plan.pts, turns: k.plan.turns, v0: k.line.at(-1)[0] === freeze ? k.plan.v0 : 0, go: Math.max(k.plan.go, freeze), due: k.plan.due, turnS: TURN_S, order: k.n, hdg: k.hdg, held: k.held ?? 0 })), fixed, { t0: freeze, placeAt, mayPass: (x, y) => !atStation([x, y]) })
 		for (const k of driving) {
 			const d = driven.get(k)
 			const startT = k.line.at(-1)[0]
 			// (Its own line from where it now ends: standing till `freeze`, if it ended before.)
 			k.line.push(...d.line.filter((p) => p[0] > startT + 1e-6))
 			k.rest = d.rest
+			k.held = d.held
 			faceAtEnd(k)
 			// (Given up, held up too long: it fades out there; its next report brings it in again where it was heard.)
 			if (d.stuck) {
@@ -779,7 +780,12 @@ export class Buses {
 			// Only what is left to draw, from the last point before the moment drawn (a page may be a minute further behind).
 			let i = 0
 			while (i < k.line.length - 1 && k.line[i + 1][0] < shown - 120) i++
-			if (i) k.line.splice(0, i)
+			// (And the last point a metre or more back from there, for the way it came in: a bus standing a long while faces
+			// that way.)
+			const p = k.line[i]
+			let j = i
+			while (j > 0 && Math.hypot(k.line[j][1] - p[1], k.line[j][2] - p[2]) < 1) j--
+			if (j) k.line.splice(0, j)
 			list.push({ id: 'bus' + k.n, line: k.line.map(([t, x, y]) => [Math.round(t * 100) / 100, Math.round(x * 10) / 10, Math.round(y * 10) / 10]), hdg: k.hdg, until: untilOf(k), type: this.typeOf(k) })
 		}
 		// (`routes`: BMTC's route list was used, for the page's credits.)

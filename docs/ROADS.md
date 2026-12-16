@@ -174,11 +174,14 @@ The page goes no closer than 7 CSS px a metre (`public/app.js` zoomAt: 12 screen
 - **Standing on each other:** 20.5 bus-seconds over 24 h, at turning places (the road at x 775 to 790, y 5 to 70; x
   -1030, y -560; x -132, y 158), where one bus is planned to turn round where another comes to stand later.
 - **Late legs:** 7% at 300 s (§3).
-- **Standing on each other:** 307.5 bus-seconds over 24 h (all overlaps 350, from 4,642 before the joint driving), in 7
-  pairs; the largest (146 s) a bus pulling up nose to nose with one standing at an angle.
-- **Late legs: 70%** (7% with the old constant speed): real pulling away, braking and bends take longer than the
+- **Standing on each other:** 80.5 bus-seconds over 24 h (all overlaps 156, from 4,642 before the joint driving).
+- **At the station:** askew 599 and across a canopy 210.5 bus-seconds (from 20.5 and 7.5 before the speed-up of 17 Dec,
+  which records stands exactly): a bus left standing 193 s angled at the middle lane's east end, buses queued round the
+  corner from the diagonal (natural, but the check counts them), and one at bay KIA7A facing the way it should not.
+- **Late legs: 51%** (7% with the old constant speed): real pulling away, braking and bends take longer than the
   reports' spacing allows on these roads, and backlog carries over. Buses are drawn that much further behind.
-- **CPU:** a pull's `take` now costs 23 ms median, 47 at p99, 74.5 at worst (it was 0.5 / 7.2 / 26): far over a
-  Worker's 10 ms. Most of it is the joint driving, which rebuilds every standing bus's body at every step.
+- **CPU:** a pull's `take` costs 2.7 ms median, 16.5 at p99, 52.8 at worst on this Mac (0.5 / 7.2 / 26 before the joint
+  driving; 23 / 47 / 74.5 before its speed-up). A Worker is slower: the tail is over its 10 ms. Next: a 1 s step, or the
+  drive split across alarms.
 - **The made-up traffic's pace** is one rate for every public road, from buses on a few trunk and primary roads.
 - **The station's paving** lets the canopies' baked shadows through only faintly; the shelters have no lamp at night.

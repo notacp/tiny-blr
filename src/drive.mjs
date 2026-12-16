@@ -63,7 +63,7 @@ const rect = (o, f) => ({ o, f, r: [f[1], -f[0]], a: HALF_L, b: HALF_W })
  * A bus to drive: along `pts` ([[x, y]], its lane, m) from time `t0` at speed `v0`, not moving before `go`, standing
  * `turnS` at each of `turns` (indices into pts) and stopping at the end, meaning to be there by `due` (s).
  */
-function prepare({ pts, turns = new Set(), t0, v0 = 0, go = t0, due, turnS = 4, hdg }) {
+function prepare({ pts, turns = new Set(), t0, v0 = 0, go = t0, due, turnS = 4, hdg, held = 0 }) {
 	const P = []
 	const turnAt = new Set([...turns].map((i) => pts[i] && pts[i][0].toFixed(2) + ',' + pts[i][1].toFixed(2)))
 	for (const p of pts) if (!P.length || Math.hypot(p[0] - P.at(-1)[0], p[1] - P.at(-1)[1]) > 0.01) P.push(p)
@@ -93,6 +93,8 @@ function prepare({ pts, turns = new Set(), t0, v0 = 0, go = t0, due, turnS = 4, 
 	}
 	const bus = { P, S, L: S.at(-1), stops, caps, due, go, turnS, s: 0, v: Math.max(0, Math.min(v0, D.VMAX)), side: 0, next: 0, standUntil: undefined, done: false }
 	bus.out = [[t0, ...at(bus, 0).slice(0, 2), true]]
+	// (How long it has been held up already, in earlier drives: giving up counts across them.)
+	bus.held = held
 	// (Until it moves it faces as the page draws it standing: `hdg`, the way it came in.)
 	if (hdg !== undefined && !(v0 > 0.1)) bus.f0 = [Math.sin((hdg * Math.PI) / 180), Math.cos((hdg * Math.PI) / 180)]
 	return bus
@@ -126,7 +128,15 @@ function bodyAt(b, s, side) {
 function onWay(b, [x, y], s) {
 	const { P, S } = b
 	let best
-	for (let i = 0; i < P.length - 1 && S[i] < s + D.LOOK_M; i++) {
+	// (From the piece 2 bus lengths back: a binary search, not a scan from the start.)
+	let lo = 0
+	let hi = P.length - 2
+	while (lo < hi) {
+		const m = (lo + hi) >> 1
+		if (S[m + 1] < s - 2 * HALF_L) lo = m + 1
+		else hi = m
+	}
+	for (let i = lo; i < P.length - 1 && S[i] < s + D.LOOK_M; i++) {
 		if (S[i + 1] < s - 2 * HALF_L) continue
 		const len = S[i + 1] - S[i] || 1
 		const d = [(P[i + 1][0] - P[i][0]) / len, (P[i + 1][1] - P[i][1]) / len]
@@ -192,13 +202,28 @@ export function simulate(buses, fixed, { t0, placeAt, mayPass = () => true }) {
 		}
 	const nearWay = (p) => p && all.some((b) => b.P.some(([x, y]) => Math.abs(x - p[0]) < D.LOOK_M && Math.abs(y - p[1]) < D.LOOK_M))
 	fixed = fixed.filter((o) => o.line.some((p) => p[1] > box[0] - D.LOOK_M && p[1] < box[2] + D.LOOK_M && p[2] > box[1] - D.LOOK_M && p[2] < box[3] + D.LOOK_M) && (o.line.length < 50 ? o.line.some((p) => nearWay([p[1], p[2]])) : true))
+	// Each driven bus's own box (its way, and LOOK_M round it): the buses it ever looks at are those that come into it.
+	for (const b of all) {
+		const xs = b.P.map((p) => p[0])
+		const ys = b.P.map((p) => p[1])
+		b.box = [Math.min(...xs) - D.LOOK_M, Math.min(...ys) - D.LOOK_M, Math.max(...xs) + D.LOOK_M, Math.max(...ys) + D.LOOK_M]
+	}
+	const inBox = (bx, x, y) => x > bx[0] && x < bx[2] && y > bx[1] && y < bx[3]
+	for (const b of all) {
+		b.cand = new Set()
+		for (const o of all) if (o !== b && !(o.box[0] > b.box[2] || b.box[0] > o.box[2] || o.box[1] > b.box[3] || b.box[1] > o.box[3])) b.cand.add(o)
+		for (const o of fixed) if (o.line.some((p) => p[0] >= t0 - 1 && inBox(b.box, p[1], p[2])) || inBox(b.box, ...(placeAt(o.line, t0) ?? [Infinity, Infinity]))) b.cand.add(o)
+	}
+	// (Those that stand the whole time, worked out once.)
+	const still = new Map()
+	for (const o of fixed) if (o.line.at(-1)[0] <= t0) still.set(o, fixedAt(o, t0))
 	let t = t0
 	for (let n = 0; n < D.MOST_S / D.STEP && all.some((b) => !b.done); n++) {
 		// Every body at t, the moving ones as they are now.
 		const bodies = []
 		for (const b of all) bodies.push({ who: b, body: bodyAt(b, b.s, b.side), v: b.v, stands: b.done || (b.v < 0.1 && t < b.go) })
 		for (const o of fixed) {
-			const f = fixedAt(o, t)
+			const f = still.has(o) ? (t > o.until ? undefined : still.get(o)) : fixedAt(o, t)
 			if (f) bodies.push({ who: o, ...f })
 		}
 		for (const b of all) {
@@ -210,16 +235,27 @@ export function simulate(buses, fixed, { t0, placeAt, mayPass = () => true }) {
 			mine.v = b.v
 		}
 		t += D.STEP
+		// Its points: not one a step while it stands (where a stand begins and ends is kept, marked).
 		for (const b of all) {
 			if (b.done && b.end !== t) continue
-			b.out.push([t, ...bodyAt(b, b.s, b.side).o, ...(b.mark ? [true] : [])])
+			const p = bodyAt(b, b.s, b.side).o
+			const last = b.out.at(-1)
+			if (!b.mark && !(b.done && b.end === t) && Math.hypot(p[0] - last[1], p[1] - last[2]) < 1e-6) {
+				last[3] = true
+				b.standTo = t
+				continue
+			}
+			if (b.standTo !== undefined) b.out.push([b.standTo, last[1], last[2], true])
+			b.standTo = undefined
+			b.out.push([t, ...p, ...(b.mark ? [true] : [])])
 			b.mark = false
 		}
 	}
+	for (const b of all) if (b.standTo !== undefined) b.out.push([b.standTo, b.out.at(-1)[1], b.out.at(-1)[2], true])
 	const result = new Map()
 	for (const b of all) {
 		const rest = b.done ? undefined : [bodyAt(b, b.s, 0).o, ...b.P.filter((_, i) => b.S[i] > b.s + 0.05)]
-		result.set(b.id, { line: keep(b.out), end: b.end ?? t, rest: b.stuck ? undefined : rest, stuck: b.stuck })
+		result.set(b.id, { line: keep(b.out), end: b.end ?? t, rest: b.stuck ? undefined : rest, stuck: b.stuck, held: b.done ? 0 : b.held })
 	}
 	return result
 }
@@ -254,7 +290,7 @@ function step(b, t, bodies) {
 	let lead
 	const [mx, my] = at(b, s)
 	for (const o of bodies) {
-		if (o.who === b) continue
+		if (o.who === b || !b.cand.has(o.who)) continue
 		const p = o.body.o
 		if (Math.abs(p[0] - mx) > D.LOOK_M + 15 || Math.abs(p[1] - my) > D.LOOK_M + 15) continue
 		const w = onWay(b, p, s)
@@ -305,7 +341,7 @@ function step(b, t, bodies) {
 		const mine = bodyAt(b, s2, side2)
 		const now = bodyAt(b, s, side)
 		for (const o of bodies) {
-			if (o.who === b || Math.hypot(o.body.o[0] - mine.o[0], o.body.o[1] - mine.o[1]) > 2 * HALF_L + 1) continue
+			if (o.who === b || !b.cand.has(o.who) || Math.hypot(o.body.o[0] - mine.o[0], o.body.o[1] - mine.o[1]) > 2 * HALF_L + 1) continue
 			const away = Math.hypot(mine.o[0] - o.body.o[0], mine.o[1] - o.body.o[1]) > Math.hypot(now.o[0] - o.body.o[0], now.o[1] - o.body.o[1]) + 0.01
 			if (overlap([mine], [o.body], -D.CLEAR_M) && !(overlap([now], [o.body], -D.CLEAR_M) && away)) {
 				s2 = s
@@ -350,7 +386,8 @@ function keep(line) {
 	for (let b = 2; b < line.length; b++) {
 		const [ta, xa, ya] = line[a]
 		const [tb, xb, yb] = line[b]
-		let fits = !line[b - 1][3]
+		// (A window of at most 60 points: a long, even run is kept as pieces, not checked whole each time.)
+		let fits = !line[b - 1][3] && b - a < 60
 		for (let i = a + 1; i < b && fits; i++) {
 			const k = (line[i][0] - ta) / (tb - ta || 1)
 			fits = Math.hypot(xa + (xb - xa) * k - line[i][1], ya + (yb - ya) * k - line[i][2]) <= D.KEEP_M

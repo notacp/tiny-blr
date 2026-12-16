@@ -668,8 +668,11 @@ export function busAt(b, t) {
 	if (hdg === undefined) {
 		const was = deg(behind())
 		const next = q ? deg(ahead(i + 1, [x, y])) : undefined
-		const k = q ? Math.max(0, Math.min(1, (t - (q[0] - TURN_S)) / TURN_S)) : 0
-		hdg = was === undefined ? next : next === undefined ? was : was + ((((next - was) % 360) + 540) % 360 - 180) * k
+		// (It turns where it stands only to turn round, back the way it came: a bus waiting, then going on round a corner,
+		// faces the way it came till it moves.)
+		const turn = was !== undefined && next !== undefined ? ((((next - was) % 360) + 540) % 360) - 180 : 0
+		const k = q && Math.abs(turn) > 90 ? Math.max(0, Math.min(1, (t - (q[0] - TURN_S)) / TURN_S)) : 0
+		hdg = was === undefined ? next : next === undefined ? was : was + turn * k
 	}
 	// How far it has come along its line (m), for its wheels, and its speed on this stretch (m/s; 0 standing).
 	let along = 0
