@@ -145,6 +145,11 @@ function fromPack(name) {
 	g.setAttribute('normal', new THREE.Float32BufferAttribute(v.n.map((h) => h / 100), 3))
 	g.setAttribute('color', new THREE.Float32BufferAttribute(v.c.flatMap((k) => [palette[k].r, palette[k].g, palette[k].b]), 3))
 	g.setIndex(v.i)
+	// The parts the road traffic's shader moves or lights (tools/models/pack.mjs partOf), and each wheel's middle (m).
+	if (v.k) {
+		g.setAttribute('part', new THREE.Float32BufferAttribute(v.k.map((k) => k >> 4), 1))
+		g.setAttribute('hub', new THREE.Float32BufferAttribute(v.k.flatMap((k) => ((k >> 4) === 1 || (k >> 4) === 2 ? v.hubs[k & 15].map((mm) => mm / 1000) : [0, 0, 0])), 3))
+	}
 	return g
 }
 

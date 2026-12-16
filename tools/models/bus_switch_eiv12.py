@@ -37,6 +37,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from common import DARK, GREY, RED, TYRE, beam, box, finish, prism, start, wheel  # noqa: E402
 from shell import band, folded, mirrored, patch, skin  # noqa: E402
 
+DOORWAY = '#d9d4c4'
 BLUE_BODY = '#2f63a8'
 WHITE_ROOF = '#eef0f0'
 LAMP = '#f6f1dc'
@@ -114,6 +115,8 @@ for name, a, b in (('door front', 4.15, 5.45), ('door middle', -0.85, 0.55)):
 	mid = (a + b) / 2
 	for k, (u, v) in enumerate(((a, mid), (mid, b))):
 		parts.append(box(f'{name} leaf {k}', (u + 0.02, SIDE - 0.3, 0.42), (v - 0.02, SIDE + 0.02, HEAD), DIVIDER, bevel=0.015))
+	# The doorway behind the leaves, pale as the lit inside and its step: it shows only when the page slides them apart.
+	parts.append(box(f'{name} way', (a + 0.04, SIDE - 0.28, 0.44), (b - 0.04, SIDE + 0.004, HEAD - 0.02), DOORWAY))
 # The roof's pods: batteries and the air-conditioning unit, to POD high.
 for x0, x1, w in ((-5.3, -2.2, 1.9), (-1.6, 0.8, 1.9), (1.4, 3.6, 1.6)):
 	parts.append(box(f'roof pod {x0}', (x0, -w / 2, ROOF - 0.05), (x1, w / 2, POD), WHITE_ROOF if x0 > 1 else GREY, bevel=0.1))

@@ -17,6 +17,7 @@
 import { pace, reached, along, facing } from './pace.js'
 import { field, cornersOf } from './shared/laws.js'
 import { overlap } from './shared/footprint.js'
+import { toXY } from './shared/geo.js'
 
 /** Vehicles per km in each direction, and speed in m/s, by road class. */
 const ROADS = {
@@ -457,6 +458,30 @@ export function vehicleAt(traffic, c, t, share) {
 	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade, s }
 }
 
+/** How far ahead (m) a vehicle looks for a bend to signal, and how sharp a bend there must be (rad) for its indicator. */
+const SIGNAL_M = 25
+const SIGNAL_RAD = 0.4
+/** The signed turn (rad) from way `f` to way `g`, both [dx, dy]: positive to the left. */
+const turnOf = (f, g) => Math.atan2(f[0] * g[1] - f[1] * g[0], f[0] * g[0] + f[1] * g[1])
+
+/**
+ * How vehicle `c`, at `at` (vehicleAt's), is moving, for drawing its wheels, body and lamps (public/models.js): { s:
+ * distance along its lane (m), v: speed (m/s), a: change of speed (m/s²), bend: the turn of its lane at it (rad a metre,
+ * positive to the left), signal: 1 left or -1 right if its lane turns sharply within SIGNAL_M ahead, else 0, braking:
+ * whether it is slowing or held standing (giveWay) }.
+ */
+export function motionAt(traffic, c, at) {
+	const p = traffic.lanes[c.lane].pace
+	const k = Math.min(p.speed.length - 2, Math.round(at.s / p.step))
+	const rate = c.rate ?? 1
+	const v = p.speed[k] * Math.max(0, rate)
+	const a = (v * (p.speed[k + 1] - p.speed[k])) / p.step
+	const f = facing(p, at.s, AHEAD_M)
+	const bend = turnOf(f, facing(p, at.s + AHEAD_M, AHEAD_M)) / AHEAD_M
+	const ahead = at.s + SIGNAL_M < p.length ? turnOf(f, facing(p, at.s + SIGNAL_M, AHEAD_M)) : 0
+	return { s: at.s, v, a, bend, signal: ahead > SIGNAL_RAD ? 1 : ahead < -SIGNAL_RAD ? -1 : 0, braking: rate < 0.95 || a < -0.3 }
+}
+
 /** Giving way: vehicles brake at up to this (m/s²) for what is ahead, pull away at this (m/s²), and make up lost time at up to this share over their speed. */
 const BRAKE_MS2 = 2.5
 const GAIN_MS2 = 1.2
@@ -563,13 +588,22 @@ export function giveWay(traffic, t, dt, share, ways) {
 	return held
 }
 
+/**
+ * Where BMTC's buses stop to take people on, as ground metres: the bus station by Terminal 1 (13.1992, 77.7083) and
+ * Terminal 2's bus platform (13.1986, 77.7136), as live-buses-handoff.md has them. A real bus standing within
+ * BUS_STOP_M of one has its doors open (public/models.js).
+ */
+export const BUS_STOPS = [toXY(13.1992, 77.7083), toXY(13.1986, 77.7136)]
+export const BUS_STOP_M = 90
+
 /** A real bus fades in and out over this long (s), and turns round where it stands over this long (s, as src/buses.mjs TURN_S). */
 const BUS_FADE_S = 3
 const TURN_S = 4
 
 /**
  * Where real bus `b` (src/buses.mjs: { line: [[t, x, y]], hdg, until }) is at time `t` (s, its own clock, which the
- * page draws behind now by the delay the server gives): { x, y, hdg (compass degrees), fade (0 to 1) }, or undefined
+ * page draws behind now by the delay the server gives): { x, y, hdg (compass degrees), fade (0 to 1), s (m come along
+ * its line), v (m/s) }, or undefined
  * before its line starts or once it has faded out. Between two points of its line it goes at an even speed; past the
  * last it stands there. It faces along its line AHEAD_M ahead (back along it while standing).
  */
@@ -608,7 +642,12 @@ export function busAt(b, t) {
 		const k = q ? Math.max(0, Math.min(1, (t - (q[0] - TURN_S)) / TURN_S)) : 0
 		hdg = was === undefined ? next : next === undefined ? was : was + ((((next - was) % 360) + 540) % 360 - 180) * k
 	}
-	return { x, y, hdg: hdg ?? b.hdg, fade }
+	// How far it has come along its line (m), for its wheels, and its speed on this stretch (m/s; 0 standing).
+	let along = 0
+	for (let j = 1; j <= i; j++) along += Math.hypot(L[j][1] - L[j - 1][1], L[j][2] - L[j - 1][2])
+	along += Math.hypot(x - L[i][1], y - L[i][2])
+	const v = q ? Math.hypot(q[1] - L[i][1], q[2] - L[i][2]) / (q[0] - L[i][0] || 1) : 0
+	return { x, y, hdg: hdg ?? b.hdg, fade, s: along, v }
 }
 
 /** How far ahead (s) a real bus's way is looked along, for the cars to give way to it. */

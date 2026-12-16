@@ -10,7 +10,7 @@ import { fadeAt, cameBack, FADE_S } from './shared/skips.js'
 import { field as lawField, breaches as lawBreaches, pairs as lawPairs } from './shared/laws.js'
 import { footprint } from './shared/footprint.js'
 import { createModels, shapeOf } from './models.js'
-import { busAt, busWay } from './traffic.js'
+import { busAt, busWay, BUS_STOPS, BUS_STOP_M } from './traffic.js'
 import { livery } from './shared/types.js'
 import { ORIGIN, FT } from './shared/geo.js'
 import { weatherFrom, drawWeather, weatherStep } from './weather.js'
@@ -44,6 +44,9 @@ const followDelay = (dt) => {
 	return shownDelay
 }
 const POLL_MS = 2500
+/** Each real bus's doors, 0 shut to 1 open, by its id; they take this long (s) to open or shut. */
+const busDoors = new Map()
+const BUS_DOORS_S = 2
 /** How often the hosted page fetches, in ms: it is drawn a minute or more behind (docs/POSITIONS.md §3.3). */
 const HOSTED_POLL_MS = 15_000
 /** The map is drawn this much larger than the window on every side, as a share of it, so that a drag rarely leaves it. */
@@ -737,7 +740,16 @@ function frame(ts) {
 	for (const b of data?.buses?.list ?? []) {
 		const q = busAt(b, busT)
 		if (!q) continue
-		buses.push({ id: b.id, ...q })
+		// How it moves, for its wheels, body and lamps (models.js VEHICLE_MOTION): its change of speed and its turn (rad a
+		// metre, positive to the left) over the last half second; braking while slowing or standing; its doors open
+		// while it stands at a stop, opening and closing over BUS_DOORS_S.
+		const p = busAt(b, busT - 0.5)
+		const a = p ? (q.v - p.v) / 0.5 : 0
+		const bend = p && q.s - p.s > 0.05 ? -((((q.hdg - p.hdg) % 360) + 540) % 360 - 180) * (Math.PI / 180) / (q.s - p.s) : 0
+		const atStop = q.v < 0.05 && BUS_STOPS.some(([x, y]) => Math.hypot(q.x - x, q.y - y) < BUS_STOP_M)
+		const door = Math.max(0, Math.min(1, (busDoors.get(b.id) ?? 0) + ((atStop ? 1 : -1) * dt) / BUS_DOORS_S))
+		busDoors.set(b.id, door)
+		buses.push({ id: b.id, ...q, a, bend, braking: q.v < 0.05 || a < -0.3, signal: 0, door })
 		const way = busWay(b, busT)
 		if (way) ways.push(way)
 	}

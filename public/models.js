@@ -23,7 +23,7 @@ import { yardLamps } from './shared/layout.js'
 import { boundaries } from './boundaries.js'
 import { AIRFRAMES } from './shared/airframes.js'
 import { fireStand, FIRE_TENDERS } from './shared/landmarks.js'
-import { trafficFor, vehicleAt, outShare, giveWay } from './traffic.js'
+import { trafficFor, vehicleAt, outShare, giveWay, motionAt } from './traffic.js'
 import { carsFor } from './parking.js'
 import { lightsFor, LIGHT } from './lights.js'
 import { overlap } from './shared/footprint.js'
@@ -237,6 +237,53 @@ const VEHICLES_FROM = 0.25
 const TRAFFIC_FROM = 0.3
 const TRAFFIC_STEP_MS = 33
 /**
+ * How a road vehicle's parts move and light (its parts as tools/models/pack.mjs partOf numbers them: 1 and 2 front and
+ * rear wheels, 3 head lamps, 4 tail lamps, 5 and 6 left and right indicators, 7 and 8 a door's rear and front leaf), in
+ * the model's frame (x forward, y up, z to the right; metres), from two numbers a vehicle (traffic.js motionAt):
+ * `motion` (distance come (m), the front wheels' steer (rad, to the right), lean (rad, right side up), dip (rad, nose
+ * up)) and `lamps` (braking 0 or 1, indicating 1 left or -1 right, the doors' opening 0 to 1).
+ */
+const VEHICLE_MOTION = `
+attribute float fade;
+attribute float part;
+attribute vec3 hub;
+attribute vec4 motion;
+attribute vec4 lamps;
+uniform float uClock;
+varying float vFade;
+varying vec3 vLamp;
+vec2 turned(vec2 p, vec2 about, float a) {
+	vec2 d = p - about;
+	return about + vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a));
+}
+vec3 vehicleMoved(vec3 p) {
+	vLamp = vec3(0.0);
+	if (part > 0.5 && part < 2.5) {
+		// A wheel rolls the distance come over its radius (its middle's height); the front pair steers about its own middle.
+		p.xy = turned(p.xy, hub.xy, -motion.x / max(hub.y, 0.1));
+		if (part < 1.5) p.xz = turned(p.xz, hub.xz, motion.y);
+		return p;
+	}
+	// A door's leaves slide apart; then the body leans and dips about a point 0.4 m up.
+	if (part > 6.5) p.x += (part < 7.5 ? -0.55 : 0.55) * lamps.z;
+	p.zy = turned(p.zy, vec2(0.0, 0.4), motion.z);
+	p.xy = turned(p.xy, vec2(0.0, 0.4), motion.w);
+	if (part > 3.5 && part < 4.5 && lamps.x > 0.5) vLamp = vec3(1.0, 0.16, 0.1);
+	if (part > 4.5 && part < 6.5 && lamps.y == (part < 5.5 ? 1.0 : -1.0) && fract(uClock * 1.5) < 0.5) vLamp = vec3(1.0, 0.62, 0.12);
+	return p;
+}`
+/**
+ * A road vehicle's steer, lean and dip: wheelbases (m) by fleet, the lean for a m/s² of sideways pull and the dip for
+ * a m/s² of change of speed (rad), and the most of each (rad).
+ */
+const WHEELBASE = { car_dzire: 2.45, cab: 2.45, bus: 6.32 }
+const LEAN_PER = 0.02
+const DIP_PER = 0.008
+const STEER_MAX = 0.6
+const LEAN_MAX = 0.05
+const DIP_MAX = 0.03
+
+/**
  * The landside cars' shapes close up (tools/models/car_dzire.py, cars.py), and which of them a car is from any number
  * of its own: half saloons (the Dzire), the rest hatchbacks and SUVs.
  */
@@ -256,8 +303,6 @@ const ROAD_LAMPS_FROM = 0.3
 /** The airside traffic's kinds (traffic.js) and their models, each in its own fleet colour as modelled. */
 const AIRSIDE_SHAPES = { ops: 'ops_car', tractor: 'baggage_tractor', apronbus: 'apron_bus', fuel: 'fuel_dispenser' }
 const CAB_COLOUR = '#f4f4f0'
-/** The far bus is white, tinted to the blue BMTC's Vayu Vajra buses are painted (as tools/models/bus_switch_eiv12.py has it). */
-const BUS_COLOUR = '#2f63a8'
 const CAR_COLOURS = ['#f2f2f0', '#f2f2f0', '#d9dbde', '#a9aeb4', '#5d636b', '#2c3036', '#2c3036', '#8c1d1d', '#1d3d73', '#c9b48a', '#7a2f2f', '#3a5f3a']
 /** Slats are fully out by this share of the flaps' travel (they run out first). */
 const SLATS_PER_FLAP = 2.5
@@ -647,9 +692,15 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	 * 8 px/m.)
 	 */
 	const liveFading = inScene(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: tones, transparent: true }), 'fading', (shader) => {
-		shader.vertexShader = `attribute float fade;\nvarying float vFade;\n${shader.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = fade;')
-		shader.fragmentShader = `varying float vFade;\n${shader.fragmentShader}`.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vFade;')
+		shader.uniforms.uClock = trafficClockUniform
+		shader.vertexShader = `${VEHICLE_MOTION}\n${shader.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = fade;\ntransformed = vehicleMoved(transformed);')
+		// (A lit lamp is drawn after the scene's grade and night tint, so that it stays bright at night.)
+		shader.fragmentShader = `varying float vFade;\nvarying vec3 vLamp;\n${shader.fragmentShader}`
+			.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vFade;')
+			.replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\nif (vLamp.r + vLamp.g > 0.0) gl_FragColor.rgb = vLamp;')
 	})
+	/** Seconds, for the road traffic's indicators to flash by (set as the traffic is drawn). */
+	const trafficClockUniform = { value: 0 }
 	/** Their contact shade (they cast no shadow of their own). */
 	const plainContact = new THREE.ShaderMaterial({
 		vertexShader: SHADOW_PLAIN, fragmentShader: SHADOW_FRAGMENT, uniforms: { uLight: light, uContact: { value: 1 } }, depthTest: false, depthWrite: false,
@@ -973,6 +1024,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	for (const [kind, shape] of [...[...CAR_KINDS, FAR_CAR, FAR_BUS].map((k) => [k, vehicleShape(k)]), ['cab', vehicleShape('car_dzire_cab')], ['bus', vehicleShape('bus_switch_eiv12')], ...Object.entries(AIRSIDE_SHAPES).map(([k, name]) => [k, vehicleShape(name)])]) {
 		const n = Math.max(1, traffic.vehicles.filter((c) => fleetOf(c) === kind || fleetOf(c, 0) === kind).length + (kind === 'bus' || kind === FAR_BUS ? REAL_BUSES : 0))
 		shape.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array(n), 1))
+		shape.setAttribute('motion', new THREE.InstancedBufferAttribute(new Float32Array(4 * n), 4))
+		shape.setAttribute('lamps', new THREE.InstancedBufferAttribute(new Float32Array(4 * n), 4))
 		const mesh = new THREE.InstancedMesh(shape, liveFading, n)
 		mesh.frustumCulled = false
 		mesh.count = 0
@@ -995,11 +1048,17 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		scene.add(points)
 		return points
 	})
+	// And their headlamps light the road ahead of them, as an aircraft's taxi lights do (`pools`): one draw, by night only.
+	const roadPools = new THREE.InstancedMesh(poolGeometry, new THREE.MeshBasicMaterial({ map: glow, color: '#fff1cc', blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.22 }), traffic.vehicles.length + REAL_BUSES)
+	roadPools.frustumCulled = false
+	roadPools.count = 0
+	roadPools.visible = false
+	scene.add(roadPools)
 	/** Half a road vehicle's length (m): where its lamps are. */
 	const halfLength = (v) => ({ bus: 6, apronbus: 7, fuel: 3.7, tractor: 1.6 })[v.kind] ?? 2.2
 	// Colours fixed per vehicle: cars from the parked cars' palette, cabs white, buses in a few fleet colours.
-	// (The close bus carries its own colours: it is drawn white, so that nothing tints them.)
-	const vehicleColour = (c, fleet) => (AIRSIDE_SHAPES[c.kind] || fleet === 'bus' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : c.kind === 'bus' ? BUS_COLOUR : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
+	// (A bus, close or far, carries its own colours: it is drawn white, so that nothing tints them.)
+	const vehicleColour = (c) => (AIRSIDE_SHAPES[c.kind] || c.kind === 'bus' ? '#ffffff' : c.kind === 'cab' ? CAB_COLOUR : CAR_COLOURS[Math.floor(c.colour * CAR_COLOURS.length)])
 
 	// The cloud deck over everything beyond the airport (not in the bake: the tiles are only the ground).
 	const deckCentre = [(airport.box[0] + airport.box[2]) / 2, (airport.box[1] + airport.box[3]) / 2]
@@ -1465,22 +1524,35 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 				const c = new THREE.Color()
 				const one = new THREE.Vector3(1, 1, 1)
 				const box = new THREE.Vector3()
+				trafficClockUniform.value = (nowMs / 1000) % 1000
+				const clamp = (x, most) => Math.max(-most, Math.min(most, x))
 				for (const { v, at } of shown) {
 					const fleet = fleetOf(v, s)
 					const mesh = fleets[fleet]
 					m.compose(new THREE.Vector3(at.x, 0, -at.y), q.setFromAxisAngle(yAxis, ((90 - at.hdg) * Math.PI) / 180), one)
 					mesh.geometry.attributes.fade.setX(mesh.count, at.fade)
+					// Wheels, body and lamps (only the shapes with parts use them: VEHICLE_MOTION). A real bus has its motion from app.js.
+					const go = v.real ? at : motionAt(traffic, v, at)
+					mesh.geometry.attributes.motion.setXYZW(mesh.count, go.s, clamp(-Math.atan((WHEELBASE[fleet] ?? 2.5) * go.bend), STEER_MAX), clamp(-go.bend * go.v * go.v * LEAN_PER, LEAN_MAX), clamp(go.a * DIP_PER, DIP_MAX))
+					mesh.geometry.attributes.lamps.setXYZW(mesh.count, go.braking ? 1 : 0, go.signal, go.door ?? 0, 0)
 					mesh.setMatrixAt(mesh.count, m)
-					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v, fleet)))
+					mesh.setColorAt(mesh.count++, c.setStyle(vehicleColour(v)))
 					if (at.fade === 1) trafficShade.setMatrixAt(shaded++, m.scale(box.set(2 * halfLength(v), 1.2, halfLength(v) > 5 ? 2.6 : 1.8)))
 					if (night > ROAD_LAMPS_FROM && at.fade === 1) {
 						const k = halfLength(v)
 						const f = [Math.sin((at.hdg * Math.PI) / 180) * k, Math.cos((at.hdg * Math.PI) / 180) * k]
 						for (const lamps of roadLamps) lamps.geometry.attributes.position.setXYZ(lamped, at.x + f[0] * lamps.userData.end, 0.8, -(at.y + f[1] * lamps.userData.end))
+						// The pool: a car's 9 by 5 m, a bus's 14 by 7 m, its near edge just ahead of the bumper.
+						const big = k > 5
+						const ahead = (k + (big ? 7 : 4.5)) / k
+						roadPools.setMatrixAt(lamped, m.compose(new THREE.Vector3(at.x + f[0] * ahead, 0.05, -(at.y + f[1] * ahead)), q, box.set(big ? 14 : 9, 1, big ? 7 : 5)))
 						lamped++
 					}
 				}
 			}
+			roadPools.count = lamped
+			roadPools.visible = lamped > 0
+			roadPools.instanceMatrix.needsUpdate = true
 			for (const lamps of roadLamps) {
 				lamps.visible = lamped > 0
 				lamps.geometry.setDrawRange(0, lamped)
@@ -1489,6 +1561,8 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			for (const mesh of Object.values(fleets)) {
 				mesh.geometry.attributes.fade.needsUpdate = true
+				mesh.geometry.attributes.motion.needsUpdate = true
+				mesh.geometry.attributes.lamps.needsUpdate = true
 				mesh.instanceMatrix.needsUpdate = true
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
 				mesh.visible = mesh.count > 0
