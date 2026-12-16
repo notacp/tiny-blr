@@ -339,6 +339,8 @@ const STRAIGHTS_KEPT = 200
 const WORK_PER_REPORT = 20
 /** How far ahead of the moment drawn (s) a page may draw: an answer 30 s old, fetched every 15, and a little. */
 const PAGE_AHEAD_S = 50
+/** Late (PAGE_AHEAD_S), one call of work() may do this many times its budget. */
+const LATE_TIMES = 5
 /** The road graph is built GRAPH_PART roads at a time where built lazily, each part WORK_PER_GRAPH_PART units of work(). */
 const GRAPH_PART = 50
 const WORK_PER_GRAPH_PART = 100
@@ -427,6 +429,9 @@ export class Buses {
 		/** Answers received and not yet worked through (receive, work), and the drive under way. */
 		this.queue = []
 		this.run = undefined
+		/** Counted: drives finished early, past the budget, lest a page draw to where they cut the lines; new buses placed (tried). */
+		this.lateRuns = 0
+		this.placesTried = 0
 		/** Buses' speeds on the corridor: [{ t (the later report, ms), v (m/s) }], oldest first. */
 		this.speeds = []
 	}
@@ -677,6 +682,7 @@ export class Buses {
 	 * when that is later than the answer came. Returns whether anything is left.
 	 */
 	work(budget = Infinity, now) {
+		const budget0 = budget
 		let spent = 0
 		while (spent < budget) {
 			// (The road graph first, a part at a time, where it is built lazily.)
@@ -688,8 +694,12 @@ export class Buses {
 			}
 			// (Late, where a page may soon draw to where the lines are cut, PAGE_AHEAD_S ahead of the moment drawn now: all
 			// that is left is done now, whatever the budget, so that no drawn line changes.)
+			// (At most LATE_TIMES the budget, in one call: a later pull waits for the next.)
 			const late = now !== undefined && (this.run ?? this.queue[0]) && now / 1000 - this.delay + PAGE_AHEAD_S > (this.run?.freeze ?? this.queue[0].shown + FREEZE_S)
-			if (late) budget = Infinity
+			if (late && budget < LATE_TIMES * budget0) {
+				budget = LATE_TIMES * budget0
+				this.lateRuns++
+			}
 			if (this.run) {
 				const { value, done } = this.run.steps.next()
 				if (done) {
@@ -703,9 +713,9 @@ export class Buses {
 			if (!pull) return false
 			if (pull.i < pull.reports.length) {
 				// (A report that leads to no new way, most of them, costs a unit; one that is routed, WORK_PER_REPORT.)
-				const legs = this.legs.n + this.count
+				const legs = this.legs.n + this.count + this.placesTried
 				this.takeOne(pull.reports[pull.i++], pull.now, pull.shown)
-				spent += this.legs.n + this.count > legs ? WORK_PER_REPORT : 1
+				spent += this.legs.n + this.count + this.placesTried > legs ? WORK_PER_REPORT : 1
 				continue
 			}
 			this.queue.shift()
@@ -779,6 +789,7 @@ export class Buses {
 				return laneOffset(near && back.length > 1 ? back : [...back, c.p], c.cls)
 			}
 			// (Where the others are, worked out once for every place tried.)
+			this.placesTried++
 			const taken = this.taken(r.id, t0, at.p)
 			let line = this.clear(lane(at), r.id, t0, taken)
 			if (!line)

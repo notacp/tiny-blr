@@ -34,7 +34,7 @@ const SEARCHES_PER_ALARM = 3
 const BUS_WORK_PER_ALARM = 200
 const BUS_PIECE_MS = 2000
 /** The moment a pull's work cuts the buses' lines at, this much (s) later than it came: the time that work takes. */
-const BUS_SLACK_S = 30
+const BUS_SLACK_S = 45
 /** Look-ups (a route, who an aircraft is) in one alarm, at most, once every aircraft is up to date. */
 const LOOKUPS_PER_ALARM = 4
 /** What is kept in storage is written this often, in ms. */
@@ -285,8 +285,9 @@ export class Field extends DurableObject {
 		// The buses' work, a part, in an alarm whose aircraft were already up to date and that did not ask the feed.
 		if (this.buses.busy() && told.kind !== 'poll' && told.kind !== 'buses' && !told.pieces) {
 			const t = Date.now()
+			const late = this.buses.lateRuns
 			this.buses.work(BUS_WORK_PER_ALARM, now)
-			told.buses = true
+			told.buses = this.buses.lateRuns > late ? 'late' : true
 			this.note('buses', Date.now() - t)
 		}
 		// Resting once nobody has asked for IDLE_MS and nothing is left half done; the next page asking wakes it. All is
@@ -369,10 +370,11 @@ export class Field extends DurableObject {
 		const lol = this.lol
 		const busy = this.world.busy(now)
 		const gap = lolGap(now, lol.n, busy, this.perDay)
-		// (Kept with its count: started afresh, the object keeps adsb.lol's pace. Worked out again only when adsb.lol was
-		// asked, or no time is known: a turn that asked nothing, as an object's first after a restart may be, while its
-		// aircraft are not yet heard again, would put the next ask off by a quiet field's gap.)
-		if (lolAsked || lol.due === undefined) lol.due = lol.last + gap
+		// (Kept with its count: started afresh, the object keeps adsb.lol's pace. A turn that asked nothing, as an object's
+		// first after a restart may be while its aircraft are not yet heard again, must not put the next ask off by a quiet
+		// field's gap.)
+		// A turn that asked nothing may bring the next ask sooner (another source heard the field wake), never later.
+		lol.due = lolAsked || lol.due === undefined ? lol.last + gap : Math.min(lol.due, lol.last + gap)
 		// The page is drawn behind by 1.5 times the gap expected between ground reports, which adsb.lol alone gives.
 		if (this.feeds.includes('adsbLol')) {
 			this.world.expectedGapMs = lolGap(now, lol.n, true, this.perDay)
