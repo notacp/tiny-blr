@@ -337,6 +337,8 @@ const NORTH_BAND = [1.5, 11]
 const STRAIGHTS_KEPT = 200
 /** What taking in one report counts as in work()'s units (a drive step is one a bus moved). */
 const WORK_PER_REPORT = 20
+/** How far ahead of the moment drawn (s) a page may draw: an answer 30 s old, fetched every 15, and a little. */
+const PAGE_AHEAD_S = 50
 /** The road graph is built GRAPH_PART roads at a time where built lazily, each part WORK_PER_GRAPH_PART units of work(). */
 const GRAPH_PART = 50
 const WORK_PER_GRAPH_PART = 100
@@ -661,10 +663,12 @@ export class Buses {
 	}
 
 	/** Takes in one answer of the feed (`reports`, at `now` ms, the feed's own time `feedAt`), to be worked through by work(). */
-	receive(reports, now, feedAt = now) {
+	receive(reports, now, feedAt = now, { slack = 0 } = {}) {
 		this.heard = now
 		this.feedAt = feedAt
-		this.queue.push({ reports: [...reports], now, i: 0 })
+		// (One moment for all it leads to, the reports and the drive: `slack` s later than the answer, for the time its work
+		// may take, so that the lines are cut where the drive starts.)
+		this.queue.push({ reports: [...reports], now, i: 0, shown: now / 1000 - this.delay + slack })
 	}
 
 	/**
@@ -682,26 +686,31 @@ export class Buses {
 				spent += WORK_PER_GRAPH_PART
 				continue
 			}
+			// (Late, where a page may soon draw to where the lines are cut, PAGE_AHEAD_S ahead of the moment drawn now: all
+			// that is left is done now, whatever the budget, so that no drawn line changes.)
+			const late = now !== undefined && (this.run ?? this.queue[0]) && now / 1000 - this.delay + PAGE_AHEAD_S > (this.run?.freeze ?? this.queue[0].shown + FREEZE_S)
+			if (late) budget = Infinity
 			if (this.run) {
 				const { value, done } = this.run.steps.next()
 				if (done) {
 					this.finishDrive(this.run, value)
+					spent += this.run.driving.length
 					this.run = undefined
 				} else spent += Math.max(1, value)
 				continue
 			}
 			const pull = this.queue[0]
 			if (!pull) return false
-			const shown = pull.now / 1000 - this.delay
 			if (pull.i < pull.reports.length) {
-				this.takeOne(pull.reports[pull.i++], pull.now, shown)
-				spent += WORK_PER_REPORT
+				// (A report that leads to no new way, most of them, costs a unit; one that is routed, WORK_PER_REPORT.)
+				const legs = this.legs.n + this.count
+				this.takeOne(pull.reports[pull.i++], pull.now, pull.shown)
+				spent += this.legs.n + this.count > legs ? WORK_PER_REPORT : 1
 				continue
 			}
 			this.queue.shift()
-			// (From the moment drawn now, where this runs later than the answer came: a page draws ahead of it.)
-			this.run = this.startDrive(Math.max(shown, (now ?? pull.now) / 1000 - this.delay))
-			spent += WORK_PER_REPORT
+			this.run = this.startDrive(pull.shown)
+			spent += this.run ? this.run.driving.length : 1
 		}
 		return this.busy()
 	}

@@ -26,12 +26,15 @@ const PIECE_MS = 100
  */
 const SEARCHES_PER_ALARM = 3
 /**
- * The buses' work in one alarm (src/buses.mjs work(): a report taken in is 20, a step of their drive one a bus moved, a
- * part of the road graph 100). In Node 200 of it took 2 ms at the 99th percentile over a day's recording; a deployed
- * object is up to ten times slower (the searches above), so a fifth of that. A pull's work then takes some 60 alarms,
- * PIECE_MS apart: six seconds, well within the minute between pulls.
+ * The buses' work in one alarm (src/buses.mjs work(): a report that leads to a new way 20, one that does not 1, a step
+ * of their drive one a bus moved, a part of the road graph 100). 200 of it took 1.1 ms at the 99th percentile in Node
+ * over a day's recording; a pull's work then takes some 12 alarms (median), each BUS_PIECE_MS apart: half a minute.
+ * Alarms count against the free plan's 100,000 requests a day (docs/LAUNCH.md §6), so they are spaced out.
  */
-const BUS_WORK_PER_ALARM = 40
+const BUS_WORK_PER_ALARM = 200
+const BUS_PIECE_MS = 2000
+/** The moment a pull's work cuts the buses' lines at, this much (s) later than it came: the time that work takes. */
+const BUS_SLACK_S = 30
 /** Look-ups (a route, who an aircraft is) in one alarm, at most, once every aircraft is up to date. */
 const LOOKUPS_PER_ALARM = 4
 /** What is kept in storage is written this often, in ms. */
@@ -231,11 +234,12 @@ export class Field extends DurableObject {
 		if (now >= this.nextPoll && this.watched(now)) {
 			told.kind = 'poll'
 			this.count.polls++
+			const asked = this.lol.n
 			const got = await this.positions(now)
 			const t = Date.now()
 			w.ingest(got.reports, t)
 			this.stale = false
-			this.pace(now)
+			this.pace(now, this.lol.n !== asked)
 			if (this.env.RECORD === '1') this.record(t, got)
 			this.note('take', Date.now() - t)
 		} else if (w.waiting()) {
@@ -270,7 +274,7 @@ export class Field extends DurableObject {
 				told.kind = 'buses'
 				await this.job('buses', async () => {
 					const got = await feeds.buses()
-					this.buses.receive(got.buses, Date.now(), got.at)
+					this.buses.receive(got.buses, Date.now(), got.at, { slack: BUS_SLACK_S })
 				})
 			}
 			const t = Date.now()
@@ -294,7 +298,11 @@ export class Field extends DurableObject {
 			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, gatheringSince: this.gatheringSince, asked: this.lastAsked } })
 		}
 		if (resting) return
-		const next = w.waiting() || (this.buses.busy() && this.viewed(now)) ? now + PIECE_MS : this.nextPoll
+		// (The buses' feed due but not asked, this alarm having had other work: an alarm of its own, PIECE_MS on.)
+		const busesDue = now >= this.nextBuses && this.viewed(now) && told.kind !== 'buses'
+		// (And awake when the buses' feed falls due, while a page asks: the aircraft may be polled less often.)
+		const nextPoll = this.viewed(now) && this.nextBuses > now ? Math.min(this.nextPoll, this.nextBuses) : this.nextPoll
+		const next = w.waiting() || busesDue ? now + PIECE_MS : this.buses.busy() && this.viewed(now) ? Math.min(nextPoll, now + BUS_PIECE_MS) : nextPoll
 		await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1))
 	}
 
@@ -357,12 +365,14 @@ export class Field extends DurableObject {
 	 * After a poll is taken in, while what was heard is fresh enough to say whether anything moves (World.busy): when
 	 * adsb.lol is next due (src/pace.mjs, from its last ask), when the next poll is, and the panel's word on adsb.lol.
 	 */
-	pace(now) {
+	pace(now, lolAsked = true) {
 		const lol = this.lol
 		const busy = this.world.busy(now)
 		const gap = lolGap(now, lol.n, busy, this.perDay)
-		// (Kept with its count: started afresh, the object keeps adsb.lol's pace.)
-		lol.due = lol.last + gap
+		// (Kept with its count: started afresh, the object keeps adsb.lol's pace. Worked out again only when adsb.lol was
+		// asked, or no time is known: a turn that asked nothing, as an object's first after a restart may be, while its
+		// aircraft are not yet heard again, would put the next ask off by a quiet field's gap.)
+		if (lolAsked || lol.due === undefined) lol.due = lol.last + gap
 		// The page is drawn behind by 1.5 times the gap expected between ground reports, which adsb.lol alone gives.
 		if (this.feeds.includes('adsbLol')) {
 			this.world.expectedGapMs = lolGap(now, lol.n, true, this.perDay)
