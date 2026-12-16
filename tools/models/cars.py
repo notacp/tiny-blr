@@ -1,6 +1,7 @@
 """
-The landside cars: a hatchback, a saloon, an SUV (docs/MODELS.md §5). The saloon is now what every car is drawn as
-from far off, where the kinds cannot be told apart; close up a saloon is the Dzire (car_dzire.py), and so is a cab.
+The saloon every car and cab is drawn as from far off, where the kinds cannot be told apart (docs/MODELS.md §5).
+Close up the cars are the Dzire, the Swift, the Creta and the Innova Crysta (car_dzire.py and the rest); the
+hatchback and SUV this script also made are gone, as nothing draws them now.
 
 No one maker's type. The sizes are §5's (hatchback 3.9 m, saloon 4.5 m, SUV 4.7 m long) with the widths and heights
 usual for each kind. Kenney's Car Kit was tried first and dropped: at a real length its cars are 2.6 m wide and
@@ -21,7 +22,7 @@ BODY = '#ffffff'
 LAMP = '#f6f1dc'
 
 
-def car(name, length, width, height, sill, belt, glass, wheels, rails=False):
+def car(name, length, width, height, sill, belt, glass, wheels):
 	"""
 	One car. `sill` and `belt`: the body's underside and the foot of its glass above the ground (m). `glass`: where
 	the glass begins and ends along x, as (rear foot, rear top, front top, front foot). `wheels`: (radius, how far each
@@ -39,9 +40,6 @@ def car(name, length, width, height, sill, belt, glass, wheels, rails=False):
 		box('headlamps', (h - 0.1, -(w - 0.14), belt - 0.3), (h + 0.02, w - 0.14, belt - 0.16), LAMP),
 		box('tail lamps', (-h - 0.02, -(w - 0.14), belt - 0.3), (-h + 0.1, w - 0.14, belt - 0.16), RED),
 	]
-	if rails:
-		for side in (1, -1):
-			parts.append(box(f'rail {side}', (glass[1] + 0.2, side * (w - 0.3) - 0.03, height - 0.01), (glass[2] - 0.2, side * (w - 0.3) + 0.03, height + 0.06), DARK))
 	r, axle = wheels
 	for side in (1, -1):
 		for x in (-axle, axle):
@@ -49,6 +47,4 @@ def car(name, length, width, height, sill, belt, glass, wheels, rails=False):
 	finish(name, parts, None, budget=300)
 
 
-car('car_hatch', 3.9, 1.7, 1.5, 0.26, 0.9, (-1.92, -1.7, 0.25, 0.9), (0.3, 1.25))
 car('car_saloon', 4.5, 1.8, 1.45, 0.26, 0.9, (-1.5, -0.95, 0.4, 1.05), (0.32, 1.38))
-car('car_suv', 4.7, 1.9, 1.75, 0.34, 1.1, (-2.3, -2.12, 0.6, 1.2), (0.37, 1.42), rails=True)

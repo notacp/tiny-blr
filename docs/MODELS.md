@@ -412,3 +412,35 @@ overrule: `?outline=1.5` is the old line, `?outline=0.75` is half.
 - `npm test` ok. Nothing here touches motion; the replay was not run again.
 
 **Left:** cowl and winglet colours for the other 37 airlines; the registration (see above).
+
+### Road vehicles that look and move like real ones, 16 Dec 2026
+
+The owner lifted §2's rule against generation models for this round, free ones only
+(`Claude outputs/generation-services.md`). Pictures: `docs/reference/models-road-vehicles-before-after.jpg`,
+`models-bus-station-before-after.jpg`.
+
+- **Generation was tried and not kept.** Hunyuan3D 2.1 and TRELLIS.2 both ran on this Mac (M5 Pro, 24 GB) from a
+  render of the scripted model (`tools/models/gen_hunyuan.py`, `gen_trellis.py`, `fit_generated.py`). Fitted to the
+  real measures and cut to the same budget, neither was better than the scripted shells at 8 px/m: they round off the
+  picture they are given, and cutting them down costs their clean edges. Nothing generated is in the repository;
+  Hunyuan's licence excludes the EU, the UK and South Korea in any case.
+- **Smooth shells** (`tools/models/shell.py`): body lines as curves through a few knots, the surface laid at its
+  triangle budget, glass as painted faces, lamps lifted off the corners. Cars: `car_dzire.py`, `car_swift.py`,
+  `car_creta.py`, `car_innova.py` (about 1,000 triangles each). Buses (`bus.py`, one builder): `bus_switch_eiv12.py`,
+  `bus_volvo_8400.py`, `bus_tata_starbus_ev.py` (1,416 to 1,480). Each script names its type and every measure's
+  source; estimates are marked. §3's 800-triangle limit is raised to 1,600 for these (`pack.mjs`).
+- **Far off** (below 6 px/m) every car and cab is the old 260-triangle saloon and every bus the 364-triangle city bus
+  in the Switch's colours, so the opening view keeps its 981,960 triangles and 91 calls.
+- **Which bus**: BMTC's buses are real (`src/buses.mjs`). On a Vayu Vajra route (`tools/data/bmtc-routes.mjs`, from
+  the static GTFS, kept in `data/`) a bus is the Volvo or the Switch, 60 to 40 by its registration; on any other
+  route the Tata. Cabs are half Dzires, half Innovas, with yellow plates.
+- **Motion** in the road traffic's vertex shader (`models.js` `VEHICLE_MOTION`), no new draw call by day: wheels roll
+  and the front pair steers, the body leans and dips, tail lamps light when braking or held, indicators before a sharp
+  bend, a bus's doors open at a stop. By night the headlamps light the road (one draw). The pack tags each vertex with
+  its part and each wheel's middle; road vehicles with parts carry no normals (the page works them out).
+- **Numbers**: the pack is 615 KB (106 KB gzipped), 291 KB and 63 KB more than before. Opening view 91 calls, 981,960
+  triangles; apron at 4 px/m 55 calls; access road at 8 px/m 40 calls, 506,000 triangles (497,000 before).
+- **Still wrong**: motion was judged on stills; at 8 px/m wheels, lean and indicators are under a pixel. A made-up
+  car's indicator follows its lane's bend (it never turns at a junction). The Tata's two-tone hardly shows from above.
+  The Volvo's measures are mostly estimates (no Volvo India page). Cars in the car parks are still the tiles' painting
+  where tiles are under them.

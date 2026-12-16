@@ -31,7 +31,7 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from common import DARK, GREY, RED, TYRE, WHITE, YELLOW, box, finish, prism, start, wheel  # noqa: E402
+from common import DARK, GREY, RED, TYRE, WHITE, box, finish, prism, start, wheel  # noqa: E402
 from shell import band, curve, folded, mirrored, patch, skin  # noqa: E402
 
 BODY = '#ffffff'
@@ -135,6 +135,5 @@ def build(name, plate):
 	finish(name, parts, None, budget=1000)
 
 
-# A private car's plates are white; a cab's yellow (plain colours, no lettering).
+# White plates; a cab's are drawn yellow by the page (public/models.js VEHICLE_MOTION), as a commercial vehicle's are.
 build('car_innova', WHITE)
-build('car_innova_cab', YELLOW)

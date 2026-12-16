@@ -142,9 +142,11 @@ function fromPack(name) {
 	const palette = v.colours.map((c) => new THREE.Color(c))
 	const g = new THREE.BufferGeometry()
 	g.setAttribute('position', new THREE.Float32BufferAttribute(v.p.map((mm) => mm / 1000), 3))
-	g.setAttribute('normal', new THREE.Float32BufferAttribute(v.n.map((h) => h / 100), 3))
+	// (A road vehicle with parts comes without normals: worked out here, its vertices already split at sharp edges.)
+	if (v.n) g.setAttribute('normal', new THREE.Float32BufferAttribute(v.n.map((h) => h / 100), 3))
 	g.setAttribute('color', new THREE.Float32BufferAttribute(v.c.flatMap((k) => [palette[k].r, palette[k].g, palette[k].b]), 3))
 	g.setIndex(v.i)
+	if (!v.n) g.computeVertexNormals()
 	// The parts the road traffic's shader moves or lights (tools/models/pack.mjs partOf), and each wheel's middle (m).
 	if (v.k) {
 		g.setAttribute('part', new THREE.Float32BufferAttribute(v.k.map((k) => k >> 4), 1))

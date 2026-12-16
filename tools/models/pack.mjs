@@ -18,15 +18,16 @@ const to = path.join(root, 'public/models/vehicles.json')
  * and the Switch bus (1,456).
  */
 const MOST_TRIANGLES = 1600
-const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_hatch', 'car_saloon', 'car_suv', 'car_dzire', 'car_dzire_cab', 'bus_switch_eiv12', 'bus_volvo_8400', 'bus_tata_starbus_ev', 'city_bus']
+const NO_BEACON = ['belt_loader_boom', 'catering_truck_box', 'baggage_cart', 'container_dolly', 'car_saloon', 'car_dzire', 'car_swift', 'car_creta', 'car_innova', 'bus_switch_eiv12', 'bus_volvo_8400', 'bus_tata_starbus_ev', 'city_bus']
 
 /**
  * The part a mesh is, by the name its model script gives it (tools/models/car_dzire.py, bus_switch_eiv12.py), for the
  * page's road traffic shader (public/models.js): 1 a front wheel (it turns and steers), 2 a rear wheel (it turns), 3 a
  * head lamp, 4 a tail lamp (it lights when braking), 5 and 6 the left and right indicator, 7 and 8 a door's rear and
- * front leaf (they slide apart). 0 the rest. A wheel's face is its wheel's part, about the same middle.
+ * front leaf (they slide apart), 9 a number plate (yellow on a cab). 0 the rest. A wheel's face is its wheel's part,
+ * about the same middle.
  */
-const partOf = (name) => (/^wheel front/.test(name) ? 1 : /^wheel rear/.test(name) ? 2 : /^lamp head/.test(name) ? 3 : /^lamp tail/.test(name) ? 4 : /^lamp indicator.* 1$/.test(name) ? 5 : /^lamp indicator.* -1$/.test(name) ? 6 : /^door .* leaf 0$/.test(name) ? 7 : /^door .* leaf 1$/.test(name) ? 8 : 0)
+const partOf = (name) => (/^wheel front/.test(name) ? 1 : /^wheel rear/.test(name) ? 2 : /^lamp head/.test(name) ? 3 : /^lamp tail/.test(name) ? 4 : /^lamp indicator.* 1$/.test(name) ? 5 : /^lamp indicator.* -1$/.test(name) ? 6 : /^door .* leaf 0$/.test(name) ? 7 : /^door .* leaf 1$/.test(name) ? 8 : /^plate /.test(name) ? 9 : 0)
 
 /** A glTF accessor's numbers as rows, read from the GLB's one binary chunk. */
 function rows(gltf, bin, index) {
@@ -83,7 +84,7 @@ function pack(file) {
 	if (!out.k.some((v) => v)) {
 		delete out.k
 		delete out.hubs
-	}
+	} else delete out.n // (A road vehicle with parts: the page works its normals out, the file is smaller by a fifth.)
 	// What the page relies on.
 	// A piece of a vehicle that the page moves on its own (a belt loader's boom), what is towed and the landside cars carry no beacon.
 	assert.ok(out.beacon || NO_BEACON.includes(path.basename(file, '.glb')), `${file}: no beacon`)
