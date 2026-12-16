@@ -256,6 +256,9 @@ const NORTH = (() => {
 	return { a, d, n: [-d[1], d[0]], length, hdg: (Math.atan2(d[0], d[1]) * 180) / Math.PI }
 })()
 const NORTH_BAND = [1.5, 11]
+/** A bus whose turn round would meet another bus waits this long (s) and tries again, up to TURN_WAIT_MOST_S. */
+const TURN_WAIT_S = 2
+const TURN_WAIT_MOST_S = 30
 /** In the station's lanes, which are one way, a report this far behind where a bus stands (m) is the positions' noise: it stays. */
 const NOISE_BACK_M = 20
 const NORTH_ROW = 1.8
@@ -592,14 +595,55 @@ export class Buses {
 				// position that jumped; else because the report came after the moment drawn had passed its last place.)
 				if (last[0] + length / FASTEST + stands > ts + 1) this.legs.tooFar++
 			}
-			if (go > last[0]) k.line.push([go, last[1], last[2]])
-			const speed = length / Math.max(1e-3, end - go - stands)
-			let t = go
-			for (let i = 1; i < pts.length; i++) {
-				t += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) / speed
-				k.line.push([t, ...pts[i]])
-				if (turns.has(i)) k.line.push([(t += TURN_S), ...pts[i]])
+			// Where a bus stands still where it would turn round (one laid over at a road's end), it turns short of it,
+			// back along the way it came, as far as that way allows.
+			const laid = [...this.tracks].filter(([key, o]) => key !== r.id && o.gone === undefined).map(([, o]) => o.line.at(-1))
+			for (const i of turns) {
+				const [a, p] = [pts[i - 1], pts[i]]
+				const room = 2 * BUS_HALF_M + APART_M
+				const there = laid.find((e) => Math.hypot(e[1] - p[0], e[2] - p[1]) < room)
+				if (!there) continue
+				const back = Math.hypot(p[0] - a[0], p[1] - a[1])
+				const need = Math.min(back - 0.5, room - Math.hypot(there[1] - p[0], there[2] - p[1]) + 0.5)
+				if (need > 0) pts[i] = [p[0] + ((a[0] - p[0]) * need) / back, p[1] + ((a[1] - p[1]) * need) / back]
 			}
+			const speed = length / Math.max(1e-3, end - go - stands)
+			/** The points of the leg starting at `from` (s): [t, x, y], a turn's stand as two at one place. */
+			const timed = (from) => {
+				const out = []
+				let t = from
+				for (let i = 1; i < pts.length; i++) {
+					t += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) / speed
+					out.push([t, ...pts[i]])
+					if (turns.has(i)) out.push([(t += TURN_S), ...pts[i]])
+				}
+				return out
+			}
+			// Where it stands to turn round, another bus may be standing or turning: it sets off later, by TURN_WAIT_S at a
+			// time (up to TURN_WAIT_MOST_S), till its turns are clear of the others.
+			const others = [...this.tracks].filter(([key, o]) => key !== r.id && o.gone === undefined).map(([, o]) => o.line)
+			const clash = (line) => line.some((p, j) => {
+				const q = line[j + 1]
+				if (!q || q[1] !== p[1] || q[2] !== p[2]) return false
+				for (let tm = p[0]; tm <= q[0] + 1; tm += 1)
+					for (const o of others) {
+						const at = placeAt(o, tm)
+						if (at && Math.hypot(at[0] - p[1], at[1] - p[2]) < 2 * BUS_HALF_M + APART_M) return true
+					}
+				return false
+			})
+			let from = go
+			let leg = timed(from)
+			if (turns.size && clash(leg)) {
+				// (And if it never clears, it does not wait at all.)
+				let wait = TURN_WAIT_S
+				while (wait <= TURN_WAIT_MOST_S && clash(timed(go + wait))) wait += TURN_WAIT_S
+				if (wait <= TURN_WAIT_MOST_S) leg = timed((from = go + wait))
+			}
+			// (Waiting may make it late where it was not.)
+			if (from > go && end <= ts + 1 && end + from - go > ts + 1) this.legs.late++
+			if (from > last[0]) k.line.push([from, last[1], last[2]])
+			k.line.push(...leg)
 			// The way it faces when it stands there, for a page sent only that place (its line before is trimmed away):
 			// the way it came in.
 			const stop = k.line.at(-1)
