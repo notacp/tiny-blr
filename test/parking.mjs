@@ -119,15 +119,17 @@ function check(name, airport, expect = {}) {
 
 // The committed map: the same roads and car parks as the deployed pack, but two airside roads.
 const fixture = JSON.parse(readFileSync(new URL('../tools/fixtures/airport.json', import.meta.url)))
-const { cars } = check('tools/fixtures/airport.json', fixture, { bays: 5800, lanes: 780, tested: 807 })
+const { cars } = check('tools/fixtures/airport.json', fixture, { bays: 5800, lanes: 780, tested: 868 })
 // The western car park (P7) and the central one (P4), where the audit found most crossings, keep their rows.
 for (const [osm, least] of [[839927611, 600], [691961197, 1150]]) {
 	const lot = cars.lots.find((l) => l.osm === osm)
 	assert.ok(lot.bays >= least, `${lot.name}: ${lot.bays} bays, fewer than ${least}`)
 }
 // (49 fewer pairs than before e9fe6c8 in both: the made-up buses no longer drive the bus roads.)
+// (And 61 and 62 more since vehicles are steered by their front wheels, traffic.js steered: 59 lanes that had no time
+// clear of the lanes they touch have one, each vehicle pointing along where its rear axle is, not AHEAD_M ahead.)
 const pack = new URL('../worker/build/airport.json', import.meta.url)
-if (existsSync(pack)) check('worker/build/airport.json', JSON.parse(readFileSync(pack)), { bays: 5800, lanes: 783, tested: 806 })
+if (existsSync(pack)) check('worker/build/airport.json', JSON.parse(readFileSync(pack)), { bays: 5800, lanes: 783, tested: 868 })
 else console.log('worker/build/airport.json: not here (node tools/deploy/map.mjs makes it); skipped')
 
 // A made-up airfield: a 160 by 90 m car park with a straight two-way aisle through it long enough to carry traffic, a

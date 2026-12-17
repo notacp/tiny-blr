@@ -55,7 +55,7 @@ const TRIM_M = 12
 const SHARE_FADE = 0.02
 /** Over a road's first and last metres a vehicle fades in and out (m), so that it does not jump from one end to the other. */
 const FADE_M = 20
-/** A vehicle points at the road this far ahead of it (m). */
+/** Where a lane's own way is read (its bend, a rectangle kept clear along it), it is the way to the road this far ahead (m). */
 const AHEAD_M = 6
 /** Share of vehicles out at each hour (IST, 0 to 23): night lows, the 5-8 am departures rush and the evening peak. */
 const BY_HOUR = [0.35, 0.3, 0.3, 0.35, 0.55, 0.8, 0.95, 1, 0.9, 0.8, 0.75, 0.7, 0.7, 0.7, 0.7, 0.75, 0.85, 0.95, 1, 0.95, 0.85, 0.7, 0.55, 0.45]
@@ -218,12 +218,20 @@ export function laneLine(road, way) {
 	return trim(offset(way > 0 ? road.line : [...road.line].reverse(), half), TRIM_M)
 }
 
-/** The rectangle (laws.js cornersOf's corners) of a vehicle `half` ([half length, half width], m) `s` m along lane `p`'s pace, facing as vehicleAt has it. */
-export function rectAt(p, s, [a, b]) {
+/**
+ * The rectangle (laws.js cornersOf's corners) of a vehicle `half` ([half length, half width], m) `s` m along lane `p`'s
+ * pace: given its wheelbase `wb` (m), facing as vehicleAt has it (steered); without, along the lane's way AHEAD_M ahead
+ * (what the car parks keep clear of, parking.js).
+ */
+export function rectAt(p, s, [a, b], wb) {
 	const [x, y] = along(p, s)
-	const f = facing(p, s, AHEAD_M)
-	const l = Math.hypot(f[0], f[1]) || 1
-	const u = [f[0] / l, f[1] / l]
+	let u
+	if (wb) u = steered(p, s, wb).u
+	else {
+		const f = facing(p, s, AHEAD_M)
+		const l = Math.hypot(f[0], f[1]) || 1
+		u = [f[0] / l, f[1] / l]
+	}
 	return cornersOf({ o: [x, y], f: u, r: [u[1], -u[0]], a, b })
 }
 
@@ -237,7 +245,7 @@ export function rectAt(p, s, [a, b]) {
 function fitBetweenWalls(walls, lanes, vehicles) {
 	const fitted = new Map()
 	const touches = (p, [a, b], top) => {
-		for (let s = 0; s <= p.length; s += p.step) if (walls.building([rectAt(p, s, [a, b])], top) && !walls.building([rectAt(p, s, [0.05, 0.05])], top)) return true
+		for (let s = 0; s <= p.length; s += p.step) if (walls.building([rectAt(p, s, [a, b], a)], top) && !walls.building([rectAt(p, s, [0.05, 0.05])], top)) return true
 		return false
 	}
 	for (const c of vehicles) {
@@ -267,7 +275,7 @@ function coverBuildingRoads(walls, lanes) {
 		const spans = []
 		const half = [lane.size[0] + p.step / 2, lane.size[1] + 0.1]
 		for (let i = 0; i * p.step <= p.length; i++) {
-			if (!walls.building([rectAt(p, i * p.step, half)], lane.top)) continue
+			if (!walls.building([rectAt(p, i * p.step, half, lane.size[0])], lane.top)) continue
 			const from = Math.max(0, (i - 1) * p.step)
 			const to = (i + 1) * p.step
 			const last = spans.at(-1)
@@ -355,9 +363,7 @@ function phases({ lanes, vehicles }) {
 		const [a, b] = [lane.size[0] + CLEAR_M + p.step / 4, lane.size[1] + CLEAR_M]
 		const put = (k, t, pad) => {
 			const [x, y] = pts[k]
-			const g = facing(p, Math.min(p.length, k * p.step), AHEAD_M)
-			const l = Math.hypot(g[0], g[1]) || 1
-			const f = [g[0] / l, g[1] / l]
+			const f = steered(p, Math.min(p.length, k * p.step), lane.size[0]).u
 			const q = { lane: i, t, pad, o: [x, y], f, r: [f[1], -f[0]], a, b }
 			const key = Math.floor(x / CELL) * 65536 + Math.floor(y / CELL)
 			if (!cells.has(key)) cells.set(key, [])
@@ -453,11 +459,34 @@ export function followClock(tau, clock, ms, dt) {
 	return tau + dt * clock.rate + Math.max(-CLOCK_CATCH_UP * dt, Math.min(CLOCK_CATCH_UP * dt, want - tau))
 }
 
+/**
+ * A vehicle steered by its front wheels, `s` m along pace `p`: { x, y: its middle, on the line, u: the way it points
+ * (a unit [dx, dy]) }. `wb` is its wheelbase (m), about half its length. It points along the line where its rear axle
+ * is: from the line a wheelbase behind that axle to the line at its front axle. So it turns only once its front is in
+ * a bend, the front swinging wide as a bus driver takes it, and its rear axle goes the way the vehicle points, sliding
+ * sideways hardly at all: the no-slip rear axle of the kinematic bicycle model (yaw rate = speed × tan(steer) /
+ * wheelbase, about the rear axle). Before 17 Dec 2026 it pointed AHEAD_M ahead of its middle, so it turned about its
+ * middle before it reached a bend and its tail swung out. Needs no state, and reads the line three times, as that did.
+ */
+function steered(p, s, wb) {
+	const [x, y] = along(p, s)
+	const [fx, fy] = along(p, s + wb / 2)
+	const [bx, by] = along(p, s - 1.5 * wb)
+	let u = [fx - bx, fy - by]
+	let l = Math.hypot(u[0], u[1])
+	// (A line shorter than this has no such chord: the way the line itself goes.)
+	if (l < 1e-6) {
+		u = facing(p, s, AHEAD_M)
+		l = Math.hypot(u[0], u[1]) || 1
+	}
+	return { x, y, u: [u[0] / l, u[1] / l] }
+}
+
 /** How far along its lane's pace (s) vehicle `c` is at time `t` (s): its slot's place in the lane's round, `lag` behind. */
 const paceTime = (lane, c, t) => ((((t - (c.lag ?? 0) - lane.psi - c.slot * lane.h) % lane.P) + lane.P) % lane.P)
 
 /**
- * Where vehicle `c` is at time `t` (seconds): { x, y, hdg (compass degrees), fade (0 to 1, fainter near a lane's
+ * Where vehicle `c` is at time `t` (seconds), steered by its front wheels (steered): { x, y, hdg (compass degrees), fade (0 to 1, fainter near a lane's
  * ends), s (m along its lane) }, or undefined when it is not out at this hour (`share`, from outShare) or between
  * rounds of its lane. A function of the time alone (and of `lag`, giveWay's): the lane's pace run round and round.
  */
@@ -481,9 +510,8 @@ export function vehicleAt(traffic, c, t, share) {
 		if (gap <= 0) return undefined
 		fade = Math.min(fade, gap / FADE_M)
 	}
-	const [x, y] = along(p, s)
-	const f = facing(p, s, AHEAD_M)
-	return { x, y, hdg: (Math.atan2(f[0], f[1]) * 180) / Math.PI, fade, s }
+	const { x, y, u } = steered(p, s, SIZE[c.kind][0])
+	return { x, y, hdg: (Math.atan2(u[0], u[1]) * 180) / Math.PI, fade, s }
 }
 
 /** How far ahead (m) a vehicle looks for a bend to signal, and how sharp a bend there must be (rad) for its indicator. */
@@ -571,10 +599,9 @@ export function giveWay(traffic, t, dt, share, ways) {
 				// that. Already in it, it drives on out of it if it can be out before the aircraft comes (each rectangle of
 				// a way says when, `t`, s ahead); if not, it backs off the way it came.
 				const at = (d) => {
-					const [x, y] = along(p, q.s + d)
-					const f = facing(p, q.s + d, AHEAD_M)
-					const l = Math.hypot(f[0], f[1]) || 1
-					return [{ o: [x, y], f: [f[0] / l, f[1] / l], r: [f[1] / l, -f[0] / l], a, b }]
+					// (As it is drawn: vehicleAt.)
+					const { x, y, u } = steered(p, q.s + d, SIZE[c.kind][0])
+					return [{ o: [x, y], f: u, r: [u[1], -u[0]], a, b }]
 				}
 				const hit = (me) => w.some((way) => overlap(me, way.rects, way.short ?? -SHORT_M))
 				if (w.length && hit(at(0))) {
@@ -634,7 +661,7 @@ const TURN_S = 4
  * page draws behind now by the delay the server gives): { x, y, hdg (compass degrees), fade (0 to 1), s (m come along
  * its line), v (m/s) }, or undefined
  * before its line starts or once it has faded out. Between two points of its line it goes at an even speed; past the
- * last it stands there. It faces along its line AHEAD_M ahead (back along it while standing).
+ * last it stands there. It is steered by its front wheels along its line, as the made-up vehicles are (steered).
  */
 export function busAt(b, t) {
 	const L = b.line
@@ -647,27 +674,54 @@ export function busAt(b, t) {
 	const k = q ? (t - L[i][0]) / (q[0] - L[i][0] || 1) : 0
 	const x = q ? L[i][1] + (q[1] - L[i][1]) * k : L[i][1]
 	const y = q ? L[i][2] + (q[2] - L[i][2]) * k : L[i][2]
-	// The way it faces: moving, to the point AHEAD_M on along its line (or its last point, nearer); standing, from the
-	// last point it came from, turning over the last TURN_S of a stand towards where it goes next.
-	// (Looking no farther than where it next stands: beyond, it may turn back.)
-	const ahead = (j0, from) => {
-		for (let j = j0, s = 0, p = from; j < L.length; j++) {
-			s += Math.hypot(L[j][1] - p[0], L[j][2] - p[1])
-			p = [L[j][1], L[j][2]]
-			const stands = j === L.length - 1 || (L[j + 1][1] === L[j][1] && L[j + 1][2] === L[j][2])
-			if ((s >= AHEAD_M || stands) && Math.hypot(L[j][1] - from[0], L[j][2] - from[1]) >= 0.5) return [L[j][1] - from[0], L[j][2] - from[1]]
-			if (stands) return undefined
-		}
-	}
-	const behind = () => {
-		for (let j = i; j >= 0; j--) if (Math.hypot(L[j][1] - x, L[j][2] - y) >= 1) return [x - L[j][1], y - L[j][2]]
-	}
-	const deg = (f) => f && (Math.atan2(f[0], f[1]) * 180) / Math.PI
+	// The way it faces, as a made-up vehicle's (steered): moving, from its line a wheelbase and a half behind its middle
+	// to its line at its front axle, half a wheelbase on; standing, the way it came, turning over the last TURN_S
+	// of a stand towards where it goes next. (Looking no farther on than where it next stands, beyond which it may turn
+	// back, and when moving no farther back than where it last stood.)
+	const wb = SIZE.bus[0]
 	const standing = !q || (q[1] === L[i][1] && q[2] === L[i][2])
-	let hdg = standing ? undefined : deg(ahead(i + 1, [x, y]))
+	/** The point up to `d` m on along its line from where it is, and how far on that is (m). */
+	const on = (d) => {
+		let p = [x, y]
+		let went = 0
+		for (let j = i + 1; j < L.length; j++) {
+			const len = Math.hypot(L[j][1] - p[0], L[j][2] - p[1])
+			if (went + len >= d && len > 0) return [[p[0] + ((L[j][1] - p[0]) * (d - went)) / len, p[1] + ((L[j][2] - p[1]) * (d - went)) / len], d]
+			went += len
+			p = [L[j][1], L[j][2]]
+			if (j === L.length - 1 || (L[j + 1][1] === p[0] && L[j + 1][2] === p[1])) break
+		}
+		return [p, went]
+	}
+	/** The point up to `d` m back along its line from where it is, no farther than where it last stood. */
+	const back = (d) => {
+		let p = [x, y]
+		let went = 0
+		for (let j = i; j >= 0; j--) {
+			const len = Math.hypot(L[j][1] - p[0], L[j][2] - p[1])
+			if (j < i && len === 0) break
+			if (went + len >= d && len > 0) return [p[0] + ((L[j][1] - p[0]) * (d - went)) / len, p[1] + ((L[j][2] - p[1]) * (d - went)) / len]
+			went += len
+			p = [L[j][1], L[j][2]]
+		}
+		return p
+	}
+	/** The way it came (compass degrees): from the last point of its line 1 m or more behind it. */
+	const behind = () => {
+		for (let j = i; j >= 0; j--) if (Math.hypot(L[j][1] - x, L[j][2] - y) >= 1) return way([L[j][1], L[j][2]], [x, y])
+	}
+	/** The way from `a` to `b` (compass degrees), if they are apart. */
+	const way = (a, b) => (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.5 ? (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180) / Math.PI : undefined)
+	let hdg
+	if (!standing) {
+		// (Stopping, its front has less and less line before the stand, and it looks less far back to match, down to
+		// 1 m: it straightens along the last of its line as it stops, and stands as `behind` has it.)
+		const [front, reach] = on(wb / 2)
+		hdg = way(back(Math.max(1, 3 * reach)), front)
+	}
 	if (hdg === undefined) {
-		const was = deg(behind())
-		const next = q ? deg(ahead(i + 1, [x, y])) : undefined
+		const was = behind()
+		const next = q ? way([x, y], on(AHEAD_M)[0]) : undefined
 		// (It turns where it stands only to turn round, back the way it came: a bus waiting, then going on round a corner,
 		// faces the way it came till it moves.)
 		const turn = was !== undefined && next !== undefined ? ((((next - was) % 360) + 540) % 360) - 180 : 0
