@@ -125,8 +125,9 @@ for (const [osm, least] of [[839927611, 600], [691961197, 1150]]) {
 	const lot = cars.lots.find((l) => l.osm === osm)
 	assert.ok(lot.bays >= least, `${lot.name}: ${lot.bays} bays, fewer than ${least}`)
 }
+// (49 fewer pairs than before e9fe6c8 in both: the made-up buses no longer drive the bus roads.)
 const pack = new URL('../worker/build/airport.json', import.meta.url)
-if (existsSync(pack)) check('worker/build/airport.json', JSON.parse(readFileSync(pack)), { bays: 5800, lanes: 783, tested: 855 })
+if (existsSync(pack)) check('worker/build/airport.json', JSON.parse(readFileSync(pack)), { bays: 5800, lanes: 783, tested: 806 })
 else console.log('worker/build/airport.json: not here (node tools/deploy/map.mjs makes it); skipped')
 
 // A made-up airfield: a 160 by 90 m car park with a straight two-way aisle through it long enough to carry traffic, a
