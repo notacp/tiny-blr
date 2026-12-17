@@ -75,7 +75,7 @@ if (process.env.BUSES) {
 	const pulls = readFileSync(process.env.BUSES, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 	let routes = {}
 	try {
-		routes = JSON.parse(readFileSync(path.join(root, 'data/bmtc-routes.json'), 'utf8'))
+		routes = JSON.parse(readFileSync(path.join(root, 'authored/bmtc-routes.json'), 'utf8'))
 	} catch {}
 	const tracker = new Buses(airport.roads, { airport: routes.airport, names: routes.names })
 	// The recording's moment that the harness's `last` stands for.

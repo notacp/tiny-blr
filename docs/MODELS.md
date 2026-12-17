@@ -432,7 +432,7 @@ The owner lifted §2's rule against generation models for this round, free ones 
 - **Far off** (below 6 px/m) every car and cab is the old 260-triangle saloon and every bus the 364-triangle city bus
   in the Switch's colours, so the opening view keeps its 981,960 triangles and 91 calls.
 - **Which bus**: BMTC's buses are real (`src/buses.mjs`). On a Vayu Vajra route (`tools/data/bmtc-routes.mjs`, from
-  the static GTFS, kept in `data/`) a bus is the Volvo or the Switch, 60 to 40 by its registration; on any other
+  the static GTFS, committed as `authored/bmtc-routes.json` under the ODbL) a bus is the Volvo or the Switch, 60 to 40 by its registration; on any other
   route the Tata. Cabs are half Dzires, half Innovas, with yellow plates.
 - **Motion** in the road traffic's vertex shader (`models.js` `VEHICLE_MOTION`), no new draw call by day: wheels roll
   and the front pair steers, the body leans and dips, tail lamps light when braking or held, indicators before a sharp

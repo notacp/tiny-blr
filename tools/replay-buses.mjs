@@ -14,7 +14,7 @@
 //   accel_p99, lateral_p99: the 99th percentiles of those (m/s²) over bus-seconds moving.
 //   askew: bus-seconds a bus stands at the station not along its nearest lane (more than 15°; in the row along the north
 //   canopy, not along that).
-// The routes' list (data/bmtc-routes.json) is used when it is there, for the buses' bays.
+// The routes' list (authored/bmtc-routes.json) is used when it is there, for the buses' bays.
 // And, for choosing DELAY_S, how late reports reach us and how far apart they come, and how many legs had to be
 // driven later than reported (the bus already stood beyond its last report when the next came).
 // usage: node tools/replay-buses.mjs [--file data/buses.ndjson] [--hosted] [--delay s] [--worst] [--line busN] [--straight]
@@ -104,7 +104,7 @@ const offRoad = (x, y) => {
 
 let routes = {}
 try {
-	routes = JSON.parse(readFileSync(path.join(project, 'data/bmtc-routes.json'), 'utf8'))
+	routes = JSON.parse(readFileSync(path.join(project, 'authored/bmtc-routes.json'), 'utf8'))
 } catch {}
 const buses = new Buses(airport.roads, { delay: DELAY, airport: routes.airport, names: routes.names })
 const { BUS_STATION } = await import(path.join(project, 'public/shared/bus-station.js'))

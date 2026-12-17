@@ -79,6 +79,8 @@ assert.ok(busAsks >= 8 && busAsks <= 11, `the buses' feed asked once a minute: $
 assert.ok(withBuses.live.buses?.list?.length === 2, `both buses reach the page: ${JSON.stringify(withBuses.live.buses?.list?.map((b) => b.id))}`)
 assert.ok(!JSON.stringify(withBuses.live).includes('KA01F'), 'no registration reaches the page')
 assert.ok(withBuses.live.buses.list.every((b) => b.line.length >= 2), 'their lines go somewhere')
+// The Worker knows the airport routes (authored/bmtc-routes.json), which is what puts their ODbL credit on the page.
+assert.equal(withBuses.live.buses.routes, true, 'the route list is known, and credited')
 // The alarms the buses add: their work a part an alarm, BUS_PIECE_MS apart, while any is left.
 const added = (withBuses.alarms - without.alarms) / 10
 assert.ok(added <= 15, `the buses add ${added.toFixed(1)} alarms a minute (${without.alarms} in 10 minutes without, ${withBuses.alarms} with)`)

@@ -15,6 +15,8 @@ import { lolGap } from '../src/pace.mjs'
 import { EVERY, IDLE_MS, AIRCRAFT_FILE_MS, FLOOR_MS, KEYS, ADSB_LOL_RESERVE } from '../src/config.mjs'
 import airport from './build/airport.json'
 import authored from '../authored/vobl-stands.json'
+// Which of BMTC's routes are the airport's Vayu Vajra service, and their names (ODbL, credited on the page).
+import bmtcRoutes from '../authored/bmtc-routes.json'
 
 /** Between an alarm that ran out of budget and the next, in ms. */
 const PIECE_MS = 100
@@ -105,7 +107,7 @@ export class Field extends DurableObject {
 		this.nextNowcast = 0
 		/** BMTC's buses (src/buses.mjs): asked once a minute, only while a page asks, and kept in memory only. */
 		// (Its road graph built a part at a time, by the alarms: BUS_WORK_PER_ALARM.)
-		this.buses = new Buses(airport.roads, { lazy: true })
+		this.buses = new Buses(airport.roads, { lazy: true, airport: bmtcRoutes.airport, names: bmtcRoutes.names })
 		this.nextBuses = 0
 		/** How many made-up cars are out, and how fast the public roads go (src/pacing.mjs); in memory only. */
 		this.pacing = new Pacing()

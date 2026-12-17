@@ -2,19 +2,20 @@
 // catalogue publishes it (karnataka/bengaluru/bus.zip; built from Vonter/bmtc-gtfs, ODbL, and BMTC's own route data).
 // Writes data/bmtc-routes.json: { at (ms), source, airport: [route_id, …], names: { route_id: route_short_name } }:
 // the routes whose route_desc names the Vayu Vajra service, and their names (KIA-8C), which name the bus station's bays
-// (public/shared/bus-station.js). The live feed's routeId is the same route_id, so the server draws a bus on one of them as an
-// airport bus (src/buses.mjs). Kept in data/ and not committed: a list drawn from the ODbL database is itself a
-// database under the ODbL, to be published with its credit and under that licence if it is ever committed.
+// (public/shared/bus-station.js). The live feed's routeId is the same route_id, so the server and the Worker draw a bus on
+// one of them as an airport bus (src/buses.mjs). Committed (authored/bmtc-routes.json, the owner's yes, 17 Dec 2026): a list
+// drawn from an ODbL database is itself one, so it says its source and licence, and the page credits Vonter/bmtc-gtfs.
 //
 // usage: node tools/data/bmtc-routes.mjs [--fresh]   (the zip is kept in data/gtfs/ and fetched again with --fresh)
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { inflateRawSync } from 'node:zlib'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DATA, UA } from '../../src/config.mjs'
 
 const URL_ZIP = 'https://raw.githubusercontent.com/reclaimchennai/India_GTFS/main/karnataka/bengaluru/bus.zip'
 const ZIP = path.join(DATA, 'gtfs/bengaluru-bus.zip')
-const OUT = path.join(DATA, 'bmtc-routes.json')
+const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../authored/bmtc-routes.json')
 
 await mkdir(path.dirname(ZIP), { recursive: true })
 if (process.argv.includes('--fresh') || !(await stat(ZIP).catch(() => undefined))) {
@@ -52,5 +53,6 @@ const desc = head.indexOf('route_desc')
 const short = head.indexOf('route_short_name')
 const vayu = rows.filter((r) => /vayu vajra/i.test(r[desc] ?? ''))
 const airport = vayu.map((r) => r[id])
-await writeFile(OUT, JSON.stringify({ at: Date.now(), source: URL_ZIP, airport, names: Object.fromEntries(vayu.map((r) => [r[id], r[short]])) }))
+const licence = 'Open Database License (ODbL) 1.0, https://opendatacommons.org/licenses/odbl/1-0/; from BMTC\'s GTFS by Vonter/bmtc-gtfs (https://github.com/Vonter/bmtc-gtfs)'
+await writeFile(OUT, JSON.stringify({ at: Date.now(), source: URL_ZIP, licence, airport, names: Object.fromEntries(vayu.map((r) => [r[id], r[short]])) }, null, '\t') + '\n')
 console.log(`${path.relative(process.cwd(), OUT)}: ${airport.length} Vayu Vajra routes of ${rows.length}`)

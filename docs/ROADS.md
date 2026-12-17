@@ -41,9 +41,9 @@ Written 16 Dec 2026 on the branch `live-buses`, for whoever works on the roads n
   `FREEZE_S` ahead, and never where another is or is about to be.
 - **How long it stays.** `HOLD_S` (600 s) after its last report, then it fades out (`BUS_FADE_S`, 3 s).
 - **Which bus.** On a Vayu Vajra route (the airport service: `route_desc` in BMTC's static GTFS,
-  `tools/data/bmtc-routes.mjs` writes `data/bmtc-routes.json`) a Volvo 8400 or a Switch EiV 12, 60 / 40 by a hash of
-  the registration (`VOLVO_SHARE`); on any other route the Tata Starbus EV. Without the route list, every bus is the
-  Switch (the hosted page today: §8).
+  `tools/data/bmtc-routes.mjs` writes `authored/bmtc-routes.json`, committed under the ODbL) a Volvo 8400 or a Switch
+  EiV 12, 60 / 40 by a hash of the registration (`VOLVO_SHARE`); on any other route the Tata Starbus EV. The server and
+  the Worker both read the list (the hosted page since 17 Dec 2026).
 - **On the page** (`public/traffic.js` busAt, `public/app.js`, `public/models.js`): speed and heading from the line;
   wheels, lean and dip, brake lamps, indicators and doors in the vertex shader; doors open over `BUS_DOORS_S` (2 s) once
   it stands.
@@ -166,9 +166,9 @@ The page goes no closer than 7 CSS px a metre (`public/app.js` zoomAt: 12 screen
 
 ## 9. Still rough
 
-- **Hosted buses:** the Worker has no route list, so every bus is the Switch and stands in the nearest lane, not its
-  bay. And one bus poll does not fit the free plan's 10 ms of CPU an invocation beside the aircraft (parse 2 to 5 ms;
-  take 0.5 ms median, 7 at p99, 26 at worst; the road graph 16 ms once).
+- **Hosted buses' CPU:** deployed 17 Dec 2026, the bus work in alarms of 100 units, 1 s apart. Cloudflare measured
+  them at 1 ms CPU (median), 13 ms at the 99th percentile, 47 ms at worst (2 of 270 over 20 ms: a single route search
+  or placement cannot be split). The aircraft alarms, unchanged, run at 14 ms median and 39 at worst.
 - **The diagonal corner at the station:** a bus held in a queue on the diagonal way in is later drawn straight across
   the corner to the middle lane, over the south canopy's west end: 268 bus-seconds over 24 h.
 - **Standing on each other:** 20.5 bus-seconds over 24 h, at turning places (the road at x 775 to 790, y 5 to 70; x

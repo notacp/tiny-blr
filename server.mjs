@@ -232,8 +232,8 @@ const nowcast = guarded('nowcast', async () => {
 })
 
 /** BMTC's buses round the airport (src/buses.mjs), asked once a minute while a page is open. */
-// (Which routes are the airport's Vayu Vajra service: data/bmtc-routes.json, made by tools/data/bmtc-routes.mjs.)
-const routes = await readJson('bmtc-routes.json')
+// (Which routes are the airport's Vayu Vajra service: authored/bmtc-routes.json, made by tools/data/bmtc-routes.mjs; ODbL.)
+const routes = JSON.parse(await readFile(new URL('./authored/bmtc-routes.json', import.meta.url), 'utf8').catch(() => 'null'))
 const buses = airport ? new Buses(airport.roads, { airport: routes?.airport, names: routes?.names }) : undefined
 let busesAsked = 0
 /** How many made-up cars are out, and how fast the public roads go (src/pacing.mjs). */

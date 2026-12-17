@@ -17,6 +17,7 @@ to invent. Do them in the order of §3; each stands on its own.
 | Map | OpenStreetMap (ODbL) | `src/osm.mjs` → `data/airport.json` | Works; gaps in §2.2 and §2.3 |
 | Ground colour, farm plots | Sentinel-2 (Copernicus) | `tools/ground/sentinel.py`, `plots.py` | Works |
 | Stand rules | India eAIP, AIRAC 2026-11 (AAI copyright) | `authored/vobl-stands.json` | Works; reuse terms not checked |
+| Airport bus routes (Vayu Vajra) and their names | BMTC's GTFS by Vonter/bmtc-gtfs (ODbL 1.0), via reclaim's India_GTFS | `authored/bmtc-routes.json` (`tools/data/bmtc-routes.mjs`) | Works; committed under the ODbL with its credit (owner's yes, 17 Dec 2026) |
 | Flight list | Airport gateway | off unless `AIRPORT_FEED=1` | Stays off (rule) |
 
 ## 2. What was measured
