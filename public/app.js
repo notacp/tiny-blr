@@ -20,6 +20,7 @@ import { loadField } from './infield.js'
 import { MAP_VERSION } from './shared/layout.js'
 import { flightCard, welcome, liveLine, weatherLine, troubleLine, linkLine, waitingFor, thingCard, thingKind } from './shared/cards.js'
 import { getJson, createPoller } from './shared/net.js'
+import { gestures } from './shared/gestures.js'
 import { ATC_TOWER, FIRE_STATION } from './shared/landmarks.js'
 
 /**
@@ -845,7 +846,7 @@ function frame(ts) {
 
 	// Following the selected aircraft, the view glides along with it.
 	const followed = follow && items.find((it) => it.id === selected)
-	if (followed && !drag && !pinch) {
+	if (followed && !drag && !fingers.down()) {
 		const g = [followed.x * view.r[0] + followed.y * view.r[1], followed.x * view.u[0] + followed.y * view.u[1] + followed.z]
 		const e = 1 - Math.exp(-dt / 0.35)
 		view.cx += (g[0] - view.cx) * e
@@ -1624,34 +1625,13 @@ const onBody = (it, x, y) => {
 // lifted while moving, throws it; two fingers slide it and zoom it as they spread; a double tap zooms in and a
 // two-finger tap out; and a second tap held down and slid zooms under one thumb. It is not turned or tilted by
 // fingers: it is painted from 45° up and from two sides only (the button turns it round).
-const fingers = new Map()
-/**
- * One finger (or the mouse) down: { x, y: where it last was (px); moved: how far it has gone (px); zoom: for the
- * one-thumb zoom, the window point held still; trail: its last tenth of a second as [ms, x, y], for the throw }.
- */
+// Fingers are read from the browser's touch events, whose list of touches is always the whole truth
+// (shared/gestures.js says why, and works out what they mean); the mouse, and a pen, from pointer events.
+/** The mouse (or a pen) held down on the map: { id: its pointer; x, y: where it last was (px); moved: how far it has gone (px) }. */
 let drag
-/** Two fingers down: { d: how far apart (px); m: the point midway; moved: how far both have changed (px); at: since when (ms) }. */
-let pinch
-/**
- * The last tap by a finger: when it lifted (ms) and where (px). A finger that comes down again soon after and close by
- * starts the one-thumb zoom: held and slid up or down it zooms about that spot, and lifted without sliding it is a
- * double tap.
- */
-let tapped
-/** A second tap counts within this long of the first (ms) and within this far of it (px). */
-const TAP_AGAIN_MS = 350
-const TAP_AGAIN_PX = 40
-/** The one-thumb zoom: sliding this far (px) zooms e (2.7) times. Down is in and up is out, as in Google Maps. */
-const SLIDE_PX = 130
 /** A double tap zooms in this many times and a two-finger tap out as many: one zoom level, as in Google Maps. */
 const TAP_ZOOM = 2
-/** Two fingers down for no longer than this (ms), having moved no more than this between them (px), are a two-finger tap. */
-const TWO_TAP_MS = 350
-const TWO_TAP_PX = 12
-/** A finger lifted while moving faster than GLIDE_MIN (px/ms) throws the map, never faster than GLIDE_MAX. */
-const GLIDE_MIN = 0.2
-const GLIDE_MAX = 4
-/** Whether the pointer last put down on the map was a finger: its double taps are handled here, not by `dblclick`. */
+/** Whether the map was last touched by a finger: its double taps are handled here, not by `dblclick`. */
 let byFinger = false
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 /** Ends the map's own motion: a zoom under way jumps to its end, and a thrown map stops where it is. */
@@ -1666,54 +1646,69 @@ function zoomTo(sx, sy, factor) {
 	else easing = { t0: performance.now(), from: view.scale, to: Math.max(minScale(), Math.min(NEAREST_PX / dpr, 7, view.scale * factor)), at: [sx, sy] }
 	touch()
 }
-// A finger on the map is the map's alone. Left to itself, iOS Safari takes a second tap held down as "select the
-// nearest text" (the panel's, since the map has none), shows its Copy bubble and cancels the pointer mid-gesture.
-stage.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false })
-stage.addEventListener('pointerdown', (e) => {
-	stage.setPointerCapture(e.pointerId)
-	fingers.set(e.pointerId, [e.clientX, e.clientY])
+/** A finger or the mouse takes the map: whatever was moving the view by itself stops, and it follows no aircraft. */
+function take() {
 	fly = undefined
 	settle()
 	if (follow) {
 		follow = false
 		renderCard()
 	}
-	byFinger = e.pointerType === 'touch'
-	if (fingers.size === 1) {
-		const again = byFinger && tapped && e.timeStamp - tapped.at < TAP_AGAIN_MS && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < TAP_AGAIN_PX
-		drag = { x: e.clientX, y: e.clientY, moved: 0, zoom: again ? [e.clientX, e.clientY] : undefined, trail: [[e.timeStamp, e.clientX, e.clientY]] }
-	} else {
-		// A second finger makes a pair; a third leaves the map alone until fingers lift.
-		const [a, b] = [...fingers.values()]
-		pinch = fingers.size === 2 ? { d: Math.hypot(a[0] - b[0], a[1] - b[1]), m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], moved: 0, at: e.timeStamp } : undefined
-		drag = undefined
-		tapped = undefined
-	}
+}
+/**
+ * A tap at window point (x, y): an aircraft under it wins; else whatever else is drawn there, even within the
+ * aircraft's round hit area (its vehicles stand there); else the card closes.
+ */
+function tapAt(x, y, finger) {
+	const it = pick(x, y)
+	const t = !(it && onBody(it, x, y)) && pickThing(x, y, finger)
+	if (t) showThing(t)
+	else select(it?.id)
+}
+const fingers = gestures({
+	begin: take,
+	pan(dx, dy) {
+		view.cx -= dx / view.scale
+		view.cy += dy / (view.scale * TILT)
+		touch()
+	},
+	zoom: zoomAt,
+	tap: (x, y) => tapAt(x, y, true),
+	doubleTap: (x, y) => zoomTo(x, y, TAP_ZOOM),
+	twoFingerTap: (x, y) => zoomTo(x, y, 1 / TAP_ZOOM),
+	thrown(vx, vy) {
+		if (calm()) return
+		glide = { v: [vx, vy], at: performance.now() }
+		touch()
+	},
+})
+/** The touches of `list` that came down on the map (not on the panel or a card), as shared/gestures.js takes them. */
+const onMap = (list) => [...list].filter((t) => stage.contains(t.target)).map((t) => ({ id: t.identifier, x: t.clientX, y: t.clientY }))
+// A finger on the map is the map's alone, from first touch to last: the browser neither scrolls, zooms the page,
+// nor (iOS Safari, on a second tap held down) selects the panel's text and cancels the gesture.
+const onTouch = (e) => {
+	if (e.cancelable) e.preventDefault()
+	byFinger = true
+	fingers.set(onMap(e.touches), e.timeStamp, { lifted: e.type === 'touchend' ? onMap(e.changedTouches) : [], cancelled: e.type === 'touchcancel' })
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) stage.addEventListener(type, onTouch, { passive: false })
+// Safari's own pinch, which would zoom the whole page under the map (it does not heed the viewport's maximum-scale).
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) stage.addEventListener(type, (e) => e.preventDefault())
+stage.addEventListener('pointerdown', (e) => {
+	if (e.pointerType === 'touch') return
+	stage.setPointerCapture(e.pointerId)
+	byFinger = false
+	take()
+	drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0 }
 })
 stage.addEventListener('pointermove', (e) => {
-	if (fingers.has(e.pointerId)) fingers.set(e.pointerId, [e.clientX, e.clientY])
-	if (fingers.size === 2 && pinch) {
-		const [a, b] = [...fingers.values()]
-		const d = Math.hypot(a[0] - b[0], a[1] - b[1])
-		const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-		pinch.moved += Math.abs(d - pinch.d) + Math.abs(m[0] - pinch.m[0]) + Math.abs(m[1] - pinch.m[1])
-		// The ground midway between the fingers stays there: the map slides with the pair and zooms as they spread.
-		view.cx -= (m[0] - pinch.m[0]) / view.scale
-		view.cy += (m[1] - pinch.m[1]) / (view.scale * TILT)
-		zoomAt(m[0], m[1], d / pinch.d)
-		pinch.d = d
-		pinch.m = m
-	} else if (drag && fingers.size === 1) {
+	if (e.pointerType === 'touch') return
+	if (drag && e.pointerId === drag.id) {
 		const dx = e.clientX - drag.x
 		const dy = e.clientY - drag.y
 		drag.moved += Math.abs(dx) + Math.abs(dy)
-		if (drag.zoom) zoomAt(drag.zoom[0], drag.zoom[1], Math.exp(dy / SLIDE_PX))
-		else {
-			view.cx -= dx / view.scale
-			view.cy += dy / (view.scale * TILT)
-			drag.trail.push([e.timeStamp, e.clientX, e.clientY])
-			while (drag.trail.length > 2 && e.timeStamp - drag.trail[0][0] > 100) drag.trail.shift()
-		}
+		view.cx -= dx / view.scale
+		view.cy += dy / (view.scale * TILT)
 		drag.x = e.clientX
 		drag.y = e.clientY
 		stage.classList.add('dragging')
@@ -1725,42 +1720,9 @@ stage.addEventListener('pointermove', (e) => {
 	}
 })
 const lift = (e) => {
-	fingers.delete(e.pointerId)
+	if (e.pointerType === 'touch' || !drag || e.pointerId !== drag.id) return
 	stage.classList.remove('dragging')
-	const up = e.type === 'pointerup'
-	if (pinch) {
-		// Two fingers down and straight up again, hardly moved: a two-finger tap, which zooms out from midway between.
-		if (up && pinch.moved < TWO_TAP_PX && e.timeStamp - pinch.at < TWO_TAP_MS) zoomTo(pinch.m[0], pinch.m[1], 1 / TAP_ZOOM)
-		// The finger still down goes on sliding the map from where it is; its own lift is not a tap.
-		const [rest] = [...fingers.values()]
-		drag = rest && { x: rest[0], y: rest[1], moved: 5, trail: [[e.timeStamp, rest[0], rest[1]]] }
-		pinch = tapped = undefined
-		return
-	}
-	const tap = drag && drag.moved < 5 && up
-	// A finger's second tap, lifted without sliding, is a double tap: one zoom level closer, there.
-	if (tap && drag.zoom) zoomTo(e.clientX, e.clientY, TAP_ZOOM)
-	// An aircraft under the pointer wins; else whatever else is drawn there, even within the aircraft's round hit area
-	// (its vehicles stand there); else the card closes.
-	else if (tap) {
-		const it = pick(e.clientX, e.clientY)
-		const t = !(it && onBody(it, e.clientX, e.clientY)) && pickThing(e.clientX, e.clientY, e.pointerType === 'touch')
-		if (t) showThing(t)
-		else select(it?.id)
-	} else if (up && drag && !drag.zoom && e.pointerType === 'touch' && !calm()) {
-		// A finger lifted while still moving (its last move under 60 ms ago) throws the map at the speed it had over
-		// its last tenth of a second.
-		const [t0, x0, y0] = drag.trail[0]
-		const ms = e.timeStamp - t0
-		const v = ms > 0 ? [(e.clientX - x0) / ms, (e.clientY - y0) / ms] : [0, 0]
-		const speed = Math.hypot(v[0], v[1])
-		if (speed > GLIDE_MIN && e.timeStamp - drag.trail.at(-1)[0] < 60) {
-			const k = Math.min(1, GLIDE_MAX / speed)
-			glide = { v: [v[0] * k, v[1] * k], at: performance.now() }
-			touch()
-		}
-	}
-	tapped = tap && !drag.zoom && e.pointerType === 'touch' ? { at: e.timeStamp, x: e.clientX, y: e.clientY } : undefined
+	if (drag.moved < 5 && e.type === 'pointerup') tapAt(e.clientX, e.clientY, false)
 	drag = undefined
 }
 stage.addEventListener('pointerup', lift)
