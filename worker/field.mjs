@@ -27,12 +27,14 @@ const PIECE_MS = 100
 const SEARCHES_PER_ALARM = 3
 /**
  * The buses' work in one alarm (src/buses.mjs work(): a report that leads to a new way 20, one that does not 1, a step
- * of their drive one a bus moved, a part of the road graph 100). 200 of it took 1.1 ms at the 99th percentile in Node
- * over a day's recording; a pull's work then takes some 12 alarms (median), each BUS_PIECE_MS apart: half a minute.
- * Alarms count against the free plan's 100,000 requests a day (docs/LAUNCH.md §6), so they are spaced out.
+ * of their drive one a bus moved, a part of the road graph 100). Deployed at 200 (17 Dec 2026), Cloudflare measured
+ * these alarms at 3 ms CPU (median), 12 at the 99th percentile, 17 at most: over the 8 ms aimed at, so halved. A
+ * pull's work then takes some 10 alarms (median), each BUS_PIECE_MS apart, done in about as long as at 200 and 2 s:
+ * work finished late (PAGE_AHEAD_S) stays rare (2 pulls of 1,153 over a day's recording; 155 at 2 s apart).
+ * Alarms count against the free plan's 100,000 requests a day (docs/LAUNCH.md §6).
  */
-const BUS_WORK_PER_ALARM = 200
-const BUS_PIECE_MS = 2000
+const BUS_WORK_PER_ALARM = 100
+const BUS_PIECE_MS = 1000
 /** The moment a pull's work cuts the buses' lines at, this much (s) later than it came: the time that work takes. */
 const BUS_SLACK_S = 45
 /** Look-ups (a route, who an aircraft is) in one alarm, at most, once every aircraft is up to date. */

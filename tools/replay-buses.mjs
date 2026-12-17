@@ -21,7 +21,7 @@
 // --delay: draw buses this many seconds behind instead of src/buses.mjs DELAY_S, to choose it.
 // --speeds: only the buses' speeds on the corridor (src/buses.mjs), by hour of the day in India: how many, and their
 // quartiles (m/s); nothing is drawn. For the traffic's free-flow speed (src/pacing.mjs).
-// --pieces N: the buses' work done N units every 2 s, each answer cut 45 s later, as the Worker's alarms do it
+// --pieces N: the buses' work done N units every 1 s, each answer cut 45 s later, as the Worker's alarms do it
 // (worker/field.mjs).
 // --hosted: the page as hosted: answers up to 30 s old, fetched every 15 s, drawn that much further behind.
 // --worst: the first 40 of what must not be, each with its time, bus and place (all of them with ONLY=text, those
@@ -189,8 +189,8 @@ for (let now = t0; now <= t1 + (DELAY + KEPT_S + FETCH_S + 60) * 1000; now += FR
 		else buses.take(reports(pulls[next]), pulls[next].t, pulls[next].feed)
 		next++
 	}
-	// (As the Worker does it: a part of the work an alarm, alarms every 2 s while any is left; worker/field.mjs.)
-	if (pieces && (now - t0) % 2000 < FRAME_S * 1000) buses.work(pieces, now)
+	// (As the Worker does it: a part of the work an alarm, alarms every 1 s while any is left; worker/field.mjs.)
+	if (pieces && (now - t0) % 1000 < FRAME_S * 1000) buses.work(pieces, now)
 	// Hosted, an answer is handed out up to KEPT_S after it was made and fetched every FETCH_S: the worst case, one as
 	// old as both, is taken.
 	if ((now - answerAt) / 1000 >= FETCH_S + KEPT_S) {
