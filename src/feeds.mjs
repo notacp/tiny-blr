@@ -14,7 +14,11 @@ async function get(url, as = 'json', ms = 12_000, extra = {}, seen) {
 	seen?.(res.headers)
 	if (res.status === 404 && as === 'json') return undefined
 	if (!res.ok) {
-		const e = new Error(`${new URL(url).host} answered ${res.status}`)
+		// A 403's own words, as plain text and cut short, without the key should it repeat it: they say who is blocked.
+		let said = res.status === 403 ? (await res.text().catch(() => '')).replace(/<[^>]*>/g, ' ') : ''
+		for (const v of Object.values(extra)) if (v) said = said.replaceAll(v, '[key]')
+		said = said.replace(/\s+/g, ' ').trim().slice(0, 200)
+		const e = new Error(`${new URL(url).host} answered ${res.status}${said ? `: ${said}` : ''}`)
 		e.status = res.status
 		// How long the source asks to be left alone, in seconds, when it says.
 		e.retryAfter = Number(res.headers.get('retry-after')) || undefined

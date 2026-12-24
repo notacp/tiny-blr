@@ -62,6 +62,12 @@ export function summarise(answer, now, script = 'tiny-blr') {
 	return { workerRequests: acc ? workers : {}, objectRequests: acc ? objects : {}, site, errors: answer?.errors?.map((e) => e.message) }
 }
 
+/**
+ * What /api/health (undefined: no answer) says is wrong with the site. A feed that has not been asked since the model
+ * woke is not a fault here; adsb.lol refusing is.
+ */
+export const siteFaults = (h) => checkHealth(h).filter((c) => !c.ok && !/^(adsb\.lol|FlyItalyADSB) answering/.test(c.what)).map((c) => c.what)
+
 async function main() {
 	const args = process.argv.slice(2)
 	const opt = (n) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined)
@@ -85,7 +91,7 @@ async function main() {
 	}
 	const s = summarise(answer, now, process.env.TINY_SCRIPT ?? 'tiny-blr')
 	const assessed = ['workerRequests', 'objectRequests'].map((k) => assess(k, s[k], now))
-	// The site itself, with --alert: is the API there, the limit on and adsb.lol's key in use? (Not with --fixture.)
+	// The site itself, with --alert: is the API there, the limit on, adsb.lol's key in use and not refused? (Not with --fixture.)
 	const site = opt('site') ?? 'https://tiny-blr.notacp.workers.dev'
 	let siteFailed
 	if (args.includes('--alert') && !opt('fixture') && site !== 'none') {
@@ -94,9 +100,8 @@ async function main() {
 			const r = await fetch(`${site}/api/health`, { signal: AbortSignal.timeout(20_000), headers: { 'User-Agent': 'tiny-blr-usage' } })
 			h = r.ok ? await r.json() : undefined
 		} catch {}
-		// (Feeds that have not been asked since the model woke are not a fault here: only the site's own parts.)
-		siteFailed = checkHealth(h).filter((c) => !c.ok && !/answering/.test(c.what)).map((c) => c.what)
-		console.log(siteFailed.length ? `Site: FAILING: ${siteFailed.join('; ')}` : 'Site: /api/health ok (limit on, adsb.lol key in use)')
+		siteFailed = siteFaults(h)
+		console.log(siteFailed.length ? `Site: FAILING: ${siteFailed.join('; ')}` : 'Site: /api/health ok (limit on, adsb.lol key in use and not refused)')
 	}
 	console.log(format(assessed, { now, site: s.site }))
 	if (s.errors?.length) console.log(`Cloudflare said: ${s.errors.join('; ')}`)

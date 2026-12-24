@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { assess, alertsDue, format, LIMITS, resetAt, ist } from '../tools/usage/usage.mjs'
-import { summarise } from '../tools/usage/report.mjs'
+import { summarise, siteFaults } from '../tools/usage/report.mjs'
 
 const at = (h, m = 0, d = 12) => Date.UTC(2026, 11, d, h, m)
 const L = LIMITS.workerRequests
@@ -59,6 +59,12 @@ const down = alertsDue(undefined, [w(10)], at(12), ['request limit on (not repor
 assert.deepEqual(down.due.map((d) => `${d.key}:${d.why}`), ['site:request limit on (not reported)'])
 assert.deepEqual(alertsDue(down.next(['site']), [w(10)], at(13), ['request limit on (not reported)']).due, [], 'once a day')
 assert.deepEqual(alertsDue(undefined, [w(10)], at(12), []).due, [], 'a healthy site: nothing')
+
+// adsb.lol refusing (a 403, or a 429's rest) is the site failing, whatever its words; a feed only not asked yet is not.
+const health = { worker: { limiter: 'on', limiterErrors: 0 }, adsbLol: { key: true, of: 480 }, feeds: {} }
+assert.deepEqual(siteFaults(health), [], 'not asked since it woke: nothing')
+assert.deepEqual(siteFaults({ ...health, adsbLol: { ...health.adsbLol, restUntil: at(13) }, feeds: { adsbLol: { ok: false, error: 'api.adsb.lol answered 403: not answering you; resting until 18:30 IST' } } }), ['adsb.lol not refusing (api.adsb.lol answered 403: not answering you; resting until 18:30 IST)'])
+assert.deepEqual(siteFaults(undefined), ['/api/health answers JSON'])
 
 // Each metric on its own.
 const both = alertsDue(undefined, [w(71), assess('objectRequests', { used: 90_000, lastHour: 10, newest: at(11) }, at(12))], at(12))

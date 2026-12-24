@@ -404,8 +404,8 @@ every request the Worker answered from its own memory, which is most of them.
   once a day, and the run exits 1, so a broken watch is not mistaken for a quiet one.
 - `--fixture` never marks warnings as sent.
 - **The site itself** (since 13 Dec, with `--alert`): one `GET /api/health` a run. If it does not answer, the request
-  limit is not on, or adsb.lol's key is not in use, one "site failing its health check" warning a day, saying what
-  failed. Off with `--site none`. It adds about 48 Worker requests a day. It would have caught the outage of 13 Dec
+  limit is not on, adsb.lol's key is not in use, or adsb.lol is refusing (a 403 or a 429: `adsbLol.restUntil`, since
+  25 Dec), one "site failing its health check" warning a day, saying what failed. Off with `--site none`. It adds about 48 Worker requests a day. It would have caught the outage of 13 Dec
   (§8.2) within 30 minutes.
 - The state lives in `local/usage-alerts.json` (never committed). Delete it and the day's warnings may come again;
   nothing worse.
