@@ -47,11 +47,16 @@ r = await positions(['adsbLol', 'flyItaly'], { adsbLol: 'l', flyItaly: 'f' }, st
 assert.deepEqual(r.asked, ['adsbLol'], 'FlyItalyADSB not before its 10 s')
 r = await positions(['adsbLol', 'flyItaly'], { adsbLol: 'l', flyItaly: 'f' }, st, t0 + 6000 + FLOOR_MS.flyItaly, mark, (n) => n !== 'adsbLol', ask)
 assert.deepEqual(r.asked, ['flyItaly'], 'adsb.lol held by its pace; FlyItalyADSB at 10 s')
-// What a 403 says is kept (its markup dropped, the key never repeated), so that /api/health can say why.
-const real = globalThis.fetch
-globalThis.fetch = async () => new Response('<h1>Access denied</h1>\n<p>datacentre, key sekret</p>', { status: 403 })
+// What a 403 says goes to the host's log (its markup dropped, the key never repeated), not into the status, which
+// /api/health shows to anyone.
+const [real, log] = [globalThis.fetch, console.log]
+const logged = []
+globalThis.fetch = async () => new Response('<h1>Access denied</h1>\n<p>192.0.2.7, key sekret</p>', { status: 403 })
+console.log = (line) => logged.push(line)
 const refused = {}
 await positions(['adsbLol'], { adsbLol: 'sekret' }, {}, t0, (n, ok, d) => (refused[n] = d))
 globalThis.fetch = real
-assert.equal(refused.adsbLol.error, 'api.adsb.lol answered 403: Access denied datacentre, key [key]')
+console.log = log
+assert.deepEqual(refused.adsbLol, { off: true, why: 'answered 403', error: 'api.adsb.lol answered 403' })
+assert.deepEqual(logged.map((l) => JSON.parse(l)), [{ refused: 'adsbLol', status: 403, said: 'Access denied 192.0.2.7, key [key]' }])
 console.log('ok')
