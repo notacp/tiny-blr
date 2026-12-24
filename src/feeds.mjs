@@ -18,7 +18,7 @@ async function get(url, as = 'json', ms = 12_000, extra = {}, seen) {
 		// A 403's own words say who is blocked. For the host's log only, never the message, which /api/health shows to
 		// anyone: they may name the caller's address. Plain text, cut short, without the key should they repeat it.
 		if (res.status === 403) {
-			let said = (await res.text().catch(() => '')).replace(/<[^>]*>/g, ' ')
+			let said = (await res.text().catch(() => '')).slice(0, 2000).replace(/<[^>]*>/g, ' ')
 			for (const v of Object.values(extra)) if (v) said = said.replaceAll(v.trim(), '[key]').replaceAll(encodeURIComponent(v.trim()), '[key]')
 			e.said = said.replace(/\s+/g, ' ').trim().slice(0, 200)
 		}

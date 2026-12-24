@@ -23,11 +23,17 @@ tests() {
 }
 
 motion() {
+	git diff --quiet "${BASE:-main}" -- src public tools && echo "NOTE: src, public and tools are the same as ${BASE:-main}: the comparison shows nothing (set BASE to an older commit)"
 	base=$(mktemp -d)
 	git archive "${BASE:-main}" src public tools test authored package.json | tar -x -C "$base" || { failed=1; return; }
 	node "$base/tools/replay.mjs" >"$out/motion-base.json" && node tools/replay.mjs >"$out/motion-now.json" || { echo 'FAIL replay'; failed=1; return; }
 	echo "motion, ${BASE:-main} against now (no lines: identical):"
 	diff "$out/motion-base.json" "$out/motion-now.json"
+	node -e "
+		const g = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).ground
+		const bad = ['frames_backwards', 'pivots_on_the_spot_frames', 'overlap_seconds'].filter((k) => g[k] !== 0)
+		for (const k of bad) console.log('FAIL motion: ' + k + ' is ' + g[k] + ', must be 0')
+		process.exit(bad.length ? 1 : 0)" "$out/motion-now.json" || failed=1
 }
 
 # It steps the page's clock itself, so a busy machine makes it slower, not different.

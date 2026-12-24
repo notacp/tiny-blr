@@ -55,8 +55,14 @@ globalThis.fetch = async () => new Response('<h1>Access denied</h1>\n<p>192.0.2.
 console.log = (line) => logged.push(line)
 const refused = {}
 await positions(['adsbLol'], { adsbLol: 'sekret' }, {}, t0, (n, ok, d) => (refused[n] = d))
+// A broken page of 400 KB of `<` costs nothing (its markup taken out whole took 47 s).
+globalThis.fetch = async () => new Response('<'.repeat(400_000), { status: 403 })
+const began = performance.now()
+await positions(['adsbLol'], {}, {}, t0, () => {})
+const took = performance.now() - began
 globalThis.fetch = real
 console.log = log
+assert.ok(took < 1000, `a broken 403 page took ${took.toFixed(0)} ms`)
 assert.deepEqual(refused.adsbLol, { off: true, why: 'answered 403', error: 'api.adsb.lol answered 403' })
-assert.deepEqual(logged.map((l) => JSON.parse(l)), [{ refused: 'adsbLol', status: 403, said: 'Access denied 192.0.2.7, key [key]' }])
+assert.deepEqual(logged.slice(0, 1).map((l) => JSON.parse(l)), [{ refused: 'adsbLol', status: 403, said: 'Access denied 192.0.2.7, key [key]' }])
 console.log('ok')

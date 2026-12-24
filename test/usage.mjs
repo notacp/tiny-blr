@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { assess, alertsDue, format, LIMITS, resetAt, ist } from '../tools/usage/usage.mjs'
-import { summarise, siteFaults } from '../tools/usage/report.mjs'
+import { summarise, siteFaults, refusal } from '../tools/usage/report.mjs'
 
 const at = (h, m = 0, d = 12) => Date.UTC(2026, 11, d, h, m)
 const L = LIMITS.workerRequests
@@ -60,11 +60,19 @@ assert.deepEqual(down.due.map((d) => `${d.key}:${d.why}`), ['site:request limit 
 assert.deepEqual(alertsDue(down.next(['site']), [w(10)], at(13), ['request limit on (not reported)']).due, [], 'once a day')
 assert.deepEqual(alertsDue(undefined, [w(10)], at(12), []).due, [], 'a healthy site: nothing')
 
-// adsb.lol refusing (a 403, or a 429's rest) is the site failing, whatever its words; a feed only not asked yet is not.
+// adsb.lol refusing (a 403, or a 429's rest) is told apart from the site failing; a feed only not asked yet is neither.
 const health = { worker: { limiter: 'on', limiterErrors: 0 }, adsbLol: { key: true, of: 480 }, feeds: {} }
-assert.deepEqual(siteFaults(health), [], 'not asked since it woke: nothing')
-assert.deepEqual(siteFaults({ ...health, adsbLol: { ...health.adsbLol, restUntil: at(13) }, feeds: { adsbLol: { ok: false, error: 'api.adsb.lol answered 403: not answering you; resting until 18:30 IST' } } }), ['adsb.lol not refusing (api.adsb.lol answered 403: not answering you; resting until 18:30 IST)'])
-assert.deepEqual(siteFaults(undefined), ['/api/health answers JSON'])
+const refusing = { ...health, adsbLol: { ...health.adsbLol, restUntil: at(13) }, feeds: { adsbLol: { ok: false, error: 'api.adsb.lol answered 403; resting until 18:30 IST' } } }
+assert.deepEqual([siteFaults(health), refusal(health)], [[], undefined], 'not asked since it woke: nothing')
+assert.deepEqual([siteFaults(refusing), refusal(refusing)], [[], 'api.adsb.lol answered 403; resting until 18:30 IST'])
+assert.deepEqual([siteFaults(undefined), refusal(undefined)], [['/api/health answers JSON'], undefined])
+// Its own warning, once a day, with no talk of a rollback; the site failing later that day is still said.
+const shut = alertsDue(undefined, [w(10)], at(12), [], refusal(refusing))
+assert.deepEqual(shut.due.map((d) => d.key), ['adsbLol'])
+assert.doesNotMatch(shut.due[0].tier.act, /failing|§8/)
+const told = shut.next(['adsbLol'])
+assert.deepEqual(alertsDue(told, [w(10)], at(13), [], refusal(refusing)).due, [], 'once a day')
+assert.deepEqual(alertsDue(told, [w(10)], at(13), ['/api/health answers JSON'], refusal(refusing)).due.map((d) => d.key), ['site'])
 
 // Each metric on its own.
 const both = alertsDue(undefined, [w(71), assess('objectRequests', { used: 90_000, lastHour: 10, newest: at(11) }, at(12))], at(12))

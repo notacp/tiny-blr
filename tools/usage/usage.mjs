@@ -14,6 +14,8 @@ export const TIERS = [
 ]
 /** The warning when the site's own health check fails (report.mjs --alert). */
 export const SITE_DOWN = { pct: 1, level: 'site', act: 'The live site is failing its health check: run node tools/deploy/verify.mjs, and see docs/LAUNCH.md §8 (a rollback keeps the stored data).' }
+/** The warning while adsb.lol refuses the Worker: nothing here to roll back. */
+export const REFUSED = { pct: 1, level: 'feed', act: 'adsb.lol is refusing the Worker, so no aircraft on the ground is live. An older version would not help: read its reason in the Worker\'s log (search "refused"), or write to adsb.lol.' }
 /** The warning when the figures cannot be read. */
 export const UNREAD = { pct: 1, level: 'unknown', act: 'The usage figures cannot be read: check CF_ACCOUNT_ID and CF_API_TOKEN in local/usage.env (a token expired, revoked or rotated?).' }
 /** A projection needs at least this much of the UTC day gone (ms) and this many requests, else it is not made. */
@@ -81,7 +83,7 @@ const hm = (ms) => `${Math.floor(ms / 3_600_000)} h ${String(Math.floor((ms % 3_
  * its health check (`siteFailed`, a list of what failed) one 'site' warning a day. Returns { day, due: [{ key, tier, a }], next(sentKeys) }: `next` gives the state to save once those keys were
  * delivered (a failed delivery is left out, and so tried again at the next run).
  */
-export function alertsDue(state, assessed, now, siteFailed) {
+export function alertsDue(state, assessed, now, siteFailed, refused) {
 	const day = new Date(now).toISOString().slice(0, 10)
 	const sent = state?.day === day ? { ...state.sent } : {}
 	// Stale figures still warn: within a UTC day the count only grows, so an old figure is a floor, never too high (a
@@ -92,6 +94,9 @@ export function alertsDue(state, assessed, now, siteFailed) {
 	if (assessed.some((a) => a.unknown) && !sent.unread) due.push({ key: 'unread', tier: UNREAD })
 	// The site failing its health check (`siteFailed`: what failed): once a day, like the rest.
 	if (siteFailed?.length && !sent.site) due.push({ key: 'site', tier: SITE_DOWN, why: siteFailed.join('; ') })
+	// adsb.lol refusing (`refused`: its answer), apart from the site: it may last for days and must not use up the
+	// day's one warning of an outage.
+	if (refused && !sent.adsbLol) due.push({ key: 'adsbLol', tier: REFUSED, why: refused })
 	return {
 		day,
 		due,

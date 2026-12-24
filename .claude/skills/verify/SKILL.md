@@ -33,7 +33,7 @@ A passing script is not proof. Do both of these:
    `node tools/harness/shot.mjs out/verify/mine.png --port <port> --at x,y,scale` (or `--follow ID,scale`). Stop the
    server afterwards.
 2. **Read the motion difference.** `<` is main, `>` is now. `frames_backwards`, `pivots_on_the_spot_frames` and
-   `overlap_seconds` must stay 0. Any other figure that rises (except `seconds`, `speed_p50`, `speed_p95`) needs a
+   `overlap_seconds` must stay 0 (the script fails if not). Any other figure that rises (except `seconds`, `speed_p50`, `speed_p95`) needs a
    reason you can state. Compare with main as run here, not with the table in HANDOFF.md §7.2, which dates quickly.
 
 For something that shows only over time (a turn, a dock, an overlap), a still is not enough: use

@@ -62,11 +62,10 @@ export function summarise(answer, now, script = 'tiny-blr') {
 	return { workerRequests: acc ? workers : {}, objectRequests: acc ? objects : {}, site, errors: answer?.errors?.map((e) => e.message) }
 }
 
-/**
- * What /api/health (undefined: no answer) says is wrong with the site. A feed that has not been asked since the model
- * woke is not a fault here; adsb.lol refusing is.
- */
-export const siteFaults = (h) => checkHealth(h).filter((c) => !c.ok && !/^(adsb\.lol|FlyItalyADSB) answering/.test(c.what)).map((c) => c.what)
+/** What /api/health (undefined: no answer) says is wrong with the site itself, whatever its feeds do. */
+export const siteFaults = (h) => checkHealth(h).filter((c) => !c.ok && !/^(adsb\.lol|FlyItalyADSB) (answering|not refusing)/.test(c.what)).map((c) => c.what)
+/** adsb.lol's refusal while the Worker rests after it; undefined when none is known (it may only not have been asked). */
+export const refusal = (h) => (h?.adsbLol?.restUntil ? h.feeds?.adsbLol?.error ?? 'resting' : undefined)
 
 async function main() {
 	const args = process.argv.slice(2)
@@ -93,7 +92,7 @@ async function main() {
 	const assessed = ['workerRequests', 'objectRequests'].map((k) => assess(k, s[k], now))
 	// The site itself, with --alert: is the API there, the limit on, adsb.lol's key in use and not refused? (Not with --fixture.)
 	const site = opt('site') ?? 'https://tiny-blr.notacp.workers.dev'
-	let siteFailed
+	let siteFailed, refused
 	if (args.includes('--alert') && !opt('fixture') && site !== 'none') {
 		let h
 		try {
@@ -101,7 +100,9 @@ async function main() {
 			h = r.ok ? await r.json() : undefined
 		} catch {}
 		siteFailed = siteFaults(h)
-		console.log(siteFailed.length ? `Site: FAILING: ${siteFailed.join('; ')}` : 'Site: /api/health ok (limit on, adsb.lol key in use and not refused)')
+		refused = refusal(h)
+		console.log(siteFailed.length ? `Site: FAILING: ${siteFailed.join('; ')}` : 'Site: /api/health ok (limit on, adsb.lol key in use)')
+		console.log(refused ? `adsb.lol: REFUSING: ${refused}` : 'adsb.lol: not known to be refusing')
 	}
 	console.log(format(assessed, { now, site: s.site }))
 	if (s.errors?.length) console.log(`Cloudflare said: ${s.errors.join('; ')}`)
@@ -111,11 +112,11 @@ async function main() {
 	try {
 		state = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
 	} catch {}
-	const { due, next } = alertsDue(state, assessed, now, siteFailed)
+	const { due, next } = alertsDue(state, assessed, now, siteFailed, refused)
 	const delivered = []
 	for (const d of due) {
 		const old = d.a?.stale ? ` (figures ${Math.round((now - d.a.newest) / 3_600_000)} h old: at least this much)` : ''
-		const text = d.key === 'unread' || d.key === 'site' ? `Tiny BLR: ${d.tier.act}${d.why ? ` (${d.why})` : ''}` : `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used${old} (${d.tier.level}). ${d.tier.act}`
+		const text = !d.a ? `Tiny BLR: ${d.tier.act}${d.why ? ` (${d.why})` : ''}` : `Tiny BLR: ${d.a.pct.toFixed(0)}% of today's ${d.key === 'workerRequests' ? 'Worker' : 'Durable Object'} requests used${old} (${d.tier.level}). ${d.tier.act}`
 		if (!process.env.USAGE_WEBHOOK) {
 			console.log(`WARNING: ${text}`)
 			delivered.push(d.key)
