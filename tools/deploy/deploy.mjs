@@ -12,12 +12,12 @@
 // The keys are read from the environment, else from .env at the root (never printed, never committed): a private
 // temporary file holds just the two keys for Wrangler and is deleted at once.
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRED_SECRETS } from './checks.mjs'
 import { checkCheckout, checkTiles } from './preflight.mjs'
+import { withPrivateFile } from './private-file.mjs'
 import { verify } from './verify.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -55,16 +55,10 @@ for (const step of ['tools/deploy/map.mjs', 'tools/deploy/assets.mjs']) {
 }
 
 // 4. Deploy (or the dry run), the keys in a file only this user can read, gone straight after.
-const dir = mkdtempSync(path.join(tmpdir(), 'tiny-blr-'))
-const secretsFile = path.join(dir, 'secrets.json')
-let r
-try {
-	writeFileSync(secretsFile, JSON.stringify(keys), { mode: 0o600 })
+const r = withPrivateFile(JSON.stringify(keys), (secretsFile, dir) => {
 	const wranglerArgs = ['--yes', 'wrangler@4', 'deploy', '--secrets-file', secretsFile, '--message', head, ...(yes ? [] : ['--dry-run', '--outdir', path.join(dir, 'out')])]
-	r = spawnSync('npx', wranglerArgs, { cwd: path.join(root, 'worker'), stdio: 'inherit', env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' } })
-} finally {
-	rmSync(dir, { recursive: true, force: true })
-}
+	return spawnSync('npx', wranglerArgs, { cwd: path.join(root, 'worker'), stdio: 'inherit', env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' } })
+})
 if (r.status !== 0) stop('Wrangler failed (above). Production is unchanged unless it says it deployed.')
 if (!yes) {
 	console.log(`\nDry run only: ${head}. To deploy: node tools/deploy/deploy.mjs --yes`)

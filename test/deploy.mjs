@@ -3,14 +3,29 @@
 // key, with the limit missing or a source down fails; stale or no aircraft fail. And worker/wrangler.toml names the
 // keys as required. Run with `npm test`.
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { checkCheckout, checkTiles } from '../tools/deploy/preflight.mjs'
 import { checkBindings, checkHealth, checkLive, REQUIRED_SECRETS, FRESH_S } from '../tools/deploy/checks.mjs'
 
 const failed = (list) => list.filter((c) => !c.ok).map((c) => c.what)
+
+// The keys' file goes when Ctrl-C stops the deploy: the signal reaches the whole process group, as from a terminal.
+{
+	const tmp = mkdtempSync(path.join(tmpdir(), 'deploy-test-'))
+	const code = `import { spawnSync } from 'node:child_process'
+		import { withPrivateFile } from ${JSON.stringify(new URL('../tools/deploy/private-file.mjs', import.meta.url).href)}
+		withPrivateFile('a key', (file) => spawnSync(process.execPath, ['-e', "console.log('up'); setTimeout(() => {}, 20000)"], { stdio: 'inherit' }))`
+	const child = spawn(process.execPath, ['--input-type=module', '-e', code], { detached: true, env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'inherit'] })
+	await new Promise((r) => child.stdout.once('data', r))
+	assert.equal(readdirSync(tmp).length, 1, 'the file is there while Wrangler runs')
+	process.kill(-child.pid, 'SIGINT')
+	await new Promise((r) => child.once('close', r))
+	assert.deepEqual(readdirSync(tmp), [], 'and gone once it is stopped')
+	rmSync(tmp, { recursive: true })
+}
 
 // Bindings: the good version of 12 Dec (f6a5541b) passes; the stray one (no bindings at all) and a deploy that lost
 // its keys (a512d2ff) fail, by name.
