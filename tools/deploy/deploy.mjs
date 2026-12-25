@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRED_SECRETS } from './checks.mjs'
-import { checkCheckout, checkTiles } from './preflight.mjs'
+import { checkCheckout, checkInputs, checkTiles } from './preflight.mjs'
 import { withPrivateFile } from './private-file.mjs'
 import { verify } from './verify.mjs'
 
@@ -32,6 +32,7 @@ let head
 try {
 	head = checkCheckout(root, args)
 	checkTiles(root)
+	checkInputs(root)
 } catch (err) {
 	stop(err.message)
 }

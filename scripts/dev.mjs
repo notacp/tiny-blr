@@ -33,7 +33,7 @@ setInterval(async () => {
 		child.kill('SIGTERM')
 	}
 }, 1000)
-for (const sig of ['SIGINT', 'SIGHUP']) process.on(sig, () => {
+for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) process.on(sig, () => {
 	child.removeAllListeners('exit')
 	child.kill()
 	process.exit(0)

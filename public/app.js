@@ -514,9 +514,12 @@ async function poll() {
 	if (d.nowcast && !$('credit-meteo')) $('credit-more').append(document.createElement('br'), 'Weather between reports ', Object.assign(document.createElement('a'), { id: 'credit-meteo', href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener', textContent: 'Open-Meteo' }))
 	const seen = new Set()
 	for (const ac of d.aircraft) {
-		seen.add(ac.id)
 		const had = movers.get(ac.id)
-		if (!ac.path && had) ac.path = had.ac.path
+		// Its line was left out as one this page has, but the page let it go while it asked (movers.clear(), below):
+		// there is nothing to draw it on until the next answer, which brings the line.
+		if (!ac.path && !had) continue
+		seen.add(ac.id)
+		if (!ac.path) ac.path = had.ac.path
 		if (had) had.ac = ac
 		else movers.set(ac.id, { ac, mover: makeMover() })
 		// Kept for its card once it stands parked and is no longer sent as a mover (docs/CARDS.md §4.4).
@@ -1468,10 +1471,10 @@ function liveBoard() {
 		const rt = it.ac.route
 		const other = boardKind === 'arr' ? rt?.from : rt?.to
 		const s = it.ac.seen ?? {}
-		return { live: it.id, when: boardKind === 'arr' ? s.lan : s.atot, flight: rt?.flight ?? it.ac.callsign ?? it.ac.reg ?? it.id, city: other?.city ?? other?.code ?? it.ac.type ?? '', note: it.phase + (it.ac.stand ? ` · stand ${it.ac.stand}` : it.ac.rw ? ` · ${it.ac.rw}` : '') }
+		return { live: it.id, phase: it.phase, when: boardKind === 'arr' ? s.lan : s.atot, flight: rt?.flight ?? it.ac.callsign ?? it.ac.reg ?? it.id, city: other?.city ?? other?.code ?? it.ac.type ?? '', note: it.phase + (it.ac.stand ? ` · stand ${it.ac.stand}` : it.ac.rw ? ` · ${it.ac.rw}` : '') }
 	})
 	const order = ['approach', 'final', 'landing', 'taxi-in', 'parked', 'pushback', 'holding', 'taxi-out', 'lined up', 'take-off', 'climb']
-	rows.sort((a, b) => order.indexOf(a.note.split(' ')[0]) - order.indexOf(b.note.split(' ')[0]))
+	rows.sort((a, b) => order.indexOf(a.phase) - order.indexOf(b.phase))
 	$('rows').innerHTML = rows.map((r) => `<div class="flight live" data-reg="${esc(r.live)}"><span class="t">${r.when ? hm(r.when) : ''}</span><span class="n">${esc(r.flight)}</span><span class="c">${esc(r.city)}</span><span class="s">${esc(r.note)}</span></div>`).join('') || '<div class="flight"><span></span><span></span><span class="c">None being followed right now.</span></div>'
 }
 
@@ -1743,6 +1746,8 @@ stage.addEventListener('dblclick', (e) => {
 	if (!byFinger) zoomAt(e.clientX, e.clientY, 1.8)
 })
 window.addEventListener('keydown', (e) => {
+	// The browser's own shortcuts (Cmd+R, Ctrl+F) are not the page's.
+	if (e.ctrlKey || e.metaKey || e.altKey) return
 	if (e.key === 'Escape' && visitOpen && $('visit').getClientRects().length) closeVisit()
 	else if (e.key === 'Escape') select(undefined)
 	else if (e.key === 'h') home()

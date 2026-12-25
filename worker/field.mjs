@@ -406,8 +406,15 @@ export class Field extends DurableObject {
 	/** One look-up, as server.mjs's lookups and identify do: a route not yet known, else who an aircraft is. False when none waits. */
 	async lookup(now) {
 		const w = this.world
-		for (const [c, src] of w.wrongWay ?? []) this.routes[c] = { none: true, at: now, turned: src }
-		w.wrongWay?.clear()
+		// A route shown the wrong way round is unknown from now, in the model too, and stays so if the object is put away.
+		if (w.wrongWay?.size) {
+			for (const [c, src] of w.wrongWay) {
+				this.routes[c] = { none: true, at: now, turned: src }
+				w.routes.set(c, null)
+			}
+			w.wrongWay.clear()
+			await this.ctx.storage.put('routes', this.routes)
+		}
 		const next = [...w.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && feeds.routeDue(this.routes[c], now))
 		if (next) {
 			await this.job('routes', async () => {

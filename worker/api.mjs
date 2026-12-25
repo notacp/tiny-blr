@@ -96,8 +96,10 @@ export function createApi({ airport, now = Date.now, answerMs = ANSWER_MS } = {}
 		const who = addressKey(req.headers.get('cf-connecting-ip'))
 		if (!env.PER_ADDRESS || !who) {
 			counts.unlimited++
-			if (!warned && !env.PER_ADDRESS) console.log(JSON.stringify({ limiter: 'missing' }))
-			warned = true
+			if (!warned && !env.PER_ADDRESS) {
+				console.log(JSON.stringify({ limiter: 'missing' }))
+				warned = true
+			}
 			return true
 		}
 		try {

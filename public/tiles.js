@@ -14,6 +14,8 @@ const PAD = 0.3
 const UPLOADS_PER_FRAME = 2
 /** At most this many pictures are fetched at once: the browser would queue more, and a queued one cannot be reordered. */
 const FETCHES = 6
+/** How long after a tile fails to load a still view asks for it again (ms). */
+const RETRY_MS = 10_000
 /**
  * Decoded tiles kept on the GPU, in MB, for a window of CAP_FOR_PX device pixels (1728 × 1117 at 2×), and less for a
  * smaller one, but never under CAP_MIN_MB. Beyond it the tiles longest out of view are let go.
@@ -128,7 +130,11 @@ export function createTiles(canvas, sets) {
 					arrived.push({ t, bitmap })
 				})
 				// Given up or failed: forgotten, so that it is asked for afresh if the view wants it again.
-				.catch(() => drop(t))
+				.catch((e) => {
+					drop(t)
+					// (Failed, in a view that may not move again: looked at afresh a little later.)
+					if (e.name !== 'AbortError') setTimeout(() => (dirty = true), RETRY_MS)
+				})
 				.finally(() => {
 					fetching--
 					t.ctl = undefined

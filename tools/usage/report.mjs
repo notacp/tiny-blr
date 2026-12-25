@@ -123,7 +123,7 @@ async function main() {
 			continue
 		}
 		try {
-			const r = await fetch(process.env.USAGE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })
+			const r = await fetch(process.env.USAGE_WEBHOOK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10_000) })
 			if (r.ok) delivered.push(d.key)
 			else console.error(`The warning could not be delivered (HTTP ${r.status}); it is tried again next run.`)
 		} catch {

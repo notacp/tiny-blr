@@ -7,7 +7,7 @@ import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSyn
 import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { checkCheckout, checkTiles } from '../tools/deploy/preflight.mjs'
+import { checkCheckout, checkInputs, checkTiles } from '../tools/deploy/preflight.mjs'
 import { checkBindings, checkHealth, checkLive, REQUIRED_SECRETS, FRESH_S } from '../tools/deploy/checks.mjs'
 
 const failed = (list) => list.filter((c) => !c.ok).map((c) => c.what)
@@ -103,6 +103,13 @@ try {
 		writeFileSync(path.join(dir, '0', '1_-1.webp'), 'test')
 	}
 	checkTiles(root)
+	const inputs = ['data/airport.json', 'data/xplane-vobl.json', 'data/stand-fixes.json', 'data/learned-routes.json', 'local/insights/owner.pem']
+	for (const f of inputs) {
+		assert.throws(() => checkInputs(root), new RegExp(`missing ${f}`))
+		mkdirSync(path.dirname(path.join(root, f)), { recursive: true })
+		writeFileSync(path.join(root, f), 'test')
+	}
+	checkInputs(root)
 } finally {
 	rmSync(root, { recursive: true, force: true })
 }

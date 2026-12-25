@@ -84,7 +84,7 @@ async function run(buses) {
 		globalThis.fetch = realFetch
 		Date.now = realNow
 	}
-	return { asked, alarms, live, polls: field.count.polls, rows, stored }
+	return { asked, alarms, live, polls: field.count.polls, rows, stored, field }
 }
 
 const without = await run(false)
@@ -105,6 +105,16 @@ for (const run of [without, withBuses]) {
 	assert.deepEqual([run.stored.get('learned'), run.stored.get('standFixes')], [{ 99: { 99: 1 } }, { 99: { abcdef: [1, 2] } }], 'what was learned is kept')
 	assert.deepEqual([run.rows.learned, run.rows.standFixes], [1, 1], `learned once, written once: ${JSON.stringify(run.rows)}`)
 	assert.ok(run.rows.state >= 8, `the state written as often as before: ${run.rows.state} times in 10 minutes`)
+}
+// A route found to run the wrong way is forgotten by the model too, not only by the look-ups, and stays forgotten.
+{
+	const { field, stored } = without
+	field.routes.IGO1 = { from: { code: 'DEL' }, to: { code: 'BLR' } }
+	field.world.routes.set('IGO1', field.routes.IGO1)
+	field.world.wrongWay = new Map([['IGO1', 'vrs']])
+	await field.lookup(Date.now())
+	assert.equal(field.world.routes.get('IGO1'), null)
+	assert.equal(stored.get('routes').IGO1.none, true)
 }
 console.log(`worker buses: rows written in 10 minutes ${JSON.stringify(withBuses.rows)}, ${Object.values(withBuses.rows).reduce((a, b) => a + b)} in all`)
 console.log(`worker buses: feed asked ${busAsks} times in 10 minutes; ${added.toFixed(1)} alarms a minute added (${without.alarms} without, ${withBuses.alarms} with); aircraft polls ${without.polls} / ${withBuses.polls}: ok`)

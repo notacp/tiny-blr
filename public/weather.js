@@ -137,7 +137,8 @@ export function drawWeather(ctx, v, w, ts, night, W, H) {
 		ctx.beginPath()
 		for (const d of drops.slice(0, n)) {
 			const fall = (d.y + (t * RAIN_SPEED * d.k)) % 1
-			const x = ((d.x + slant * fall) % 1) * (W + 60) - 30
+			// (% 1 of a negative number is negative: rain slanting left has to come back on the right.)
+			const x = ((((d.x + slant * fall) % 1) + 1) % 1) * (W + 60) - 30
 			const y = fall * (H + len) - len
 			ctx.moveTo(x, y)
 			ctx.lineTo(x + slant * len, y + len * d.k)
