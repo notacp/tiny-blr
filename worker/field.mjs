@@ -413,7 +413,7 @@ export class Field extends DurableObject {
 				w.routes.set(c, null)
 			}
 			w.wrongWay.clear()
-			await this.ctx.storage.put('routes', this.routes)
+			await this.job('routes', () => this.ctx.storage.put('routes', this.routes))
 		}
 		const next = [...w.tracks.values()].map((t) => t.callsign).find((c) => c && /^[A-Z]{2,3}\d/.test(c) && feeds.routeDue(this.routes[c], now))
 		if (next) {

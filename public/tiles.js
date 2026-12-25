@@ -81,6 +81,8 @@ export function createTiles(canvas, sets) {
 	/** Pictures decoded and waiting for their turn to go to the GPU. */
 	const arrived = []
 	let dirty = true
+	/** The wait before tiles that failed are asked for again, while there is one. */
+	let retry
 	let last = ''
 	let size = ''
 
@@ -132,8 +134,12 @@ export function createTiles(canvas, sets) {
 				// Given up or failed: forgotten, so that it is asked for afresh if the view wants it again.
 				.catch((e) => {
 					drop(t)
-					// (Failed, in a view that may not move again: looked at afresh a little later.)
-					if (e.name !== 'AbortError') setTimeout(() => (dirty = true), RETRY_MS)
+					// (Failed, in a view that may not move again: looked at afresh a little later. One wait for all that fail:
+					// a wait each would have them asked for without pause while the tiles cannot be had.)
+					if (e.name !== 'AbortError') retry ??= setTimeout(() => {
+						retry = undefined
+						dirty = true
+					}, RETRY_MS)
 				})
 				.finally(() => {
 					fetching--
