@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs Tiny BLR's checks and leaves the evidence in out/verify/ (gitignored).
 # usage: bash .claude/skills/verify/check.sh [tests] [motion] [views] [overlaps]   (default: all four)
-# overlaps is npm test's slow one (about 5 minutes); it runs beside the others, so name the others alone to be quick.
+# overlaps is npm run test:slow (about 5 minutes); it runs beside the others, so name the others alone to be quick.
 # BASE=ref: what the motion figures are compared with (default main).
 set -uo pipefail
 cd "$(dirname "$0")/../../.." || exit 1
@@ -17,8 +17,8 @@ trap '[ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/nu
 tests() {
 	rm -rf "$out/tests"; mkdir -p "$out/tests"
 	export out
-	# The same list as npm test but for the overlaps, four at a time: they share no files or ports.
-	node -p "require('./package.json').scripts.test.split('&&').map((s) => s.trim().split(/\s+/)[1]).filter((f) => f !== 'test/vehicle-overlaps.mjs').join('\n')" |
+	# The same list as npm test, four at a time: they share no files or ports.
+	node -p "require('./package.json').scripts.test.split('&&').map((s) => s.trim().split(/\s+/)[1]).join('\n')" |
 		xargs -P 4 -I{} bash -c 'log="$out/tests/$(basename "$1").log"; node "$1" >"$log" 2>&1 && echo "ok   $1" || { echo "FAIL $1 ($log)"; exit 1; }' _ {} || failed=1
 }
 
