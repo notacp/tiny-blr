@@ -83,6 +83,11 @@ export function createTiles(canvas, sets) {
 	let size = ''
 
 	const setFor = (key) => sets.find((s) => s.have.has(key))
+	/**
+	 * The sides (left, right, top, bottom; 1 or 0) on which tile (i, j) of level z of `set` fades into the plain one
+	 * under it: a restyled tile beside plain ones does, so that the edge of what has been restyled is not a hard line.
+	 */
+	const openSides = (set, z, i, j) => (set !== plain && plain.have.has(`${z}/${i}_${j}`) ? [[-1, 0], [1, 0], [0, 1], [0, -1]].map(([a, b]) => +!set.have.has(`${z}/${i + a}_${j + b}`)) : [0, 0, 0, 0])
 
 	/**
 	 * Asks for a tile's picture, `d` metres from the middle of the view (`d` undefined: wanted whatever the view).
@@ -143,9 +148,12 @@ export function createTiles(canvas, sets) {
 		t.done()
 	}
 
+	/** The most MB of decoded tiles kept for a window `W` × `H` CSS px at `dpr`. */
+	const capFor = (W, H, dpr) => Math.max(CAP_MIN_MB, Math.min(CAP_MB, (CAP_MB * W * H * dpr * dpr) / CAP_FOR_PX))
+
 	/** Lets go of the tiles longest out of view (never the coarsest level) until those kept are within the cap. */
 	function trim(W, H, dpr) {
-		const cap = Math.max(CAP_MIN_MB, Math.min(CAP_MB, (CAP_MB * W * H * dpr * dpr) / CAP_FOR_PX))
+		const cap = capFor(W, H, dpr)
 		const held = [...tiles.values()].filter((t) => t.mesh)
 		let over = held.length * mb - cap
 		if (over <= 0) return
@@ -163,10 +171,7 @@ export function createTiles(canvas, sets) {
 		map.generateMipmaps = false
 		map.minFilter = map.magFilter = THREE.LinearFilter
 		map.needsUpdate = true
-		// A restyled tile beside plain ones fades into the plain tile under it on those sides, so that the edge of
-		// what has been restyled is not a hard line.
-		const key = `${z}/${i}_${j}`
-		const open = set !== plain && plain.have.has(key) ? [[-1, 0], [1, 0], [0, 1], [0, -1]].map(([a, b]) => +!set.have.has(`${z}/${i + a}_${j + b}`)) : [0, 0, 0, 0]
+		const open = openSides(set, z, i, j)
 		t.faded = open.some(Boolean)
 		const mesh = new THREE.Mesh(square, new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: FRAGMENT, uniforms: { uMap: { value: map }, uOpen: { value: new THREE.Vector4(...open) }, uNight: night }, transparent: t.faded, depthTest: false, depthWrite: false }))
 		const [mx, my] = [m.tileM[0] * 2 ** z, m.tileM[1] * 2 ** z]
@@ -259,14 +264,21 @@ export function createTiles(canvas, sets) {
 			return !!setFor(`0/${Math.floor((x * Math.cos(k) - y * Math.sin(k)) / m.tileM[0])}_${Math.floor((x * Math.sin(k) + y * Math.cos(k)) / m.tileM[1])}`)
 		},
 
-		/** Asks for the tile 'z/i_j' of the best set that has it, and the plain one under it. Resolves when they can be drawn. */
+		/**
+		 * Asks for the tile 'z/i_j' of the best set that has it, and the plain one under it where that shows through (a
+		 * tile that does not fade covers it whole). Resolves when they can be drawn.
+		 */
 		load(key) {
 			const [z, i, j] = key.split(/[/_]/).map(Number)
-			const from = [setFor(key), plain.have.has(key) && plain].filter(Boolean)
-			const all = Promise.all([...new Set(from)].map((set) => load(set, z, i, j).ready))
+			const best = setFor(key)
+			const from = !best ? [] : openSides(best, z, i, j).some(Boolean) ? [best, plain] : [best]
+			const all = Promise.all(from.map((set) => load(set, z, i, j).ready))
 			pump()
 			return all
 		},
+
+		/** Whether the tiles held and on their way fill what is kept: one more asked for ahead of need would push one out. */
+		full: (W, H, dpr) => tiles.size * mb >= capFor(W, H, dpr),
 
 		/** For the console and tools/harness/perf.mjs: tiles on the GPU, their decoded size in MB, and those still loading. */
 		stats: () => {

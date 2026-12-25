@@ -326,9 +326,13 @@ async function introUntilReady(first, ground) {
 		await first.ready
 		// The ground pictures and then the closer levels are not waited for (they load from here on, while the intro
 		// fades): on a slow phone the closer levels were about 2.3 of its 14 MB before the map could be used
-		// (docs/LAUNCH.md §4), for a zoom not yet asked for.
+		// (docs/LAUNCH.md §4), for a zoom not yet asked for. No more of them than the GPU keeps: a phone downloaded half
+		// as many again and let them go at once.
 		ground.finally(() => {
-			for (const key of new Set(first.levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
+			for (const key of new Set(first.levels.slice(1).flat())) {
+				if (!tiles.layer || tiles.layer.full(W, H, dpr)) break
+				tiles.layer.load(key).catch(() => {})
+			}
 		})
 	})()
 	const modelsReady = (async () => {
