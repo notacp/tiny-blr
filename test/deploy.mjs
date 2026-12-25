@@ -45,6 +45,17 @@ assert.deepEqual(failed(checkBindings(good.map((b) => (b.name === 'ADSB_LOL_KEY'
 // Nothing a check says carries a value.
 assert.ok(checkBindings(good).every((c) => !/value|=/.test(c.what)))
 
+// The tiles are kept by the browser (public/_headers, copied into worker/dist by assets.mjs), and only the tiles: the
+// manifests, whose `made` is in every tile's address, are asked for each time.
+{
+	const text = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
+	const rules = [...text.matchAll(/^(\/\S*)\n  Cache-Control: (.+)$/gm)].map(([, at, value]) => ({ at: new RegExp(`^${at.replace(/:\w+/g, '[^/]+')}$`), value }))
+	const cache = (p) => rules.filter((r) => r.at.test(p)).map((r) => r.value)
+	for (const p of ['/tiles/0/-1_2.webp', '/tiles-styled/5/0_0.webp']) assert.deepEqual(cache(p), ['public, max-age=2592000, immutable'], p)
+	for (const p of ['/', '/app.js', '/tiles/manifest.json', '/tiles-styled/manifest.json', '/ground/plots.json']) assert.deepEqual(cache(p), [], p)
+	assert.match(readFileSync(new URL('../public/tiles.js', import.meta.url), 'utf8'), /\.webp\?v=\$\{encodeURIComponent\(t\.set\.m\.made/, 'a tile\'s address carries its set\'s `made`')
+}
+
 // Health.
 const health = { adsbLol: { day: '2026-12-13', asked: 1, of: 1000 }, worker: { limiter: 'on', limited: 0, limiterErrors: 0 }, feeds: { adsbLol: { ok: true }, flyItaly: { ok: true } } }
 assert.deepEqual(failed(checkHealth(health)), [])

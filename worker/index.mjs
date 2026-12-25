@@ -25,6 +25,8 @@ export default {
 		if (path.startsWith('/api/')) return api.fetch(req, env)
 		// (Only a path with no static file comes here: wrangler.toml run_worker_first is /api/* alone.)
 		if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('', { status: 405 })
-		return env.ASSETS.fetch(req)
+		const res = await env.ASSETS.fetch(req)
+		// public/_headers would have a browser keep a missing tile's 404 for 30 days too.
+		return res.status === 404 ? new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } }) : res
 	},
 }
