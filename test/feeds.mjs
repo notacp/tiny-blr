@@ -3,7 +3,7 @@
 // a source with no key, or answering 403, left out and said so; none asked sooner than its floor. Run with `npm test`.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { adsb, positions } from '../src/feeds.mjs'
+import { adsb, metar, positions } from '../src/feeds.mjs'
 import { SOURCES, FLOOR_MS } from '../src/config.mjs'
 
 const fixture = JSON.parse(readFileSync(new URL('../tools/fixtures/flyitaly.json', import.meta.url), 'utf8'))
@@ -19,6 +19,15 @@ const ask = async (url, as, ms, extra, seen) => {
 	seen?.(new Headers())
 	return { now: Date.now() / 1000, ac: [] }
 }
+
+// The weather report's visibility (m): after the wind, whose KT runs on from its figures, and its swing if it has one.
+for (const [raw, visM] of [
+	['VOBL 250130Z 09008KT 1500 BR FEW010 17/16 Q1016 NOSIG', 1500],
+	['VOBL 250000Z 00000KT 0400 R09L/0600 FG VV001 15/15 Q1017', 400],
+	['VOBL 250630Z 09010G20KT 060V120 6000 SCT020 25/15 Q1015', 6000],
+	['VOBL 250700Z VRB02KT CAVOK 27/12 Q1014', 10_000],
+	['VOBL 250700Z 09006KT', undefined],
+]) assert.equal((await metar(async () => raw)).visM, visM, raw)
 
 // Its answer, read as adsb.lol's is: in kilometres (74 for 40 nm), the key in X-Api-Key.
 assert.match(SOURCES.flyItaly, /^https:\/\/api\.flyitalyadsb\.com\/v2\/lat\/[\d.]+\/lon\/[\d.]+\/dist\/74$/)

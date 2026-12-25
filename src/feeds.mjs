@@ -173,13 +173,13 @@ export async function flights(day, kind) {
 	return out
 }
 
-/** The latest weather report for the field: { raw, at, wind: { dir, kt, gust }, visM, wx, cloud, temp, dew, qnh }. */
-export async function metar() {
-	const raw = (await get(SOURCES.metar, 'text')).trim().split('\n')[0] ?? ''
+/** The latest weather report for the field: { raw, at, wind: { dir, kt, gust }, visM, wx, cloud, temp, dew, qnh }. `ask` as in buses(). */
+export async function metar(ask = get) {
+	const raw = (await ask(SOURCES.metar, 'text')).trim().split('\n')[0] ?? ''
 	const out = { raw, at: Date.now() }
 	const wind = /\b(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?KT\b/.exec(raw)
 	if (wind) out.wind = { dir: wind[1] === 'VRB' ? undefined : +wind[1], kt: +wind[2], ...(wind[3] ? { gust: +wind[3] } : {}) }
-	const vis = /\bKT\s+(?:\d{3}V\d{3}\s+)?(\d{4}|CAVOK)\b/.exec(raw)
+	const vis = /KT\s+(?:\d{3}V\d{3}\s+)?(\d{4}|CAVOK)\b/.exec(raw)
 	if (vis) out.visM = vis[1] === 'CAVOK' ? 10_000 : +vis[1]
 	out.wx = raw.match(/(?<=\s)[-+]?(?:VC)?(?:MI|BC|PR|DR|BL|SH|TS|FZ)?(?:DZ|RA|SN|GR|GS|BR|FG|FU|HZ|DU|SA|SQ|TS)+(?=\s)/g) ?? []
 	out.cloud = raw.match(/\b(?:FEW|SCT|BKN|OVC)\d{3}(?:CB|TCU)?\b/g) ?? []
