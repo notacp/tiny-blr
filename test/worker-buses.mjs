@@ -33,14 +33,21 @@ async function run(buses) {
 		return new Response(JSON.stringify({ ac: [], now: clock, total: 0 }), { headers: { 'Content-Type': 'application/json' } })
 	}
 	const stored = new Map()
+	/** Rows written, as Cloudflare bills them: one a key put, one an alarm set. */
+	const rows = { alarm: 0 }
 	let alarm = null
 	const ctx = {
 		blockConcurrencyWhile: (fn) => fn(),
 		storage: {
 			get: async (k) => stored.get(k),
-			put: async (k, v) => (typeof k === 'string' ? stored.set(k, structuredClone(v)) : Object.entries(k).forEach(([a, b]) => stored.set(a, structuredClone(b)))),
+			put: async (k, v) => {
+				for (const [a, b] of typeof k === 'string' ? [[k, v]] : Object.entries(k)) {
+					stored.set(a, structuredClone(b))
+					rows[a] = (rows[a] ?? 0) + 1
+				}
+			},
 			getAlarm: async () => alarm,
-			setAlarm: async (at) => (alarm = at),
+			setAlarm: async (at) => (rows.alarm++, (alarm = at)),
 		},
 	}
 	const field = new Field(ctx, { FEEDS: 'adsbLol' })
@@ -48,10 +55,18 @@ async function run(buses) {
 	let next = start
 	let alarms = 0
 	let live
+	let taught = false
 	const log = console.log
 	console.log = () => {}
 	try {
 		for (; clock < start + 600_000; clock += 100) {
+			// Half way through, a stand is learned, as World.updateNext learns one.
+			if (!taught && clock >= start + 300_000) {
+				taught = true
+				field.world.learned['99'] = { 99: 1 }
+				field.world.standFixes['99'] = { abcdef: [1, 2] }
+				field.world.learnedDirty = field.world.standFixesDirty = true
+			}
 			if (alarm !== null && alarm <= clock) {
 				alarm = null
 				alarms++
@@ -69,7 +84,7 @@ async function run(buses) {
 		globalThis.fetch = realFetch
 		Date.now = realNow
 	}
-	return { asked, alarms, live, polls: field.count.polls }
+	return { asked, alarms, live, polls: field.count.polls, rows, stored }
 }
 
 const without = await run(false)
@@ -85,4 +100,11 @@ assert.equal(withBuses.live.buses.routes, true, 'the route list is known, and cr
 const added = (withBuses.alarms - without.alarms) / 10
 assert.ok(added <= 15, `the buses add ${added.toFixed(1)} alarms a minute (${without.alarms} in 10 minutes without, ${withBuses.alarms} with)`)
 assert.ok(withBuses.polls >= without.polls - 1, `the aircraft polled as often: ${withBuses.polls} with buses, ${without.polls} without`)
+// What was learned is written when it changes, and only then: each key put is a row of the free plan's 100,000 a day.
+for (const run of [without, withBuses]) {
+	assert.deepEqual([run.stored.get('learned'), run.stored.get('standFixes')], [{ 99: { 99: 1 } }, { 99: { abcdef: [1, 2] } }], 'what was learned is kept')
+	assert.deepEqual([run.rows.learned, run.rows.standFixes], [1, 1], `learned once, written once: ${JSON.stringify(run.rows)}`)
+	assert.ok(run.rows.state >= 8, `the state written as often as before: ${run.rows.state} times in 10 minutes`)
+}
+console.log(`worker buses: rows written in 10 minutes ${JSON.stringify(withBuses.rows)}, ${Object.values(withBuses.rows).reduce((a, b) => a + b)} in all`)
 console.log(`worker buses: feed asked ${busAsks} times in 10 minutes; ${added.toFixed(1)} alarms a minute added (${without.alarms} without, ${withBuses.alarms} with); aircraft polls ${without.polls} / ${withBuses.polls}: ok`)
