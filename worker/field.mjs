@@ -300,7 +300,12 @@ export class Field extends DurableObject {
 		if (resting) this.stale = true
 		if (resting || now - this.savedAt > SAVE_MS) {
 			this.savedAt = now
-			await this.ctx.storage.put({ state: w.dump(now), learned: w.learned, standFixes: w.standFixes, lol: this.lol, watch: { since: this.watching, gatheringSince: this.gatheringSince, asked: this.lastAsked } })
+			// Each key put is a row written (the free plan allows 100,000 a day): what was learned only when it has changed.
+			const kept = { state: w.dump(now), lol: this.lol, watch: { since: this.watching, gatheringSince: this.gatheringSince, asked: this.lastAsked } }
+			if (w.learnedDirty) kept.learned = w.learned
+			if (w.standFixesDirty) kept.standFixes = w.standFixes
+			await this.ctx.storage.put(kept)
+			w.learnedDirty = w.standFixesDirty = false
 		}
 		if (resting) return
 		// (The buses' feed due but not asked, this alarm having had other work: an alarm of its own, PIECE_MS on.)
