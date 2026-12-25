@@ -309,11 +309,10 @@ function firstTiles() {
 }
 
 /**
- * Keeps the intro (an aircraft over the clouds) up while the ground pictures come (`ground`: they are in the first
- * view, beyond the tiles' edge and as houses and trees there), the first view's tiles at its scale are fetched and
- * decoded (`first`: their keys by level, and `ready`; asked for before the 3D layer was built, so that they download
- * while it builds; a couple of zoom levels closer follow, after it), and the 3D layer builds the aircraft in view; then
- * lets it fade. Once the tiled view can draw, a stalled ground download must not keep the intro up indefinitely.
+ * Keeps the intro (an aircraft over the clouds) up while the first view's tiles at its scale are fetched and decoded
+ * (`first`: their keys by level, and `ready`; asked for before the 3D layer was built, so that they download while it
+ * builds) and the 3D layer builds the aircraft in view; then lets it fade. The ground pictures (`ground`: beyond the
+ * tiles' edge, and houses and trees there) and the tiles a couple of zoom levels closer come after it.
  */
 async function introUntilReady(first, ground) {
 	const intro = $('intro')
@@ -324,11 +323,13 @@ async function introUntilReady(first, ground) {
 	const tilesReady = (async () => {
 		if (!first) return
 		step('Painting the ground…')
-		await ground
 		await first.ready
-		// The closer levels are not waited for (they load from here on, while the intro fades): on a slow phone they were
-		// about 2.3 of its 14 MB before the map could be used (docs/LAUNCH.md §4), for a zoom not yet asked for.
-		for (const key of new Set(first.levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
+		// The ground pictures and then the closer levels are not waited for (they load from here on, while the intro
+		// fades): on a slow phone the closer levels were about 2.3 of its 14 MB before the map could be used
+		// (docs/LAUNCH.md §4), for a zoom not yet asked for.
+		ground.finally(() => {
+			for (const key of new Set(first.levels.slice(1).flat())) tiles.layer?.load(key).catch(() => {})
+		})
 	})()
 	const modelsReady = (async () => {
 		for (let k = 0; k < 90; k++) {
@@ -1764,7 +1765,6 @@ try {
 	// What is live is asked for at once, alongside the map: it needs nothing of it (and is not asked when baking).
 	livePoll.kick()
 	const mapRequest = fetch(`/api/airport?v=${MAP_VERSION}`)
-	const groundRequest = loadGround()
 	const res = await mapRequest
 	$('intro-step').textContent = 'Loading the landscape…'
 	if (!res.ok) throw new Error('the airport map is not ready (see data/server.log)')
@@ -1782,7 +1782,10 @@ try {
 	// ground pictures, are made when those come (models.js baked), and the map painted again with them.
 	const first = !bake && tilesOn() ? { levels: firstTiles() } : undefined
 	if (first) first.ready = Promise.all((first.levels[0] ?? []).map((key) => tiles.layer.load(key)))
-	const groundReady = groundRequest.then((g) => {
+	// The ground pictures (3 MB sent) are asked for after them: they show only beyond the tiles' edge and as houses and
+	// trees there, and asked for at the start they held the code, map and tiles back on a slow phone. With no tiles
+	// they are the picture, and are asked for at once.
+	const groundReady = (first ? first.ready : Promise.resolve()).then(loadGround).then((g) => {
 		airport.ground = { ...g, field: airport.ground?.field }
 		baseDrawn = vectorDrawn = undefined
 	})
