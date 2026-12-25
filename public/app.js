@@ -340,6 +340,7 @@ async function introUntilReady(first, ground) {
 	step('Clearing the clouds…')
 	await new Promise((r) => setTimeout(r, Math.max(0, INTRO_MIN_MS - (performance.now() - t0))))
 	baseDrawn = undefined
+	models?.partClouds()
 	intro.classList.add('gone')
 	renderHud()
 	setTimeout(() => intro.remove(), 1200)

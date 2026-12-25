@@ -334,11 +334,23 @@ const CLOUD_M = 60
 const CLOUD_SIZE_M = 24_000
 const CLEARING_M = 650
 const CLEARING_SOFT_M = 600
-/** How many times the cloud pattern repeats across the deck, and how fast it drifts (deck widths a second). */
-const CLOUD_REPEAT = 7
-const CLOUD_DRIFT = [0.0000035, 0.0000012]
-/** The deck moves on in steps of this many milliseconds, so that it costs a redraw a second, not one every frame. */
-const CLOUD_STEP_MS = 1000
+/**
+ * The clouds are two layers of billows, each drifting its own way (m/s east, north); the picture passes slowly from one
+ * to the other and back (CLOUD_TURN_S), so that the clouds change shape as they go rather than slide as one picture.
+ */
+const CLOUD_DRIFT = [[5.5, 1.5], [3, -2.5]]
+const CLOUD_TURN_S = 90
+/** How much ground one repeat of the noise covers (m): the billows, what bends them, and their wisps. */
+const BILLOW_M = 9000
+const BEND_M = 14_000
+const WISP_M = 2300
+/** The clouds move on in steps of this many milliseconds: far out, where alone they show whole, under a fifth of a pixel. */
+const CLOUD_STEP_MS = 200
+/** On opening, the clouds part over the field from its middle outwards, over this long (ms). */
+const PART_MS = 3400
+/** The clouds' colours, lit and in shade, by day and by night. */
+const CLOUD_LIT = ['#e6eaed', '#3f4a64']
+const CLOUD_SHADE = ['#aab4c0', '#222a3d']
 
 const CLOUD_VERTEX = `
 varying vec2 vUv;
@@ -346,17 +358,33 @@ void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(
 const CLOUD_FRAGMENT = `
 uniform sampler2D uMask;
 uniform sampler2D uNoise;
-uniform vec2 uDrift;
+uniform vec4 uDrift;
+uniform float uTurn;
+uniform float uParted;
 uniform vec3 uLit;
 uniform vec3 uShade;
 varying vec2 vUv;
+float billow(vec2 p) {
+	vec2 bend = vec2(texture2D(uNoise, p / ${BEND_M}.0).r, texture2D(uNoise, p.yx / ${BEND_M}.0 + 0.43).r) - 0.5;
+	vec2 q = p + bend * 2600.0;
+	return texture2D(uNoise, q / ${BILLOW_M}.0).r * 0.8 + texture2D(uNoise, q / ${WISP_M}.0 + 0.37).r * 0.2;
+}
+// The two layers together, as strong halfway between them as at either.
+float clouds(vec2 p) {
+	float n = mix(billow(p - uDrift.xy), billow(p - uDrift.zw + 5100.0), uTurn) - 0.5;
+	return n / sqrt(uTurn * uTurn + (1.0 - uTurn) * (1.0 - uTurn)) + 0.5;
+}
 void main() {
-	float n = texture2D(uNoise, vUv * ${CLOUD_REPEAT}.0 + uDrift).r;
-	float n2 = texture2D(uNoise, vUv * ${CLOUD_REPEAT * 3}.0 - uDrift * 1.7 + 0.37).r;
-	float clear = texture2D(uMask, vUv).r;
+	vec2 p = (vUv - 0.5) * ${CLOUD_SIZE_M}.0;
+	float n = clouds(p);
+	// Parting: the middle of the field first, ragged with the clouds' own shapes.
+	float late = length(p) / 5000.0 * 0.6 + n * 0.4;
+	float clear = texture2D(uMask, vUv).r * smoothstep(0.0, 0.25, uParted * 1.25 - late);
 	// Cloud where the clearing fades, its edge pushed in and out by the cloud pattern.
-	float d = smoothstep(0.3, 0.72, (1.0 - clear) * 1.15 + (n * 0.7 + n2 * 0.3 - 0.5) * 0.7);
-	vec3 c = mix(uShade, uLit, smoothstep(0.3, 0.8, n * 0.65 + n2 * 0.35));
+	float d = smoothstep(0.3, 0.72, (1.0 - clear) * 1.15 + (n - 0.5) * 0.7);
+	// Lit from the north-west: a billow is bright on the side where it falls away towards the light.
+	float slope = n - clouds(p + vec2(-170.0, 170.0));
+	vec3 c = mix(uShade, uLit, clamp(smoothstep(0.25, 0.72, n) * 0.75 + 0.15 + slope * 2.2, 0.0, 1.0));
 	gl_FragColor = vec4(c, d * 0.97);
 	#include <colorspace_fragment>
 }`
@@ -1097,13 +1125,16 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 		new THREE.PlaneGeometry(CLOUD_SIZE_M, CLOUD_SIZE_M).rotateX(-Math.PI / 2),
 		new THREE.ShaderMaterial({
 			vertexShader: CLOUD_VERTEX, fragmentShader: CLOUD_FRAGMENT, transparent: true, depthWrite: false,
-			uniforms: { uMask: { value: clearingMask(airport, deckCentre) }, uNoise: { value: cloudNoise() }, uDrift: { value: new THREE.Vector2() }, uLit: { value: new THREE.Color('#c6cbd2') }, uShade: { value: new THREE.Color('#9aa2ae') } },
+			uniforms: { uMask: { value: clearingMask(airport, deckCentre) }, uNoise: { value: cloudNoise() }, uDrift: { value: new THREE.Vector4() }, uTurn: { value: 0 }, uParted: { value: 1 }, uLit: { value: new THREE.Color() }, uShade: { value: new THREE.Color() } },
 		}),
 	)
 	deck.position.set(deckCentre[0], CLOUD_M, -deckCentre[1])
 	deck.renderOrder = 8
 	deck.frustumCulled = false
 	deck.visible = cloudy && !bake
+	const still = matchMedia('(prefers-reduced-motion: reduce)')
+	/** When the clouds began to part over the field (performance.now(), ms); undefined once they have, or if they never did. */
+	let partingFrom
 	scene.add(deck)
 
 	// The aircraft's lamps, ground pools and spinning propeller discs, each one draw for all aircraft.
@@ -1371,6 +1402,10 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 	}
 
 	return {
+		/** The clouds part over the field, as the intro lifts; at once where less motion is asked for. */
+		partClouds() {
+			if (deck.visible && !still.matches) partingFrom = performance.now()
+		},
 		resize(w, h, ratio) {
 			W = w
 			H = h
@@ -1499,10 +1534,13 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			}
 			const arriving = [...parkedSince.values()].some((t) => tick - t < SERVICE_BUSY_MS) || crewMoving || holding ? Math.floor(tick / TRAFFIC_STEP_MS) : 0
 			const bridgeKey = arriving + ':' + docks.map((d) => `${d.cur[0].toFixed(1)},${d.cur[1].toFixed(1)},${d.sill.toFixed(2)},${d.face ? 1 : 0}`).join(';')
-			const step = deck.visible ? Math.floor(performance.now() / CLOUD_STEP_MS) : 0
+			const now = performance.now()
+			const step = deck.visible && !still.matches ? Math.floor(now / CLOUD_STEP_MS) : 0
+			const parted = partingFrom === undefined ? 1 : Math.min(1, (now - partingFrom) / PART_MS)
+			if (parted === 1) partingFrom = undefined
 			// While traffic shows, the picture changes every TRAFFIC_STEP_MS.
 			const moving = !bake && s >= TRAFFIC_FROM ? Math.floor(Date.now() / TRAFFIC_STEP_MS) : 0
-			let key = `${gradeSet} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${moving} ${bridgeKey}`
+			let key = `${gradeSet} ${px(view.cx)} ${px(view.cy)} ${s} ${view.up} ${W} ${H} ${dpr} ${night.toFixed(3)} ${sunAt.el.toFixed(1)} ${sunAt.az.toFixed(1)} ${shadow.k.toFixed(2)} ${queue.length} ${step} ${parted} ${moving} ${bridgeKey}`
 			items.forEach((it, i) => (key += `|${it.id} ${px(it.x)} ${px(it.y)} ${px(it.z)} ${it.hdg.toFixed(1)} ${(it.pitch ?? 0).toFixed(1)} ${(it.roll ?? 0).toFixed(1)} ${(it.gear ?? 1).toFixed(2)} ${lit[i]} ${(it.flaps ?? 0).toFixed(2)} ${(it.spoilers ?? 0).toFixed(2)} ${+((it.reversers ?? 0) > 0.5)} ${(it.steer ?? 0).toFixed(1)} ${+!!it.running}${+!!it.towed}${+!!it.serviced}${+!!it.ghost} ${(it.gone ?? 0).toFixed(2)}`))
 			if (key === last && !probe) return
 			last = key
@@ -1617,10 +1655,14 @@ export function createModels(canvas, airport, { bake = false, clouds: cloudy = t
 			trafficShade.visible = shaded > 0
 			trafficShade.instanceMatrix.needsUpdate = true
 
-			// The clouds drift, and darken with the night.
-			deck.material.uniforms.uDrift.value.set(step * CLOUD_STEP_MS * CLOUD_DRIFT[0], step * CLOUD_STEP_MS * CLOUD_DRIFT[1])
-			deck.material.uniforms.uLit.value.set('#c6cbd2').lerp(new THREE.Color('#3a4560'), night * 0.85)
-			deck.material.uniforms.uShade.value.set('#9aa2ae').lerp(new THREE.Color('#222a3d'), night * 0.85)
+			// The clouds drift, change shape, part on opening, and darken with the night.
+			const cloud = deck.material.uniforms
+			const cloudS = still.matches ? 0 : now / 1000
+			cloud.uDrift.value.set(...CLOUD_DRIFT.flat().map((v) => v * cloudS))
+			cloud.uTurn.value = (1 - Math.cos((cloudS / CLOUD_TURN_S) * Math.PI * 2)) / 2
+			cloud.uParted.value = 1 - (1 - parted) ** 2
+			cloud.uLit.value.set(CLOUD_LIT[0]).lerp(new THREE.Color(CLOUD_LIT[1]), night * 0.85)
+			cloud.uShade.value.set(CLOUD_SHADE[0]).lerp(new THREE.Color(CLOUD_SHADE[1]), night * 0.85)
 
 			// The camera
 			const r = new THREE.Vector3(view.r[0], 0, -view.r[1])
