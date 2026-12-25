@@ -1,0 +1,8 @@
+# Response headers for the static files on Cloudflare (https://developers.cloudflare.com/workers/static-assets/headers/).
+# The tiles' addresses carry their manifest's `made` (?v=, public/tiles.js), and every bake bumps it, so a browser may
+# keep a tile without asking again. 30 days, not for good: it bounds a mix-up while a deploy spreads. The manifests are
+# one folder up, so these two rules leave them, and all else, on Cloudflare's default (asked again each time).
+/tiles/:level/:tile
+  Cache-Control: public, max-age=2592000, immutable
+/tiles-styled/:level/:tile
+  Cache-Control: public, max-age=2592000, immutable
