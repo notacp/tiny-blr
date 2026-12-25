@@ -8,7 +8,8 @@ first**, then its §0.
 
 - `npm start`: the server at http://localhost:8787 (restarts itself when server files change). Needs network for the
   feeds; the map is built from OpenStreetMap on first run into `data/airport.json`.
-- `npm test`: the model's dry run on a made-up airfield; must print `ok`.
+- `npm test`: the quick checks, the model's dry run on a made-up airfield among them; must print `ok`. Run
+  `npm run test:all` (about 5 minutes more) once before merging, and whenever traffic, vehicles or stands change.
 - `node tools/replay.mjs`: motion quality on recorded traffic. Must not get worse (HANDOFF.md §7.2).
 - `node tools/harness/serve.mjs`, then `node tools/harness/shot.mjs out.png --at x,y,scale`: the page with recorded
   traffic, screenshotted in headless Chrome (needs `npm i -D playwright && npx playwright install chromium`). Look at

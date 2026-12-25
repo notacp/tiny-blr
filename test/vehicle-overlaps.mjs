@@ -5,7 +5,7 @@
 // bus drove into a holding 737, and VT-IIW, still taxiing to a stand with a bridge, was sent stairs and a bus that
 // drove through the bridge. Runs the page in headless Chrome (Playwright's): about 7 minutes; skipped, saying so,
 // where Playwright's browser is not installed. The X-Plane layout (data/xplane-vobl.json, docs/DATA.md) is laid over
-// the map as the harness has it when it is there. Run with `npm test`.
+// the map as the harness has it when it is there. Run with `npm run test:slow`.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, mkdtempSync } from 'node:fs'

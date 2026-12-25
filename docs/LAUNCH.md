@@ -586,7 +586,7 @@ Always through `tools/deploy/deploy.mjs`, from a checkout of `main` with nothing
 `public/`, `src/`, `authored/` or `tools/deploy/`. Production refuses other branches and untracked
 deployment files. Dry runs also work on clean review branches. Both modes require both local tile sets
 and check every file listed in their manifests before reading keys.
-1. `npm test`, which must print `ok` for every file.
+1. `npm run test:all`, which must print `ok` for every file.
 2. `node tools/deploy/deploy.mjs`: builds the map and the static files, then a dry run. It must list
    `env.PER_ADDRESS (120 requests/60s)`, `env.ADSB_LOL_KEY ("(hidden)")` and `env.FLYITALYADSB_KEY ("(hidden)")`.
 3. `node tools/deploy/deploy.mjs --yes`: the same, deployed, then the checks of §8.3. No migration is added, so the
@@ -682,7 +682,7 @@ The builds themselves are proven by the check runs above.
 ## 9. Checking it again
 
 ```sh
-npm test                                   # all of it; the new files print api: ok, net: ok, usage: ok, deploy: ok
+npm run test:all                           # all of it; the new files print api: ok, net: ok, usage: ok, deploy: ok
 node tools/deploy/verify.mjs               # the live site, now (§8.3)
 node tools/deploy/deploy.mjs               # build and dry run, nothing deployed (§8.1)
 node tools/replay.mjs                      # motion: the same output as at 1c30380

@@ -12,7 +12,7 @@ bash .claude/skills/verify/check.sh                       # everything, about 5 
 bash .claude/skills/verify/check.sh tests motion views    # the quick parts, about 2 minutes
 ```
 
-The parts are `tests`, `motion`, `views` and `overlaps`. `overlaps` is the slow part of `npm test`; run everything in the
+The parts are `tests`, `motion`, `views` and `overlaps`. `overlaps` is `npm run test:slow`; run everything in the
 background and carry on. It needs `npm install` and `npx playwright install chromium` once. Evidence goes to `out/verify/` (gitignored).
 
 | What changed | Run |
